@@ -1,0 +1,62 @@
+name: CI
+
+on: [push, pull_request]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint / type / deps (ubuntu · py3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: 安装依赖(锁定 uv.lock)
+        run: uv sync --frozen
+      - name: ruff lint
+        run: uv run --no-sync ruff check .
+      - name: ruff format
+        run: uv run --no-sync ruff format --check .
+      - name: mypy strict(core)
+        run: uv run --no-sync mypy
+      - name: import-linter 依赖规则(M-1 红线:违规即红)
+        run: uv run --no-sync lint-imports
+      - name: 依赖漏洞扫描(pip-audit)
+        run: uv run --no-sync --with pip-audit pip-audit --skip-editable
+      - name: LICENSE 合规检查(禁引入 GPL/AGPL/SSPL 系)
+        run: |
+          uv run --no-sync --with pip-licenses pip-licenses --from=mixed > licenses.txt
+          cat licenses.txt
+          if grep -Eiq 'gpl|agpl|sspl|cddl' licenses.txt; then
+            echo "::error::发现受限许可证依赖"; exit 1
+          fi
+
+  test:
+    name: test (py${{ matrix.python-version }} · ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: 安装依赖(Python ${{ matrix.python-version }})
+        run: uv sync --frozen --python ${{ matrix.python-version }}
+      - name: pytest + 覆盖率(CI 全程零网络 / 零 API 调用)
+        run: uv run --no-sync pytest --cov-report=xml --cov-report=html
+      - name: 上传覆盖率报告(仅 ubuntu · 3.12)
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: |
+            coverage.xml
+            htmlcov/

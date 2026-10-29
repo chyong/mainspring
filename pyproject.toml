@@ -16,6 +16,13 @@ dependencies = [
 # 收编全部 extras:裸 `uv sync` 一键装齐(T0-1 验收);
 # core 单独环境 / T4-5 卸载外挂验证用 `uv sync --no-dev`。
 dev = [
+    # 质量门禁工具链(T0-2)
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "import-linter>=2.0",
+    # extras(T0-1:裸 uv sync 一键装齐)
     "mainspring-mcp",
     "mainspring-workflow",
     "mainspring-session-sqlite",
@@ -46,3 +53,64 @@ packages = ["mainspring", "mainspring.providers"]
 
 [tool.uv.workspace]
 members = ["extras/*"]
+
+# ---------------------------------------------------------------------------
+# 质量门禁(T0-2):ruff / mypy strict(core)/ pytest + 覆盖率 / import-linter
+# ---------------------------------------------------------------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+# E/F/W 基础质量,I 导入排序,UP 现代化语法,B 常见坑,C4/SIM/RUF 简洁
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["core"]
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# core 覆盖率门禁 ≥85%(验收标准)
+addopts = "--cov=mainspring --cov-report=term-missing --cov-fail-under=85 -q"
+
+[tool.importlinter]
+root_packages = [
+    "mainspring",
+    "mainspring_mcp",
+    "mainspring_workflow",
+    "mainspring_session_sqlite",
+    "mainspring_session_redis",
+    "mainspring_session_postgres",
+    "mainspring_otel",
+]
+
+[[tool.importlinter.contracts]]
+name = "core 不 import 任何外挂(M-1 红线)"
+type = "forbidden"
+source_modules = ["mainspring"]
+forbidden_modules = [
+    "mainspring_mcp",
+    "mainspring_workflow",
+    "mainspring_session_sqlite",
+    "mainspring_session_redis",
+    "mainspring_session_postgres",
+    "mainspring_otel",
+]
+
+[[tool.importlinter.contracts]]
+name = "providers 具体方言互不 import(薄配置共享基类 _openai_compat 不列入独立名单)"
+type = "independence"
+modules = [
+    "mainspring.providers.openai",
+    "mainspring.providers.deepseek",
+    "mainspring.providers.qwen",
+    "mainspring.providers.moonshot",
+    "mainspring.providers.glm",
+    "mainspring.providers.ollama",
+    "mainspring.providers.anthropic",
+    "mainspring.providers.gemini",
+]
