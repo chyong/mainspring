@@ -1,0 +1,19 @@
+[project]
+name = "mainspring-otel"
+version = "0.1.0a0"
+description = "mainspring 外挂:OTel 导出 + 成本统计 + 会话回放器(T4-4)"
+requires-python = ">=3.11"
+dependencies = [
+    "mainspring",
+]
+
+[tool.uv.sources]
+mainspring = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<2"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "mainspring_otel"
+module-root = ""

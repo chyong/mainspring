@@ -1,0 +1,34 @@
+# =============================================================================
+# mainspring 配置切换层
+# 设计目标:换模型 / 存储 / 预算只改此文件,不改代码。
+# 约定(ADR-004):${VAR} 环境变量插值,装载与校验由 T1-11 落地;
+#               密钥只经环境变量进入,永不写入本文件与事件序列化。
+# 本文件当前为 T0-1 骨架示例,装载器由 T1-11 实现,语法细节以该卡定稿为准。
+# =============================================================================
+
+# 模型层:provider 即方言选择;OpenAI 兼容系(openai/deepseek/qwen/moonshot/glm/ollama)
+# 共享同一基类 providers/_openai_compat.py,原生方言为 anthropic / gemini。
+model:
+  provider: ollama                # 本机 Ollama,零 API 成本(T0-5)
+  model: qwen3
+  base_url: ${OLLAMA_BASE_URL}    # 未设置时由装载器回退 http://127.0.0.1:11434/v1
+  # api_key: ${DEEPSEEK_API_KEY}  # 切换云端厂商示例:改 provider 并解注对应变量
+  settings:
+    temperature: 0.7
+    max_output_tokens: 4096
+    timeout: 120.0
+
+# 会话存储:memory 内置;sqlite/redis/postgres 为 extras 外挂,装了即可切换
+session:
+  backend: memory
+
+# 运行预算(T2-4 四件套)
+run:
+  max_turns: 20
+  token_budget: null              # 总 token 预算,null 不限
+  wall_clock: null                # 墙钟预算,如 300s
+  no_progress_steps: 5            # 连续 N 步无进展则停
+
+# 追踪:console 内置;otel 为 extras 外挂(extras/mainspring-otel)
+tracing:
+  sink: console

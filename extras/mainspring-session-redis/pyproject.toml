@@ -1,0 +1,19 @@
+[project]
+name = "mainspring-session-redis"
+version = "0.1.0a0"
+description = "mainspring 外挂:Redis 会话后端(T4-3)"
+requires-python = ">=3.11"
+dependencies = [
+    "mainspring",
+]
+
+[tool.uv.sources]
+mainspring = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<2"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "mainspring_session_redis"
+module-root = ""

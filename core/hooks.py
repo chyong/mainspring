@@ -1,0 +1,12 @@
+"""Hook 管道与护栏:所有安全策略的唯一落点。
+
+规划内容:
+
+    T2-1  Hook Protocol(pre_tool_use / post_tool_use)+ HookVerdict 三态裁决(§2.2):
+          deny → is_error ToolResult 回填,模型可改道重试;
+          require_approval → run 挂起为 pending(T2-7);
+          Hook 自身抛异常 → 按 deny 处理并记录事件,策略永不因 Hook 崩溃失效;
+          post_tool_use 仅观察/审计,不裁决
+    T2-2  内置权限白名单:Agent.allowed_tools + PermissionGuardrail(精确名 + 通配符)
+    T2-3  输入 / 输出 Guardrail 并行 fail-fast(与首步模型调用 asyncio.gather 并行)
+"""

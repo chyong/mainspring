@@ -1,0 +1,48 @@
+[project]
+name = "mainspring"
+version = "0.1.0a0"
+description = "自研 Agent 框架:发条供力、擒纵控速——自主运转、精密受控"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    # core 第三方依赖红线(T0-1):仅 pydantic + httpx 两项;
+    # provider SDK 一律懒加载,永不进 core 依赖。
+    "pydantic>=2.10,<3",
+    "httpx>=0.27,<1",
+]
+
+[dependency-groups]
+# 收编全部 extras:裸 `uv sync` 一键装齐(T0-1 验收);
+# core 单独环境 / T4-5 卸载外挂验证用 `uv sync --no-dev`。
+dev = [
+    "mainspring-mcp",
+    "mainspring-workflow",
+    "mainspring-session-sqlite",
+    "mainspring-session-redis",
+    "mainspring-session-postgres",
+    "mainspring-otel",
+]
+
+[tool.uv.sources]
+mainspring-mcp = { workspace = true }
+mainspring-workflow = { workspace = true }
+mainspring-session-sqlite = { workspace = true }
+mainspring-session-redis = { workspace = true }
+mainspring-session-postgres = { workspace = true }
+mainspring-otel = { workspace = true }
+
+[build-system]
+# 包目录 core/ 与导入名 mainspring 不同名,uv_build 不支持模块目录改名,
+# 故用 setuptools 的 package-dir 映射。
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+# 目录 core/ → 导入包 mainspring(避免 mainspring\mainspring 路径重复);
+# 注意:新增子包需同步 packages 列表。
+package-dir = { mainspring = "core" }
+packages = ["mainspring", "mainspring.providers"]
+
+[tool.uv.workspace]
+members = ["extras/*"]
