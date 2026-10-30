@@ -62,4 +62,5 @@ class Agent(BaseModel):
     tools: list[Tool] = []
     skills: list[SkillSource] = []
     hooks: list[Hook] = []  # T2-1:T2 工具级策略的唯一声明位(新增 Hook 不改循环体)
+    allowed_tools: list[str] | None = None  # T2-2 白名单:精确名 + 通配符,None = 不启用
     max_turns: int = 20  # RunConfig.max_turns=None(未设置)时本值生效

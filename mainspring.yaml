@@ -10,6 +10,9 @@ agent:
   name: mainspring
   instructions: 用一句话回答。
   max_turns: 20
+  # allowed_tools:                # T2-2 最小权限白名单,精确名 + 通配符;省略 = 不启用
+  #   - read_*
+  #   - search_docs
 
 # 模型层:provider 即方言选择;OpenAI 兼容系(openai/deepseek/qwen/moonshot/glm/ollama)
 # 共享同一基类 providers/_openai_compat.py,原生方言为 anthropic / gemini。

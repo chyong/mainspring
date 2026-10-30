@@ -136,6 +136,7 @@ class AgentConfig(BaseModel):
     name: str = "mainspring"
     instructions: str = ""
     max_turns: int = 20
+    allowed_tools: list[str] | None = None  # T2-2 白名单(精确名 + 通配符);None = 不启用
 
 
 class RunSection(BaseModel):
@@ -374,6 +375,7 @@ def build_agent(config: MainspringConfig, *, tools: Sequence[Tool] = ()) -> Agen
         instructions=config.agent.instructions,
         model=build_model(config.model),
         tools=list(tools),
+        allowed_tools=config.agent.allowed_tools,
         max_turns=config.agent.max_turns,
     )
 

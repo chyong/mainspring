@@ -35,7 +35,7 @@ from typing import Any, NoReturn, cast
 
 from .agent import Agent
 from .errors import AgentRunError
-from .hooks import HookPipeline
+from .hooks import HookPipeline, build_pipeline
 from .model import ModelSettings, StreamAggregator
 from .providers.base import apply_profile
 from .session import MemoryCheckpoint, MemoryStore, RunCheckpoint, Session, SessionStore
@@ -308,7 +308,7 @@ class Runner:
                 {"call_id": call.id, "name": call.name, "result": result.model_dump()},
             )
             snapshot.messages.append(_tool_message(result, call, run_id, len(snapshot.messages)))
-            await HookPipeline(agent.hooks).post(
+            await build_pipeline(agent.hooks, allowed_tools=agent.allowed_tools).post(
                 call, result, _snapshot_context(run_id, snapshot, deps)
             )
             snapshot.saved_at = time.time()
@@ -579,7 +579,7 @@ class Runner:
             system=system,
             max_turns=max_turns,
             cfg=cfg,
-            hooks=HookPipeline(agent.hooks),
+            hooks=build_pipeline(agent.hooks, allowed_tools=agent.allowed_tools),
         )
 
     async def _loop(self, state: _RunState, streaming: bool) -> RunResult:

@@ -6,6 +6,8 @@ T2-1 落地(§2.2):
     HookAudit     单个 Hook 的裁决记录(落 RunEvent type="hook")
     HookDecision  一次 pre 的聚合结果:裁决 + 全部审计记录
     HookPipeline  按声明序执行的管道:deny 短路、Hook 异常按 deny、reason 取首个
+    PermissionHook 内置权限白名单(T2-2):精确名 + 通配符,由 Runner 按 Agent.allowed_tools
+                 自动前置——读型 agent 根本拿不到写工具
 
 裁决语义(§2.2 定稿):
 
@@ -25,11 +27,19 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from typing import Any, Protocol, runtime_checkable
 
 from .types import HookVerdict, RunContext, ToolCall, ToolResult
 
-__all__ = ["Hook", "HookAudit", "HookDecision", "HookPipeline"]
+__all__ = [
+    "Hook",
+    "HookAudit",
+    "HookDecision",
+    "HookPipeline",
+    "PermissionHook",
+    "build_pipeline",
+]
 
 
 @runtime_checkable
@@ -139,3 +149,54 @@ class HookPipeline:
 def _hook_name(hook: Hook) -> str:
     name = getattr(hook, "name", None)
     return name if isinstance(name, str) and name else type(hook).__name__
+
+
+class PermissionHook:
+    """内置权限白名单(T2-2):精确名 + 通配符(`*` / `?`),未命中一律 deny。
+
+    归属 hooks.py 而非 guardrails.py(2026-10-30 三轮复审更名,原 PermissionGuardrail):
+    工具级权限是 pre_tool_use 策略,审计落 hook 事件;输入 / 输出内容护栏(T2-3)才落
+    guardrail 事件(§2.4 事件分流)。deny 的 reason 面向模型,给出可用清单便于改道。
+    """
+
+    name = "permission"
+
+    def __init__(self, allowed: Sequence[str]) -> None:
+        self.allowed: tuple[str, ...] = tuple(allowed)
+
+    async def pre_tool_use(self, call: ToolCall, ctx: RunContext[Any]) -> HookVerdict:
+        if self.permits(call.name):
+            return HookVerdict(action="allow")
+        return HookVerdict(
+            action="deny",
+            reason=(
+                f"工具 {call.name} 不在 allowed_tools 白名单内;"
+                f"允许:{self.describe()}。请改用白名单内的工具,或直接作答。"
+            ),
+        )
+
+    async def post_tool_use(self, call: ToolCall, result: ToolResult, ctx: RunContext[Any]) -> None:
+        """白名单不观察执行结果(仅观察类 Hook 才有事可做)。"""
+        return None
+
+    def permits(self, name: str) -> bool:
+        """精确名或通配符命中即放行;fnmatchcase 不做大小写折叠,规则确定可比对。"""
+        return any(fnmatchcase(name, pattern) for pattern in self.allowed)
+
+    def describe(self) -> str:
+        return ", ".join(self.allowed) if self.allowed else "(空:禁止一切工具)"
+
+
+def build_pipeline(
+    hooks: Sequence[Hook] = (),
+    *,
+    allowed_tools: Sequence[str] | None = None,
+) -> HookPipeline:
+    """按 Agent 声明组装管道(§2.11):allowed_tools 非 None 时自动前置 PermissionHook。
+
+    前置保证白名单先于用户 Hook 生效——越权调用在进入业务策略前即被拒;手工构造 Agent 与
+    yaml 装配两条路径共用本函数,行为天然一致。
+    """
+    if allowed_tools is None:
+        return HookPipeline(hooks)
+    return HookPipeline([PermissionHook(allowed_tools), *hooks])
