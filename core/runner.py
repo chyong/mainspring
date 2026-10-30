@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import re
 import threading
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ from functools import partial
 from typing import Any, cast
 
 from .agent import Agent
+from .errors import AgentRunError
 from .model import ModelSettings, StreamAggregator
 from .providers.base import apply_profile
 from .session import MemoryCheckpoint, MemoryStore, RunCheckpoint, Session, SessionStore
@@ -45,6 +47,7 @@ from .types import (
     RunEventType,
     RunFinishReason,
     RunResult,
+    RunSnapshot,
     ToolCall,
     ToolResult,
     ToolSpec,
@@ -87,6 +90,27 @@ class _EventEmitter:
         if self.collector is not None:
             await self.collector(event)
         return event
+
+
+@dataclass
+class _RunState:
+    """循环执行态:run 与 approve/deny/resume 恢复路径共用,循环体只此一份。"""
+
+    run_id: str
+    emitter: _EventEmitter
+    agent: Agent
+    deps: Any
+    session: Session | None
+    conversation: list[Message]
+    usage: Usage
+    step_count: int
+    last_assistant: Message | None
+    registry: ToolRegistry
+    specs: list[ToolSpec]
+    settings: ModelSettings
+    system: str
+    max_turns: int
+    cfg: RunConfig
 
 
 def _run_in_new_loop(coro: Coroutine[Any, Any, RunResult]) -> RunResult:
@@ -143,6 +167,8 @@ class Runner:
         )
         self.sink: TracingSink = sink if sink is not None else ConsoleSink()
         self.store: SessionStore = store if store is not None else MemoryStore()
+        # 同 run_id 的 approve / deny / resume 互斥(v1 单进程 Runner 内)
+        self._locks: dict[str, asyncio.Lock] = {}
 
     def session(self, session_id: str) -> Session:
         """用 Runner.store 创建 Session(yaml 装配标准入口,同源规则见 §2.9)。"""
@@ -232,6 +258,170 @@ class Runner:
             if not task.done():
                 task.cancel()
 
+    # ------------------------------------------------------------------ 审批
+
+    async def approve(
+        self,
+        run_id: str,
+        call_id: str,
+        agent: Agent,
+        *,
+        deps: Any | None = None,
+        reason: str | None = None,
+    ) -> RunResult | None:
+        """批准单个待审批调用;pending 全部 resolved 后从快照恢复执行。
+
+        返回 None 表示仍有待审批调用,run 保持挂起;返回 RunResult 即恢复后的终态。
+        """
+        async with self._run_lock(run_id):
+            snapshot = await self._decision_snapshot(run_id, agent)
+            call = _pop_pending(snapshot, call_id, run_id)
+            emitter = _decision_emitter(self.sink, run_id, snapshot)
+            await emitter.emit(
+                "approval_resolved",
+                {"call_id": call.id, "decision": "approve", "reason": reason},
+            )
+            snapshot.saved_at = time.time()
+            if snapshot.pending:
+                await self.checkpoint.save_step(run_id, snapshot)
+                return None
+            return await self._resume_snapshot(run_id, snapshot, agent, deps)
+
+    async def deny(
+        self,
+        run_id: str,
+        call_id: str,
+        agent: Agent,
+        *,
+        deps: Any | None = None,
+        reason: str | None = None,
+    ) -> RunResult | None:
+        """拒绝单个待审批调用:按 Hook deny 同一语义转 is_error 回填,再继续循环。"""
+        async with self._run_lock(run_id):
+            snapshot = await self._decision_snapshot(run_id, agent)
+            call = _pop_pending(snapshot, call_id, run_id)
+            emitter = _decision_emitter(self.sink, run_id, snapshot)
+            await emitter.emit(
+                "approval_resolved",
+                {"call_id": call.id, "decision": "deny", "reason": reason},
+            )
+            result = _denied_result(call, reason)
+            snapshot.messages.append(_tool_message(result, call, run_id, len(snapshot.messages)))
+            snapshot.saved_at = time.time()
+            if snapshot.pending:
+                await self.checkpoint.save_step(run_id, snapshot)
+                return None
+            return await self._resume_snapshot(run_id, snapshot, agent, deps)
+
+    async def resume(
+        self,
+        run_id: str,
+        agent: Agent,
+        *,
+        deps: Any | None = None,
+    ) -> RunResult:
+        """从最后快照重建循环继续执行(崩溃恢复);运行配置以快照内 config 为准。"""
+        async with self._run_lock(run_id):
+            snapshot = await self._decision_snapshot(run_id, agent)
+            if snapshot.pending:
+                raise AgentRunError(
+                    f"run {run_id} 仍有 {len(snapshot.pending)} 个待审批调用,"
+                    f"请先 approve / deny 后再 resume"
+                )
+            return await self._resume_snapshot(run_id, snapshot, agent, deps)
+
+    def _run_lock(self, run_id: str) -> asyncio.Lock:
+        """同 run_id 的 approve / deny / resume 互斥(v1 单进程,§2.11)。"""
+        lock = self._locks.get(run_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[run_id] = lock
+        return lock
+
+    async def _decision_snapshot(self, run_id: str, agent: Agent) -> RunSnapshot:
+        """审批 / 恢复的前置校验:快照存在、agent 一致、状态 pending、TTL 未过期。"""
+        snapshot = await self.checkpoint.load_run(run_id)
+        if snapshot is None:
+            raise AgentRunError(f"run {run_id} 无快照:请先执行 run 或确认挂起已落库")
+        if snapshot.agent_name != agent.name:
+            raise AgentRunError(
+                f"run {run_id} 属于 agent {snapshot.agent_name},与传入 agent {agent.name} 不一致"
+            )
+        if snapshot.status != "pending":
+            raise AgentRunError(f"run {run_id} 状态为 {snapshot.status},不在待审批态")
+        await self._expire_pending(run_id, snapshot)
+        return snapshot
+
+    async def _expire_pending(self, run_id: str, snapshot: RunSnapshot) -> None:
+        """惰性 TTL 判定:命中即全部 pending 按 deny + ttl_expired 收口,再抛迟到错误。"""
+        ttl = snapshot.config.approval_ttl
+        if ttl is None or snapshot.saved_at <= 0:
+            return
+        if time.time() - snapshot.saved_at <= ttl.total_seconds():
+            return
+        emitter = _decision_emitter(self.sink, run_id, snapshot)
+        for pending in snapshot.pending:
+            await emitter.emit(
+                "approval_resolved",
+                {"call_id": pending.call.id, "decision": "deny", "reason": "ttl_expired"},
+            )
+            snapshot.messages.append(
+                _tool_message(
+                    _denied_result(pending.call, "ttl_expired"),
+                    pending.call,
+                    run_id,
+                    len(snapshot.messages),
+                )
+            )
+        snapshot.pending = []
+        snapshot.status = "finished"
+        snapshot.saved_at = time.time()
+        await self.checkpoint.save_step(run_id, snapshot)
+        raise AgentRunError(
+            f"run {run_id} 审批窗口已关闭(TTL 过期),待审批调用已按 deny/ttl_expired 收口"
+        )
+
+    async def _resume_snapshot(
+        self,
+        run_id: str,
+        snapshot: RunSnapshot,
+        agent: Agent,
+        deps: Any,
+    ) -> RunResult:
+        """从快照重建执行态:先执行已批准但仍未回填的调用,再进入同一循环。"""
+        emitter = _decision_emitter(self.sink, run_id, snapshot)
+        session = (
+            Session(snapshot.session_id, self.store) if snapshot.session_id is not None else None
+        )
+        if session is not None and not session.is_active:
+            session.begin_run()
+        conversation = [message.model_copy(deep=True) for message in snapshot.messages]
+        try:
+            state = await self._prepare_state(
+                agent,
+                run_id=run_id,
+                emitter=emitter,
+                deps=deps,
+                session=session,
+                conversation=conversation,
+                usage=snapshot.usage,
+                step_count=snapshot.step_id,
+                last_assistant=_last_assistant(conversation),
+                cfg=snapshot.config,
+            )
+            if state.last_assistant is not None and state.last_assistant.tool_calls:
+                await self._execute_calls(
+                    state,
+                    state.last_assistant,
+                    executed=True,
+                    finish_reason=None,
+                )
+            return await self._loop(state, streaming=False)
+        finally:
+            if session is not None:
+                await session.append(conversation)
+                session.end_run()
+
     # ------------------------------------------------------------------ 循环
 
     async def _run(
@@ -253,11 +443,7 @@ class Runner:
             sink=self.sink,
             collector=collector,
         )
-        session_id = session.session_id if session is not None else None
-        usage = Usage()
         conversation: list[Message] = []
-        step_count = 0
-        last_assistant: Message | None = None
 
         if session is not None:
             session.begin_run()  # 并发互斥:挂起视作活跃由调用方保持,见 §2.9
@@ -271,72 +457,19 @@ class Runner:
             for index, message in enumerate(conversation):
                 conversation[index] = _assign_id(message, run_id, index)
 
-            registry = _build_registry(agent)
-            settings = agent.model_settings or agent.model.settings
-            # 能力降级守卫(§2.8 / T1-3):硬需求(工具)缺 → UnsupportedCapability;
-            # 软需求(并行工具 / reasoning)→ 降级,交回本步实际使用的 spec 与 settings
-            specs, settings, _degradations = apply_profile(
-                agent.model.profile, tools=registry.specs, settings=settings
-            )
-            system = await _build_system(
+            state = await self._prepare_state(
                 agent,
-                RunContext(
-                    run_id=run_id,
-                    deps=deps,
-                    usage=usage,
-                    session_id=session_id,
-                ),
+                run_id=run_id,
+                emitter=emitter,
+                deps=deps,
+                session=session,
+                conversation=conversation,
+                usage=Usage(),
+                step_count=0,
+                last_assistant=None,
+                cfg=resolved_cfg,
             )
-            max_turns = (
-                resolved_cfg.max_turns if resolved_cfg.max_turns is not None else agent.max_turns
-            )
-
-            while True:
-                if step_count >= max_turns:
-                    return await self._finish(emitter, run_id, usage, last_assistant, "max_turns")
-                step_count += 1
-                emitter.start_step(step_count)
-
-                response = await self._invoke(
-                    agent,
-                    _build_prompt(system, conversation),
-                    specs,
-                    settings,
-                    emitter,
-                    streaming,
-                )
-                usage = usage.merge(response.usage)
-                assistant = _assign_id(response.message, run_id, len(conversation))
-                conversation.append(assistant)
-                last_assistant = assistant
-
-                if assistant.tool_calls:
-                    # §2.2 不变量:assistant 消息内每个 tool_call 最终都有对应 tool result 消息。
-                    # 终态非 tool_calls(截断 / 内容过滤)时工具不执行,但仍回填「未执行」错误结果——
-                    # 悬空调用若随会话落库,下一轮请求会被严格端点(如 Anthropic)拒绝。
-                    executed = response.finish_reason == "tool_calls"
-                    for call in assistant.tool_calls:
-                        # M1 HITL 挂起点:此处将按 HookVerdict.require_approval 检查快照 /
-                        # 挂起等待审批(T2-7);M0 直接执行,循环结构不变。
-                        result = (
-                            await registry.execute(call)
-                            if executed
-                            else _skipped_result(call, response.finish_reason)
-                        )
-                        await emitter.emit(
-                            "tool_call",
-                            {
-                                "call_id": call.id,
-                                "name": call.name,
-                                "result": result.model_dump(),
-                            },
-                        )
-                        conversation.append(_tool_message(result, call, run_id, len(conversation)))
-                    if executed:
-                        continue
-
-                finish_reason = model_to_run_finish_reason(response.finish_reason)
-                return await self._finish(emitter, run_id, usage, assistant, finish_reason)
+            return await self._loop(state, streaming)
         except Exception as exc:  # run_failed 只面向真异常(AgentRunError / ModelAPIError 等)
             await emitter.emit(
                 "run_failed",
@@ -351,6 +484,138 @@ class Runner:
                 # 终态统一 append 回 Session(幂等去重靠 Message.id,见 §2.9)
                 await session.append(conversation)
                 session.end_run()
+
+    async def _prepare_state(
+        self,
+        agent: Agent,
+        *,
+        run_id: str,
+        emitter: _EventEmitter,
+        deps: Any,
+        session: Session | None,
+        conversation: list[Message],
+        usage: Usage,
+        step_count: int,
+        last_assistant: Message | None,
+        cfg: RunConfig,
+    ) -> _RunState:
+        """构建循环执行态:run / resume / approve / deny 共用同一套装配。"""
+        registry = _build_registry(agent)
+        settings = agent.model_settings or agent.model.settings
+        # 能力降级守卫(§2.8 / T1-3):硬需求(工具)缺 → UnsupportedCapability;
+        # 软需求(并行工具 / reasoning)→ 降级,交回本步实际使用的 spec 与 settings
+        specs, settings, _degradations = apply_profile(
+            agent.model.profile, tools=registry.specs, settings=settings
+        )
+        system = await _build_system(
+            agent,
+            RunContext(
+                run_id=run_id,
+                deps=deps,
+                usage=usage,
+                session_id=session.session_id if session is not None else None,
+            ),
+        )
+        max_turns = cfg.max_turns if cfg.max_turns is not None else agent.max_turns
+        return _RunState(
+            run_id=run_id,
+            emitter=emitter,
+            agent=agent,
+            deps=deps,
+            session=session,
+            conversation=conversation,
+            usage=usage,
+            step_count=step_count,
+            last_assistant=last_assistant,
+            registry=registry,
+            specs=specs,
+            settings=settings,
+            system=system,
+            max_turns=max_turns,
+            cfg=cfg,
+        )
+
+    async def _loop(self, state: _RunState, streaming: bool) -> RunResult:
+        while True:
+            if state.step_count >= state.max_turns:
+                return await self._finish(
+                    state.emitter,
+                    state.run_id,
+                    state.usage,
+                    state.last_assistant,
+                    "max_turns",
+                )
+            state.step_count += 1
+            state.emitter.start_step(state.step_count)
+
+            response = await self._invoke(
+                state.agent,
+                _build_prompt(state.system, state.conversation),
+                state.specs,
+                state.settings,
+                state.emitter,
+                streaming,
+            )
+            state.usage = state.usage.merge(response.usage)
+            assistant = _assign_id(response.message, state.run_id, len(state.conversation))
+            state.conversation.append(assistant)
+            state.last_assistant = assistant
+
+            if assistant.tool_calls:
+                # §2.2 不变量:assistant 消息内每个 tool_call 最终都有对应 tool result 消息。
+                # 终态非 tool_calls(截断 / 内容过滤)时工具不执行,但仍回填「未执行」错误结果——
+                # 悬空调用若随会话落库,下一轮请求会被严格端点(如 Anthropic)拒绝。
+                executed = response.finish_reason == "tool_calls"
+                await self._execute_calls(
+                    state,
+                    assistant,
+                    executed=executed,
+                    finish_reason=response.finish_reason,
+                )
+                if executed:
+                    continue
+
+            finish_reason = model_to_run_finish_reason(response.finish_reason)
+            return await self._finish(
+                state.emitter, state.run_id, state.usage, assistant, finish_reason
+            )
+
+    async def _execute_calls(
+        self,
+        state: _RunState,
+        assistant: Message,
+        *,
+        executed: bool,
+        finish_reason: ModelFinishReason | None,
+    ) -> None:
+        """执行尚未回填的 tool_call;恢复路径跳过已回填(deny)的调用。
+
+        M1 HITL 挂起点在此:按 HookVerdict.require_approval 挂起(T2-7,本卡只做恢复侧)。
+        """
+        answered = {
+            message.tool_call_id
+            for message in state.conversation
+            if message.role == "tool" and message.tool_call_id is not None
+        }
+        for call in assistant.tool_calls:
+            if call.id in answered:
+                continue
+            result = (
+                await state.registry.execute(call)
+                if executed
+                else _skipped_result(call, finish_reason or "stop")
+            )
+            await state.emitter.emit(
+                "tool_call",
+                {
+                    "call_id": call.id,
+                    "name": call.name,
+                    "result": result.model_dump(),
+                },
+            )
+            state.conversation.append(
+                _tool_message(result, call, state.run_id, len(state.conversation))
+            )
 
     async def _finish(
         self,
@@ -470,3 +735,39 @@ def _skipped_result(call: ToolCall, finish_reason: ModelFinishReason) -> ToolRes
 
 def _redact(message: str) -> str:
     return _SECRET_PATTERN.sub("***", message)
+
+
+def _decision_emitter(sink: TracingSink, run_id: str, snapshot: RunSnapshot) -> _EventEmitter:
+    """审批 / 恢复事件的发射器:step_id 接续快照,seq 从 0 重排。"""
+    emitter = _EventEmitter(
+        run_id=run_id,
+        parent_run_id=snapshot.config.parent_run_id,
+        sink=sink,
+    )
+    emitter.start_step(snapshot.step_id)
+    return emitter
+
+
+def _pop_pending(snapshot: RunSnapshot, call_id: str, run_id: str) -> ToolCall:
+    """从 pending 中取出指定调用;不在集合中即调用方 bug(AgentRunError)。"""
+    for index, pending in enumerate(snapshot.pending):
+        if pending.call.id == call_id:
+            return snapshot.pending.pop(index).call
+    raise AgentRunError(f"call {call_id} 不在 run {run_id} 的待审批集合中")
+
+
+def _last_assistant(messages: list[Message]) -> Message | None:
+    for message in reversed(messages):
+        if message.role == "assistant":
+            return message
+    return None
+
+
+def _denied_result(call: ToolCall, reason: str | None) -> ToolResult:
+    """审批 deny 回填(与 Hook deny 同貌:is_error=True + reason 进模型可见内容)。"""
+    detail = f"审批未通过:{reason}" if reason else "审批未通过"
+    return ToolResult(
+        call_id=call.id,
+        content=f"{TOOL_RESULT_OPEN}\n{detail}\n{TOOL_RESULT_CLOSE}",
+        is_error=True,
+    )

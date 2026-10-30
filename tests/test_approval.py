@@ -1,0 +1,305 @@
+"""T1-7 扩展:approve / deny / resume 与挂起基础设施(快照驱动,不接 Hook 触发)。"""
+
+from __future__ import annotations
+
+import json
+import time
+from datetime import timedelta
+
+import pytest
+from mainspring import Agent, Runner, tool
+from mainspring.errors import AgentRunError
+from mainspring.model import ModelSettings, TestModel
+from mainspring.session import MemoryStore, Session
+from mainspring.types import (
+    Message,
+    ModelResponse,
+    PendingCall,
+    RunConfig,
+    RunEvent,
+    RunResult,
+    RunSnapshot,
+    ToolCall,
+    Usage,
+)
+
+
+class ListSink:
+    """测试用 TracingSink:记录全部事件,零控制台输出。"""
+
+    def __init__(self) -> None:
+        self.events: list[RunEvent] = []
+
+    async def emit(self, event: RunEvent) -> None:
+        self.events.append(event)
+
+    def of_type(self, event_type: str) -> list[RunEvent]:
+        return [event for event in self.events if event.type == event_type]
+
+
+@tool
+def echo(text: str) -> str:
+    """原样返回输入。"""
+    return text
+
+
+def _response(text: str) -> ModelResponse:
+    return ModelResponse(
+        message=Message(role="assistant", content=text),
+        usage=Usage(input_tokens=1, output_tokens=1),
+        finish_reason="stop",
+    )
+
+
+def _agent(model: TestModel, *, name: str = "demo") -> Agent:
+    return Agent(
+        name=name,
+        instructions="你是一个助手",
+        model=model,
+        model_settings=ModelSettings(temperature=0.2),
+        tools=[echo],
+    )
+
+
+def _call(call_id: str = "c1") -> ToolCall:
+    return ToolCall(id=call_id, name="echo", arguments=json.dumps({"text": "hi"}))
+
+
+def _pending_messages(call_ids: list[str]) -> list[Message]:
+    calls = [_call(call_id) for call_id in call_ids]
+    return [
+        Message(id="run_1-0", role="user", content="hi"),
+        Message(id="run_1-1", role="assistant", content="", tool_calls=calls),
+    ]
+
+
+def _snapshot(
+    call_ids: list[str],
+    *,
+    status: str = "pending",
+    config: RunConfig | None = None,
+    saved_at: float | None = None,
+    messages: list[Message] | None = None,
+    session_id: str | None = None,
+) -> RunSnapshot:
+    calls = [_call(call_id) for call_id in call_ids]
+    return RunSnapshot(
+        agent_name="demo",
+        session_id=session_id,
+        messages=messages if messages is not None else _pending_messages(call_ids),
+        step_id=1,
+        pending=[PendingCall(call=call, reason="需要审批") for call in calls],
+        config=config or RunConfig(),
+        status=status,  # type: ignore[arg-type]
+        saved_at=time.time() if saved_at is None else saved_at,
+    )
+
+
+async def test_approve_last_pending_resumes_and_finishes() -> None:
+    sink = ListSink()
+    runner = Runner(sink=sink)
+    await runner.checkpoint.save_step("run_1", _snapshot(["c1"]))
+    agent = _agent(TestModel([_response("done")]))
+
+    result = await runner.approve("run_1", "c1", agent)
+
+    assert isinstance(result, RunResult)
+    assert result.status == "finished"
+    assert result.message is not None
+    assert result.message.text_content() == "done"
+    assert [event.type for event in sink.events] == [
+        "approval_resolved",
+        "tool_call",
+        "llm_call",
+        "run_finished",
+    ]
+    assert sink.events[0].payload == {"call_id": "c1", "decision": "approve", "reason": None}
+    assert agent.model.provider.name == "test"
+    assert agent.model.calls[0].messages[-1].role == "tool"
+    assert "hi" in agent.model.calls[0].messages[-1].text_content()
+
+
+async def test_approve_partial_keeps_pending_and_returns_none() -> None:
+    runner = Runner(sink=ListSink())
+    await runner.checkpoint.save_step("run_1", _snapshot(["c1", "c2"]))
+    agent = _agent(TestModel([_response("done")]))
+
+    first = await runner.approve("run_1", "c1", agent)
+    assert first is None
+    snapshot = await runner.checkpoint.load_run("run_1")
+    assert snapshot is not None
+    assert [pending.call.id for pending in snapshot.pending] == ["c2"]
+
+    second = await runner.approve("run_1", "c2", agent)
+    assert isinstance(second, RunResult)
+    assert second.status == "finished"
+
+
+async def test_deny_feeds_reason_back_to_model() -> None:
+    sink = ListSink()
+    runner = Runner(sink=sink)
+    await runner.checkpoint.save_step("run_1", _snapshot(["c1"]))
+    agent = _agent(TestModel([_response("改为其他方式")]))
+
+    result = await runner.deny("run_1", "c1", agent, reason="没有权限")
+
+    assert isinstance(result, RunResult)
+    tool_message = agent.model.calls[0].messages[-1]
+    assert tool_message.role == "tool"
+    assert tool_message.tool_is_error is True
+    assert "审批未通过:没有权限" in tool_message.text_content()
+    resolved = sink.events[0]
+    assert resolved.payload["decision"] == "deny"
+    assert resolved.payload["reason"] == "没有权限"
+
+
+async def test_deny_without_reason_and_partial_keeps_pending() -> None:
+    runner = Runner(sink=ListSink())
+    await runner.checkpoint.save_step("run_1", _snapshot(["c1", "c2"]))
+    agent = _agent(TestModel([_response("ok")]))
+
+    first = await runner.deny("run_1", "c1", agent)
+    assert first is None
+    snapshot = await runner.checkpoint.load_run("run_1")
+    assert snapshot is not None
+    assert [pending.call.id for pending in snapshot.pending] == ["c2"]
+    denied = snapshot.messages[-1]
+    assert denied.tool_is_error is True
+    assert "审批未通过" in denied.text_content()
+
+    second = await runner.deny("run_1", "c2", agent, reason="也不行")
+    assert isinstance(second, RunResult)
+
+
+async def test_ttl_expired_denies_all_and_raises() -> None:
+    sink = ListSink()
+    runner = Runner(sink=sink)
+    config = RunConfig(approval_ttl=timedelta(seconds=5))
+    await runner.checkpoint.save_step(
+        "run_1", _snapshot(["c1", "c2"], config=config, saved_at=time.time() - 100)
+    )
+    agent = _agent(TestModel([_response("unused")]))
+
+    with pytest.raises(AgentRunError, match="审批窗口已关闭"):
+        await runner.approve("run_1", "c1", agent)
+
+    snapshot = await runner.checkpoint.load_run("run_1")
+    assert snapshot is not None
+    assert snapshot.status == "finished"
+    assert snapshot.pending == []
+    resolved = sink.of_type("approval_resolved")
+    assert [event.payload["decision"] for event in resolved] == ["deny", "deny"]
+    assert all(event.payload["reason"] == "ttl_expired" for event in resolved)
+    assert agent.model.calls == []
+
+
+async def test_ttl_without_saved_at_is_not_expired() -> None:
+    runner = Runner(sink=ListSink())
+    config = RunConfig(approval_ttl=timedelta(seconds=1))
+    await runner.checkpoint.save_step("run_1", _snapshot(["c1"], config=config, saved_at=0.0))
+    agent = _agent(TestModel([_response("done")]))
+
+    result = await runner.approve("run_1", "c1", agent)
+
+    assert isinstance(result, RunResult)
+
+
+async def test_ttl_not_yet_expired_allows_approval() -> None:
+    runner = Runner(sink=ListSink())
+    config = RunConfig(approval_ttl=timedelta(hours=1))
+    await runner.checkpoint.save_step("run_1", _snapshot(["c1"], config=config))
+    agent = _agent(TestModel([_response("done")]))
+
+    result = await runner.approve("run_1", "c1", agent)
+
+    assert isinstance(result, RunResult)
+
+
+async def test_resume_from_snapshot_executes_unanswered_calls() -> None:
+    runner = Runner(sink=ListSink())
+    snapshot = _snapshot(["c1"], status="pending")
+    snapshot.pending = []
+    await runner.checkpoint.save_step("run_1", snapshot)
+    agent = _agent(TestModel([_response("done")]))
+
+    result = await runner.resume("run_1", agent)
+
+    assert result.status == "finished"
+    assert agent.model.calls[0].messages[-1].role == "tool"
+
+
+async def test_resume_without_assistant_continues_from_messages() -> None:
+    runner = Runner(sink=ListSink())
+    snapshot = _snapshot(
+        [],
+        status="pending",
+        messages=[Message(id="run_1-0", role="user", content="hi")],
+    )
+    await runner.checkpoint.save_step("run_1", snapshot)
+    agent = _agent(TestModel([_response("done")]))
+
+    result = await runner.resume("run_1", agent)
+
+    assert result.status == "finished"
+    assert result.message is not None
+
+
+async def test_resume_rebuilds_session_and_appends_history() -> None:
+    store = MemoryStore()
+    runner = Runner(sink=ListSink(), store=store)
+    session = Session("s1", store)
+    session.begin_run()  # 挂起期间会话保持活跃(T2-7 语义)
+    snapshot = _snapshot(["c1"], session_id="s1")
+    snapshot.pending = []
+    await runner.checkpoint.save_step("run_1", snapshot)
+    agent = _agent(TestModel([_response("done")]))
+
+    result = await runner.resume("run_1", agent)
+
+    assert result.status == "finished"
+    assert not session.is_active
+    messages = await store.load("s1")
+    assert [message.role for message in messages] == ["user", "assistant", "tool", "assistant"]
+
+
+async def test_resume_session_not_active_begins_run() -> None:
+    store = MemoryStore()
+    runner = Runner(sink=ListSink(), store=store)
+    snapshot = _snapshot(["c1"], session_id="s1")
+    snapshot.pending = []
+    await runner.checkpoint.save_step("run_1", snapshot)
+    agent = _agent(TestModel([_response("done")]))
+
+    result = await runner.resume("run_1", agent)
+
+    assert result.status == "finished"
+    assert not Session("s1", store).is_active
+    assert len(await store.load("s1")) == 4
+
+
+async def test_resume_rejects_unresolved_pending() -> None:
+    runner = Runner(sink=ListSink())
+    await runner.checkpoint.save_step("run_1", _snapshot(["c1"]))
+    agent = _agent(TestModel([_response("unused")]))
+
+    with pytest.raises(AgentRunError, match="待审批"):
+        await runner.resume("run_1", agent)
+
+
+async def test_decision_errors_for_missing_snapshot_and_bad_state() -> None:
+    runner = Runner(sink=ListSink())
+    agent = _agent(TestModel([_response("unused")]))
+
+    with pytest.raises(AgentRunError, match="无快照"):
+        await runner.resume("run_missing", agent)
+
+    await runner.checkpoint.save_step("run_1", _snapshot(["c1"], status="finished"))
+    with pytest.raises(AgentRunError, match="不在待审批态"):
+        await runner.approve("run_1", "c1", agent)
+
+    await runner.checkpoint.save_step("run_1", _snapshot(["c1"]))
+    with pytest.raises(AgentRunError, match="不一致"):
+        await runner.approve("run_1", "c1", _agent(TestModel([_response("unused")]), name="other"))
+
+    with pytest.raises(AgentRunError, match=r"不在.*待审批集合"):
+        await runner.approve("run_1", "c9", agent)
