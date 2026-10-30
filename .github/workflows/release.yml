@@ -1,0 +1,79 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 只构建与校验,不发布到 PyPI
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (sdist + universal wheel)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: 构建(PEP 517:setuptools)
+        run: uv build
+      - name: 元数据校验(twine check)
+        run: uv run --no-sync --with twine twine check dist/*
+      - name: 产物清单(纯 Python → 单个 py3-none-any wheel 覆盖全平台)
+        run: ls -l dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  verify:
+    name: verify wheel (py${{ matrix.python-version }} · ${{ matrix.os }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: 隔离环境安装 wheel + 导入公开 API
+        shell: bash
+        run: |
+          uv run --isolated --python ${{ matrix.python-version }} \
+            --with "$(ls dist/*.whl)" python -c \
+            "import mainspring; assert len(mainspring.__all__) == 20, mainspring.__all__; print('ok', mainspring.__file__)"
+      - name: 安装后跑示例冒烟(录制回放,零 API)
+        shell: bash
+        run: |
+          uv run --isolated --python ${{ matrix.python-version }} \
+            --with "$(ls dist/*.whl)" python examples/support_triage.py
+
+  publish:
+    name: publish to PyPI
+    needs: [build, verify]
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || !inputs.dry_run)
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write # OIDC trusted publishing,不存 PyPI token
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

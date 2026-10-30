@@ -65,6 +65,7 @@ nav:
       - config 配置装载: api/config.md
   - 运维:
       - 本地验证环境: local-dev.md
+      - 版本与发布策略: release.md
   - 决策记录(ADR):
       - ADR-001 命名定稿: adr/ADR-001-naming.md
       - ADR-002 长期记忆: adr/ADR-002-long-term-memory.md
