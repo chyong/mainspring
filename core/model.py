@@ -77,6 +77,12 @@ class ModelSettings(BaseModel):
     extra_headers: dict[str, str] = {}
     reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = None
     cache_hint: bool = True
+    # 思考内容是否回传后续轮(T3-9)。默认关:主流端点(o 系 / deepseek-reasoner)不接受
+    # 入站 reasoning,回传轻则被忽略、重则 400,而思考原文对后续轮几乎没有增量信息。
+    # 打开后 OpenAI 兼容层把 Message.thinking 作为 reasoning_content 下发,给自建 vLLM 一类
+    # 需要「思考透传」的端点用。Anthropic / Gemini 不受本开关影响——它们的工具链协议
+    # 强制要求回传带签名的思考块,那是正确性前提,不是优化项。
+    replay_thinking: bool = False
     response_format: dict[str, Any] | None = None
     tool_choice: Literal["auto", "none", "required"] | str | None = None
     parallel_tool_calls: bool | None = None

@@ -44,6 +44,13 @@ uv run python examples/prompt_cache.py         # 前缀稳定 vs 漂移:缓存�
 uv sync    # 一键装齐(Python >= 3.11;uv 自动管理虚拟环境与 Python 版本)
 ```
 
+真机冒烟(有 key 就跑云端,没 key 只跑本机 Ollama;结果表能直接落 docs):
+
+```bash
+uv run python scripts/smoke_reasoning.py                      # thinking 矩阵(T3-9)
+uv run python scripts/smoke_reasoning.py --write docs/reasoning-matrix.md
+```
+
 ## License
 
 MIT

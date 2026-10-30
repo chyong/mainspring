@@ -11,7 +11,8 @@
    非 JSON 帧(明确报 invalid_response,不静默吞掉);
 6. 工具调用分片(id / name / arguments)原样下传,缺 id 时由聚合层 / 本层补生成;
 7. reasoning 字段按厂商键名表提取到 Message.thinking,用量 reasoning_tokens 进 Usage;
-   thinking 默认不回传模型(T3-9),出站消息不带 reasoning 字段;
+   thinking 默认不回传模型(T3-9),出站消息不带 reasoning 字段;`ModelSettings.replay_thinking`
+   打开才回传(自建端点需要思考透传时用),字段名与入站键名表同源;
 8. HTTP 错误统一映射 ModelAPIError(error_type 决定可重试性,见 core/errors.py);
 9. 非流式调用包 `call_with_retry`(T1-2);流式包 `stream_single_retry`(T3-5)——首帧前断流
    重来一次,已推出内容则直接上抛,不做断点续传(v1)。两条路径的网络 / 超时异常统一映射
@@ -181,7 +182,10 @@ class OpenAICompatibleModel(ChatModel):
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.profile.model,
-            "messages": [_to_openai_message(message) for message in messages],
+            "messages": [
+                _to_openai_message(message, replay_thinking=settings.replay_thinking)
+                for message in messages
+            ],
             "stream": stream,
         }
         if stream:
@@ -351,8 +355,14 @@ class OpenAICompatibleModel(ChatModel):
 # ------------------------------------------------------------------ 转换工具
 
 
-def _to_openai_message(message: Message) -> dict[str, Any]:
-    """统一 Message → OpenAI 消息(thinking 不回传,T3-9)。"""
+def _to_openai_message(message: Message, *, replay_thinking: bool = False) -> dict[str, Any]:
+    """统一 Message → OpenAI 消息。
+
+    思考内容默认不出站(T3-9):主流端点不接受入站 reasoning,且思考原文对后续轮几乎
+    没有增量信息。`replay_thinking=True` 是给自建端点(需要思考透传的 vLLM 一类)留的
+    逃生口,字段名取 `REASONING_CONTENT_KEYS[0]`——与**入站**解析用同一张键名表,省得
+    出站 / 入站两边各写一套容易对不上。
+    """
     payload: dict[str, Any] = {"role": message.role}
     if isinstance(message.content, str):
         payload["content"] = message.content
@@ -360,6 +370,8 @@ def _to_openai_message(message: Message) -> dict[str, Any]:
         payload["content"] = [_to_openai_part(part) for part in message.content]
     if message.role == "tool" and message.tool_call_id is not None:
         payload["tool_call_id"] = message.tool_call_id
+    if message.thinking and replay_thinking:
+        payload[REASONING_CONTENT_KEYS[0]] = message.thinking
     if message.tool_calls:
         payload["tool_calls"] = [
             {
