@@ -8,14 +8,21 @@
     Usage                            五字段:input/output/cache_creation/cache_read/reasoning
     ModelResponse                    message + usage + finish_reason(模型级词表,映射见 §2.4)
     RunEvent                         schema_version + run_id + parent_run_id + step_id + seq + ts
-    ToolCall                         §2.7 工具三件套之一,归属本模块(Message.tool_calls 引用,防循环 import)
+    工具三件套                        ToolSpec / ToolCall / ToolResult(§2.7,六轮终审整组归本模块:
+                                     ChatModel.chat 引 ToolSpec + 工具重试引 RetryPolicy,拆置 tool.py
+                                     会构成 model.py ↔ tool.py 环)
+    HookVerdict                      allow / deny / require_approval 三态(§2.2,Runner/PermissionHook/Guardrail 共用)
     PendingCall                      call + reason,待审批调用持久化载体(§2.6,reason 随快照落库)
-    HookVerdict                      allow / deny / require_approval 三态(§2.2)
+    RunSnapshot                      挂起/崩溃恢复快照(§2.6;RunCheckpoint Protocol 归 session.py)
     RunConfig                        运行配置(纯数据;RunSnapshot.config 引用,runner.py 重导出;2026-10-30 三轮复审)
+    RunContext                       run_id / deps / usage / session_id(str | None,对齐 adhoc run)/ step_id
+                                     (§2.11,六轮终审自 agent.py 迁入:Hook 签名引 RunContext + Agent.hooks
+                                     引 Hook,原归属构成 agent.py ↔ hooks.py 硬环)
 
 注意:
 - session 序列化落库后补字段即数据迁移,字段务必一次定对。
-- ToolSpec / ToolResult 归 tool.py(§2.7),不进本模块;本模块只收 ToolCall。
-- SkillSource 移驻 agent.py(2026-10-30 三轮复审:resolve 签名引用 RunContext,防 types↔agent 循环 import,见 §2.10)。
+- 工具三件套整组归本模块(六轮终审);tool.py 只留 @tool / ToolRegistry / 执行管道。
+- SkillSource 留 agent.py(六轮终审注:RunContext 迁入本模块后 types↔agent 环已消除,但 SkillSource
+  与唯一消费方 Agent.skills 同住更内聚,不再迁移,见 §2.10)。
 - Message.id 赋值纪律:Runner 在消息进入落库路径前必须赋 id;id=None 照写不去重(见 §2.1 / §2.9)。
 """

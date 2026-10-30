@@ -1,8 +1,8 @@
-"""Hook 管道与护栏:所有安全策略的唯一落点。
+"""Hook 管道:所有安全策略的唯一落点(HookVerdict 归 types.py;Guardrail 归 guardrails.py,T2-3 新增文件,六轮终审)。
 
 规划内容:
 
-    T2-1  Hook Protocol(pre_tool_use / post_tool_use)+ HookVerdict 三态裁决(§2.2):
+    T2-1  Hook Protocol(pre_tool_use / post_tool_use)+ 三态裁决(§2.2):
           deny → is_error ToolResult 回填,模型可改道重试;
           require_approval → run 挂起为 pending(T2-7);
           Hook 自身抛异常 → 按 deny 处理并记录事件,策略永不因 Hook 崩溃失效;

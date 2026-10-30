@@ -7,6 +7,6 @@
           同一 session_id 并发 run 抛 SessionBusy(v1 单进程语义)
           source of truth:run 中以 RunSnapshot 为执行权威;run 结束/挂起时
           消息统一 append 回 Session,Session 历史是跨 run 的唯一权威
-    T2-6  RunCheckpoint Protocol + RunSnapshot(§2.6):断点续跑与 HITL 审批
+    T2-6  RunCheckpoint Protocol(§2.6;RunSnapshot 本体归 types.py)——断点续跑与 HITL 审批
           共用同一底座;SQLite 实现在 extras/mainspring-session-sqlite
 """
