@@ -17,21 +17,24 @@ from __future__ import annotations
 
 import asyncio
 import random
+import time
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, TypeVar, cast
 
 from pydantic import BaseModel, SecretStr
 
-from .errors import AgentRunError, ModelAPIError
+from .errors import DEGRADABLE_ERROR_TYPES, AgentRunError, ModelAPIError
 from .types import Message, ModelFinishReason, ModelResponse, ToolCall, ToolSpec, Usage
 
 __all__ = [
     "ChatModel",
     "ConcurrencyLimitedModel",
+    "FallbackEvent",
+    "FallbackModel",
     "ModelCall",
     "ModelProfile",
     "ModelSettings",
@@ -42,6 +45,7 @@ __all__ = [
     "TestModel",
     "ToolCallDelta",
     "call_with_retry",
+    "drain_fallbacks",
 ]
 
 T = TypeVar("T")
@@ -450,3 +454,200 @@ class ConcurrencyLimitedModel(ChatModel):
                 yield
             finally:
                 self._in_flight -= 1
+
+
+class FallbackEvent(BaseModel):
+    """一次降级记录(§2.4 `model_fallback` 事件的模型层来源,T3-3)。
+
+    降级事实发生在模型层,事件落点只能在 Runner——所以模型层先记账,Runner 在调用返回后
+    `drain_fallbacks()` 取走并补上 run_id / step_id 发成 RunEvent(provider 层不产 RunEvent
+    的分层不变)。`reason` 区分「失败后降级」与「冷却窗口命中直接走备选」。
+    """
+
+    from_model: str
+    to_model: str
+    error_type: str
+    reason: Literal["error", "cooldown"] = "error"
+
+
+@dataclass
+class _ChainEntry:
+    """降级链上的一段:模型 + 冷却状态(失败次数与最后一次错误标签用于审计)。"""
+
+    model: ChatModel
+    cooldown_until: float = 0.0
+    failures: int = 0
+    last_error_type: str = "unknown"
+
+    @property
+    def name(self) -> str:
+        return self.model.profile.model
+
+
+class FallbackModel(ChatModel):
+    """多模型容灾组合器(T3-3):错误分类 → 按序降级 → 冷却窗口。
+
+    三条边界写死在实现里,而不是留给调用方「记得」:
+
+    1. **只有值得降级的错误才降级**:判据是 `DEGRADABLE_ERROR_TYPES`(T2-9 分类表)。
+       `invalid_request` 换一家也一样错,`content_filter` 换一家也被拦——这类错误原样上抛,
+       否则只是把同一个 400 拿去别处再撞一次;
+    2. **重试在降级之前**:内层模型自己的 `call_with_retry` 已经用尽退避,到这里说明该换模型了
+       (`retryable=False`),这一层不再退避;
+    3. **流式遵循 ADR-003 简化策略**:首字节前失败可降级,一旦开始向外推流就不再降级——
+       半个回答接半个回答会污染上下文,不如让上层明确失败。
+
+    失败的一段进入冷却窗口(`cooldown` 秒),窗口内后续调用直接跳过它但仍会记一条
+    `reason="cooldown"` 的降级记录(审计要能回答「这次为什么没用主模型」);
+    全部段都在冷却时按序照试(fail-open):宁可在冷却期试一次,也不硬失败。
+    """
+
+    def __init__(
+        self,
+        primary: ChatModel,
+        *fallbacks: ChatModel,
+        cooldown: float = 30.0,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        if not fallbacks:
+            raise ValueError("FallbackModel 至少需要一个备选模型,否则它只是多余的一层包装")
+        if cooldown < 0:
+            raise ValueError(f"cooldown 不能为负,收到 {cooldown}")
+        super().__init__(
+            profile=primary.profile, provider=primary.provider, settings=primary.settings
+        )
+        self._entries = [_ChainEntry(primary), *(_ChainEntry(model) for model in fallbacks)]
+        self.cooldown = cooldown
+        self._clock = clock or time.monotonic
+        self._pending: list[FallbackEvent] = []
+        self.fallbacks_taken = 0  # 观测口:真正切走的次数(冷却跳过不计)
+
+    # ------------------------------------------------------------------ 观测口
+
+    @property
+    def chain(self) -> list[str]:
+        """降级链的模型标识(声明序)。"""
+        return [entry.name for entry in self._entries]
+
+    @property
+    def failures(self) -> dict[str, int]:
+        """各段累计失败次数(冷却判定之外的运维视图)。"""
+        return {entry.name: entry.failures for entry in self._entries}
+
+    def cooldown_remaining(self, model: str) -> float:
+        """指定模型还剩多少秒冷却(不在冷却返回 0)。"""
+        remaining = 0.0
+        for entry in self._entries:
+            if entry.name == model:
+                remaining = max(0.0, entry.cooldown_until - self._clock())
+        return remaining
+
+    def drain_fallbacks(self) -> list[FallbackEvent]:
+        """取走并清空待上报的降级记录(Runner 每次调用后调用一次)。"""
+        pending, self._pending = self._pending, []
+        return pending
+
+    # ------------------------------------------------------------------ 入口
+
+    async def chat(
+        self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
+    ) -> ModelResponse:
+        candidates = self._candidates()
+        error: ModelAPIError | None = None
+        for index, entry in enumerate(candidates):
+            try:
+                response = await entry.model.chat(messages, tools, settings)
+            except ModelAPIError as exc:
+                self._handle_failure(entry, candidates, index, exc)
+                error = exc
+                continue
+            self._mark_healthy(entry)
+            return response
+        raise error or AgentRunError("降级链为空:没有可尝试的模型")
+
+    async def stream(
+        self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
+    ) -> AsyncIterator[StreamEvent]:
+        candidates = self._candidates()
+        error: ModelAPIError | None = None
+        for index, entry in enumerate(candidates):
+            iterator = entry.model.stream(messages, tools, settings).__aiter__()
+            try:
+                first = await iterator.__anext__()
+            except StopAsyncIteration:
+                self._mark_healthy(entry)
+                return
+            except ModelAPIError as exc:
+                self._handle_failure(entry, candidates, index, exc)
+                error = exc
+                continue
+            # 首字节已产出:此后失败一律上抛,不再换模型(ADR-003)
+            self._mark_healthy(entry)
+            yield first
+            async for event in iterator:
+                yield event
+            return
+        raise error or AgentRunError("降级链为空:没有可尝试的模型")
+
+    # ------------------------------------------------------------------ 内部
+
+    def _candidates(self) -> list[_ChainEntry]:
+        """按序给出可尝试的段;跳过冷却段并记一条 cooldown 降级记录。"""
+        now = self._clock()
+        live = [entry for entry in self._entries if entry.cooldown_until <= now]
+        cooling = [entry for entry in self._entries if entry.cooldown_until > now]
+        if not live:  # 全部冷却:fail-open,按序照试
+            return list(self._entries)
+        if cooling:
+            self._record(cooling[0], live[0], cooling[0].last_error_type, "cooldown")
+        return live
+
+    def _handle_failure(
+        self,
+        entry: _ChainEntry,
+        candidates: list[_ChainEntry],
+        index: int,
+        exc: ModelAPIError,
+    ) -> None:
+        if exc.error_type not in DEGRADABLE_ERROR_TYPES:
+            raise exc  # 不值得降级:原样上抛,别把同一个错误拿去别处再撞
+        entry.failures += 1
+        entry.last_error_type = exc.error_type
+        entry.cooldown_until = self._clock() + self.cooldown
+        if index + 1 < len(candidates):
+            self._record(entry, candidates[index + 1], exc.error_type, "error")
+
+    def _mark_healthy(self, entry: _ChainEntry) -> None:
+        entry.cooldown_until = 0.0
+
+    def _record(
+        self, source: _ChainEntry, target: _ChainEntry, error_type: str, reason: str
+    ) -> None:
+        if reason == "error":
+            self.fallbacks_taken += 1
+        self._pending.append(
+            FallbackEvent(
+                from_model=source.name,
+                to_model=target.name,
+                error_type=error_type,
+                reason=cast(Any, reason),
+            )
+        )
+
+
+def drain_fallbacks(model: ChatModel) -> list[FallbackEvent]:
+    """收集模型包装链上累积的降级记录(降级在模型层,事件由 Runner 落 trace)。
+
+    沿 `.inner` 逐层向内走:调用方常把限流 / 录制回放套在 FallbackModel 外面,
+    降级记录在最里层,不穿透取就会被静默丢掉。
+    """
+    records: list[FallbackEvent] = []
+    cursor: Any = model
+    seen: set[int] = set()
+    while cursor is not None and id(cursor) not in seen:
+        seen.add(id(cursor))
+        drain = getattr(cursor, "drain_fallbacks", None)
+        if callable(drain):
+            records.extend(drain())
+        cursor = getattr(cursor, "inner", None)
+    return records

@@ -76,10 +76,13 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "StreamEvent",
         "ChatModel",
         "ConcurrencyLimitedModel",
+        "FallbackEvent",
+        "FallbackModel",
         "StreamAggregator",
         "TestModel",
         "ModelCall",
         "call_with_retry",
+        "drain_fallbacks",
     ],
     # T1-5 工具系统
     "tool": [

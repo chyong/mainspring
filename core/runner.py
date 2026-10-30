@@ -37,7 +37,7 @@ from .agent import Agent
 from .errors import AgentRunError
 from .guardrails import GuardrailOutcome, GuardrailPipeline, GuardrailViolation
 from .hooks import HookPipeline, build_pipeline
-from .model import ModelSettings, StreamAggregator
+from .model import ModelSettings, StreamAggregator, drain_fallbacks
 from .providers.base import apply_profile
 from .session import MemoryCheckpoint, MemoryStore, RunCheckpoint, Session, SessionStore
 from .tool import TOOL_RESULT_CLOSE, TOOL_RESULT_OPEN, ToolRegistry
@@ -891,11 +891,27 @@ class Runner:
             response = aggregator.result()
         else:
             response = await state.agent.model.chat(messages, state.specs, state.settings)
+        # 降级审计(T3-3):降级发生在模型层,事件只能在 Runner 落 —— 先补发 model_fallback,
+        # 再发 llm_call,保证 trace 里「为什么换了模型」出现在「实际用时」之前
+        fallbacks = drain_fallbacks(state.agent.model)
+        # 真正回答的是谁:有降级记录时就是最后一段的名字,否则是 agent 声明的模型。
+        # 少了这一行,llm_call 会把备选的用量记在主模型名下(成本归集直接算错账)
+        served_model = fallbacks[-1].to_model if fallbacks else state.agent.model.profile.model
+        for record in fallbacks:
+            await state.emitter.emit(
+                "model_fallback",
+                {
+                    "from_model": record.from_model,
+                    "to_model": record.to_model,
+                    "error_type": record.error_type,
+                    "reason": record.reason,
+                },
+            )
         # attempts 来自 provider 层的重试审计(T2-9):流式不重试,聚合结果固定 1
         await state.emitter.emit(
             "llm_call",
             {
-                "model": state.agent.model.profile.model,
+                "model": served_model,
                 "usage": response.usage.model_dump(),
                 "attempts": response.attempts,
                 "finish_reason": response.finish_reason,
