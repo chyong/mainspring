@@ -1,12 +1,406 @@
-"""OpenAI 兼容方言基类:一份实现覆盖 10+ 厂商(整个框架模型层成败所系)。
+"""OpenAI 兼容方言基类:一份实现覆盖 10+ 厂商(T1-4,L 级硬骨头)。
 
-规划内容(T1-4 落地,L 级硬骨头,动手前先写 10 行设计说明):
+设计说明(动手前 10 行):
 
-    非流式 + SSE 流式双路径;流式 tool_call 增量聚合(id / name / args 分片拼装)
-    SSE 边界:异常帧、keepalive 注释行、usage 最终帧
-    reasoning 字段映射表冻结为夹具:reasoning_content(DeepSeek / Qwen / GLM / Kimi / 豆包)
-    与 OpenAI o 系 reasoning_tokens 双向映射 → Message.thinking / Usage.reasoning_tokens
-    硬编码依赖仅 httpx(直连 /chat/completions),SDK 不进 core 依赖
+1. 硬依赖仅 httpx,直连 `/chat/completions`,不引 OpenAI SDK(T0-1 core 依赖红线);
+2. 端点 / 密钥全部来自 Provider(T1-3),方言实现不知道厂商名——换厂商零代码改动;
+3. 非流式与 SSE 流式走同一 payload 构造与消息转换,只有 `stream` 标志与响应解析不同;
+4. 流式输出 provider 层 `StreamEvent` 增量,聚合责任在 model.StreamAggregator(T1-2)——
+   本模块不组装完整响应,避免与 Runner 的运行层聚合重复;
+5. SSE 边界:keepalive 注释行(`:`)、空行、`[DONE]`、空 choices 的 usage 帧、
+   非 JSON 帧(明确报 invalid_response,不静默吞掉);
+6. 工具调用分片(id / name / arguments)原样下传,缺 id 时由聚合层 / 本层补生成;
+7. reasoning 字段按厂商键名表提取到 Message.thinking,用量 reasoning_tokens 进 Usage;
+   thinking 默认不回传模型(T3-9),出站消息不带 reasoning 字段;
+8. HTTP 错误统一映射 ModelAPIError(error_type 决定可重试性,见 core/errors.py);
+9. 非流式调用包 `call_with_retry`(T1-2);流式首字节前失败直接上抛,中途失败不断点续传(v1);
+10. 多模态 v1 仅图像输入:base64 Part 拼 data URL,url Part 直传。
 
-薄配置同目录:openai / deepseek / qwen / moonshot / glm / ollama,只差 base_url 与 key。
+厂商薄配置(openai / deepseek / qwen / moonshot / glm / ollama)只提供默认模型、
+Provider 构建与 Profile,共用本模块。
 """
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import AsyncIterator
+from typing import Any
+
+import httpx
+
+from ..errors import MainspringError, ModelAPIError
+from ..model import (
+    ChatModel,
+    ModelProfile,
+    ModelSettings,
+    Provider,
+    StreamEvent,
+    ToolCallDelta,
+    call_with_retry,
+)
+from ..types import ImagePart, Message, ModelResponse, TextPart, ToolCall, ToolSpec, Usage
+
+__all__ = ["REASONING_CONTENT_KEYS", "OpenAICompatibleModel"]
+
+# reasoning 文本字段键名表(2026-10-30 冻结为夹具,T3-12 矩阵继续扩充):
+#   DeepSeek / Qwen / GLM / Kimi / 豆包 → reasoning_content
+#   部分兼容端点 → reasoning / thinking
+REASONING_CONTENT_KEYS: tuple[str, ...] = ("reasoning_content", "reasoning", "thinking")
+
+# 模型级 finish_reason 白名单(§2.1);其余值一律按 stop / tool_calls 兜底
+_KNOWN_FINISH_REASONS = frozenset({"stop", "tool_calls", "length", "content_filter"})
+
+
+class OpenAICompatibleModel(ChatModel):
+    """OpenAI `/chat/completions` 兼容方言(T1-4)。
+
+    transport 仅测试注入(httpx.MockTransport);生产路径每次调用自建短生命周期
+    AsyncClient,避免未关闭连接池的悬挂资源。
+    """
+
+    def __init__(
+        self,
+        *,
+        profile: ModelProfile,
+        provider: Provider,
+        settings: ModelSettings | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        super().__init__(profile=profile, provider=provider, settings=settings)
+        self._transport = transport
+
+    # ------------------------------------------------------------------ 入口
+
+    async def chat(
+        self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
+    ) -> ModelResponse:
+        response, _attempts = await call_with_retry(
+            lambda: self._chat_once(messages, tools, settings), settings.retry
+        )
+        return response
+
+    async def stream(
+        self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
+    ) -> AsyncIterator[StreamEvent]:
+        payload = self._build_payload(messages, tools, settings, stream=True)
+        async with (
+            self._client(settings) as client,
+            client.stream(
+                "POST", self._endpoint(), json=payload, headers=self._headers(settings)
+            ) as response,
+        ):
+            if response.status_code >= 400:
+                body = await response.aread()
+                raise self._http_error(response.status_code, body)
+            async for line in response.aiter_lines():
+                frame = line.strip()
+                if not frame or frame.startswith(":"):
+                    continue  # 空行 / keepalive 注释行
+                if not frame.startswith("data:"):
+                    continue  # event: / id: 等 SSE 控制行
+                data = frame[len("data:") :].strip()
+                if data == "[DONE]":
+                    break
+                for event in self._parse_stream_frame(data):
+                    yield event
+
+    # -------------------------------------------------------------- 单次调用
+
+    async def _chat_once(
+        self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
+    ) -> ModelResponse:
+        payload = self._build_payload(messages, tools, settings, stream=False)
+        try:
+            async with self._client(settings) as client:
+                response = await client.post(
+                    self._endpoint(), json=payload, headers=self._headers(settings)
+                )
+        except httpx.TimeoutException as exc:
+            raise self._timeout_error() from exc
+        except httpx.HTTPError as exc:
+            raise self._network_error(exc) from exc
+
+        if response.status_code >= 400:
+            raise self._http_error(response.status_code, response.content)
+        return self._parse_response(response.content)
+
+    def _client(self, settings: ModelSettings) -> httpx.AsyncClient:
+        return httpx.AsyncClient(timeout=settings.timeout, transport=self._transport)
+
+    def _endpoint(self) -> str:
+        if not self.provider.base_url:
+            raise MainspringError(
+                f"provider {self.provider.name} 缺少 base_url;请配置端点或使用已知厂商"
+            )
+        return f"{self.provider.base_url.rstrip('/')}/chat/completions"
+
+    def _headers(self, settings: ModelSettings) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.provider.api_key:
+            headers["Authorization"] = f"Bearer {self.provider.api_key.get_secret_value()}"
+        headers.update(settings.extra_headers)
+        return headers
+
+    # ------------------------------------------------------------ payload 构造
+
+    def _build_payload(
+        self,
+        messages: list[Message],
+        tools: list[ToolSpec],
+        settings: ModelSettings,
+        *,
+        stream: bool,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": self.profile.model,
+            "messages": [_to_openai_message(message) for message in messages],
+            "stream": stream,
+        }
+        if stream:
+            payload["stream_options"] = {"include_usage": True}
+        if tools:
+            payload["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": spec.name,
+                        "description": spec.description,
+                        "parameters": spec.parameters,
+                        **({"strict": True} if spec.strict else {}),
+                    },
+                }
+                for spec in tools
+            ]
+        optional: dict[str, Any] = {
+            "temperature": settings.temperature,
+            "top_p": settings.top_p,
+            "max_tokens": settings.max_output_tokens,
+            "stop": settings.stop or None,
+            "seed": settings.seed,
+            "tool_choice": settings.tool_choice,
+            "parallel_tool_calls": settings.parallel_tool_calls,
+            "response_format": settings.response_format,
+            "reasoning_effort": settings.reasoning_effort,
+        }
+        payload.update({key: value for key, value in optional.items() if value is not None})
+        # 方言逃逸口(top_k / num_ctx 等),最后覆盖,允许用户强制覆盖公共字段
+        payload.update(self.provider.extra)
+        return payload
+
+    # ---------------------------------------------------------------- 响应解析
+
+    def _parse_response(self, content: bytes) -> ModelResponse:
+        try:
+            data = json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise self._invalid_response("响应不是合法 JSON") from exc
+        choices = data.get("choices") if isinstance(data, dict) else None
+        if not isinstance(choices, list) or not choices:
+            raise self._invalid_response("响应缺少 choices")
+        choice = choices[0] if isinstance(choices[0], dict) else {}
+        message = choice.get("message")
+        if not isinstance(message, dict):
+            raise self._invalid_response("响应缺少 message")
+
+        calls = [
+            ToolCall(
+                id=call.get("id") or f"call_{uuid.uuid4().hex}",
+                name=(call.get("function") or {}).get("name") or "",
+                arguments=(call.get("function") or {}).get("arguments") or "",
+            )
+            for call in message.get("tool_calls") or []
+            if isinstance(call, dict) and isinstance(call.get("function"), dict)
+        ]
+        return ModelResponse(
+            message=Message(
+                role="assistant",
+                content=_flatten_content(message.get("content")),
+                thinking=_extract_reasoning(message),
+                tool_calls=calls,
+            ),
+            usage=_parse_usage(data.get("usage")),
+            finish_reason=_map_finish_reason(choice.get("finish_reason"), bool(calls)),
+        )
+
+    def _parse_stream_frame(self, data: str) -> list[StreamEvent]:
+        try:
+            payload = json.loads(data)
+        except json.JSONDecodeError as exc:
+            raise self._invalid_response("SSE 帧不是合法 JSON") from exc
+        if not isinstance(payload, dict):
+            raise self._invalid_response("SSE 帧不是 JSON 对象")
+
+        events: list[StreamEvent] = []
+        usage = payload.get("usage")
+        if isinstance(usage, dict):
+            # 空 choices 的 usage 帧(部分厂商仅此帧带用量)
+            events.append(StreamEvent(type="usage", usage=_parse_usage(usage)))
+
+        choices = payload.get("choices") or []
+        for choice in choices:
+            if not isinstance(choice, dict):
+                continue
+            delta = choice.get("delta") or {}
+            if not isinstance(delta, dict):
+                continue
+            reasoning = _extract_reasoning(delta)
+            if reasoning:
+                events.append(StreamEvent(type="thinking", thinking=reasoning))
+            text = _flatten_content(delta.get("content"))
+            if text:
+                events.append(StreamEvent(type="text", text=text))
+            for index, call in enumerate(delta.get("tool_calls") or []):
+                if not isinstance(call, dict):
+                    continue
+                function = call.get("function") or {}
+                events.append(
+                    StreamEvent(
+                        type="tool_call",
+                        tool_call=ToolCallDelta(
+                            index=call.get("index", index),
+                            id=call.get("id"),
+                            name=function.get("name"),
+                            arguments=function.get("arguments"),
+                        ),
+                    )
+                )
+            finish_reason = choice.get("finish_reason")
+            if finish_reason is not None:
+                events.append(
+                    StreamEvent(
+                        type="finish",
+                        finish_reason=_map_finish_reason(finish_reason, False),
+                    )
+                )
+        return events
+
+    # ---------------------------------------------------------------- 错误映射
+
+    def _http_error(self, status_code: int, body: bytes) -> ModelAPIError:
+        error_type = {
+            429: "rate_limit",
+            401: "auth_error",
+            403: "auth_error",
+            408: "timeout",
+            400: "invalid_request",
+            404: "invalid_request",
+            422: "invalid_request",
+        }.get(status_code, "server_error" if status_code >= 500 else "unknown")
+        return ModelAPIError(
+            f"模型接口返回 HTTP {status_code}:{_safe_error_body(body)}",
+            provider=self.provider.name,
+            model=self.profile.model,
+            status_code=status_code,
+            error_type=error_type,
+        )
+
+    def _timeout_error(self) -> ModelAPIError:
+        return ModelAPIError(
+            f"模型调用超时({self.profile.model})",
+            provider=self.provider.name,
+            model=self.profile.model,
+            error_type="timeout",
+        )
+
+    def _network_error(self, exc: httpx.HTTPError) -> ModelAPIError:
+        return ModelAPIError(
+            f"模型接口网络错误:{type(exc).__name__}",
+            provider=self.provider.name,
+            model=self.profile.model,
+            error_type="server_error",
+        )
+
+    def _invalid_response(self, detail: str) -> ModelAPIError:
+        return ModelAPIError(
+            f"模型响应格式异常:{detail}",
+            provider=self.provider.name,
+            model=self.profile.model,
+            error_type="invalid_response",
+        )
+
+
+# ------------------------------------------------------------------ 转换工具
+
+
+def _to_openai_message(message: Message) -> dict[str, Any]:
+    """统一 Message → OpenAI 消息(thinking 不回传,T3-9)。"""
+    payload: dict[str, Any] = {"role": message.role}
+    if isinstance(message.content, str):
+        payload["content"] = message.content
+    else:
+        payload["content"] = [_to_openai_part(part) for part in message.content]
+    if message.role == "tool" and message.tool_call_id is not None:
+        payload["tool_call_id"] = message.tool_call_id
+    if message.tool_calls:
+        payload["tool_calls"] = [
+            {
+                "id": call.id,
+                "type": "function",
+                "function": {"name": call.name, "arguments": call.arguments},
+            }
+            for call in message.tool_calls
+        ]
+        if isinstance(message.content, str) and not message.content:
+            payload["content"] = None
+    return payload
+
+
+def _to_openai_part(part: TextPart | ImagePart) -> dict[str, Any]:
+    if isinstance(part, TextPart):
+        return {"type": "text", "text": part.text}
+    url = part.url if part.url is not None else f"data:{part.media_type};base64,{part.data}"
+    return {"type": "image_url", "image_url": {"url": url}}
+
+
+def _flatten_content(content: Any) -> str:
+    """兼容 content 为 str / 文本 Part 数组 / None 三种形态。"""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        chunks: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                chunks.append(item["text"])
+        return "".join(chunks)
+    return ""
+
+
+def _extract_reasoning(message: dict[str, Any]) -> str | None:
+    for key in REASONING_CONTENT_KEYS:
+        value = message.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _parse_usage(raw: Any) -> Usage:
+    if not isinstance(raw, dict):
+        return Usage()
+    prompt_details = raw.get("prompt_tokens_details")
+    completion_details = raw.get("completion_tokens_details")
+    return Usage(
+        input_tokens=int(raw.get("prompt_tokens") or 0),
+        output_tokens=int(raw.get("completion_tokens") or 0),
+        cache_read_tokens=int(
+            prompt_details.get("cached_tokens") or 0 if isinstance(prompt_details, dict) else 0
+        ),
+        reasoning_tokens=int(
+            completion_details.get("reasoning_tokens") or 0
+            if isinstance(completion_details, dict)
+            else 0
+        ),
+    )
+
+
+def _map_finish_reason(raw: Any, has_tool_calls: bool) -> Any:
+    if isinstance(raw, str) and raw in _KNOWN_FINISH_REASONS:
+        return raw
+    # 部分兼容端点 finish_reason 为空 / 非标准:有工具调用按 tool_calls,否则 stop
+    return "tool_calls" if has_tool_calls else "stop"
+
+
+def _safe_error_body(body: bytes, limit: int = 400) -> str:
+    """截断错误响应体:只留可定位信息,绝不回显请求头 / 密钥。"""
+    text = body.decode("utf-8", errors="replace").strip()
+    return text[:limit] if text else "(空响应体)"
