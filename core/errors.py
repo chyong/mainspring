@@ -5,6 +5,7 @@
     ToolRetryError      工具层要求重试(仅幂等工具允许,退避复用 RetryPolicy,T1-5)
     SessionBusy         同一 session 并发 run(§2.9 控制流异常,不进可重试层级)
     UnsupportedCapability  Profile 缺能力时明确报错,不撞 500(T1-3)
+    ConfigError          yaml 装载 / 装配错误,带来源、行号与字段路径(T1-11)
 
 MaxTurnsExceeded 已除名(五轮复审):max_turns 超限是 finish_reason="max_turns" 优雅终态。
 """
@@ -14,6 +15,7 @@ from __future__ import annotations
 __all__ = [
     "RETRYABLE_ERROR_TYPES",
     "AgentRunError",
+    "ConfigError",
     "MainspringError",
     "ModelAPIError",
     "SessionBusy",
@@ -69,3 +71,7 @@ class SessionBusy(MainspringError):
 
 class UnsupportedCapability(MainspringError):
     """ModelProfile 缺能力(T1-3):明确报错,不撞 provider 500。"""
+
+
+class ConfigError(MainspringError):
+    """yaml 装载 / 装配错误(T1-11):消息内含来源、行号与字段路径,便于定位。"""

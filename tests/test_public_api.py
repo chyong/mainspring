@@ -59,6 +59,7 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "ToolRetryError",
         "SessionBusy",
         "UnsupportedCapability",
+        "ConfigError",
         "RETRYABLE_ERROR_TYPES",
     ],
     # T1-2 模型层(Provider / ModelProfile 六轮终审前移至本模块)
@@ -116,6 +117,26 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "build_provider",
         "default_profile",
         "lazy_import",
+    ],
+    # T1-11 配置装载与装配
+    "config": [
+        "AgentConfig",
+        "MainspringConfig",
+        "ModelConfig",
+        "ModelSettingsConfig",
+        "RetryPolicyConfig",
+        "RunSection",
+        "SessionConfig",
+        "TracingConfig",
+        "build_agent",
+        "build_model",
+        "build_run_config",
+        "build_runner",
+        "build_sink",
+        "build_store",
+        "load_config",
+        "load_config_file",
+        "parse_duration",
     ],
 }
 

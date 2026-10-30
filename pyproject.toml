@@ -12,6 +12,10 @@ dependencies = [
     "httpx>=0.27,<1",
 ]
 
+[project.optional-dependencies]
+# yaml 配置装载(T1-11):惰性导入,缺失时报安装提示;基础依赖红线不变
+config = ["pyyaml>=6.0"]
+
 [dependency-groups]
 # 收编全部 extras:裸 `uv sync` 一键装齐(T0-1 验收);
 # core 单独环境 / T4-5 卸载外挂验证用 `uv sync --no-dev`。
@@ -23,6 +27,8 @@ dev = [
     "pytest-asyncio>=0.24",
     "pytest-cov>=6.0",
     "import-linter>=2.0",
+    # 配置装载(T1-11)测试依赖
+    "pyyaml>=6.0",
     # extras(T0-1:裸 uv sync 一键装齐)
     "mainspring-mcp",
     "mainspring-workflow",

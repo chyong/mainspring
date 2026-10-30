@@ -1,0 +1,413 @@
+"""配置装载与装配(T1-11;ADR-004 / §2.11 配置装配层)。
+
+三段式:yaml → Config 纯数据模型 → 装配器 → 运行时对象(Agent / ChatModel / Runner)。
+
+    Config 数据模型   零运行时实例,是 yaml 的唯一反序列化目标;extra="forbid" 拒绝未知字段
+    ${VAR} 插值      解析后按字符串值替换;缺失变量立即报错并指明变量名与行号
+    错误定位         yaml 解析 / 校验失败均给出来源、行号与字段路径(ConfigError)
+    timedelta        wall_clock / approval_ttl 支持 ISO 8601 与 "90s" / "5m" / "1h30m" 简写
+    装配器           build_model / build_agent / build_run_config / build_store /
+                     build_sink / build_runner
+
+yaml 解析依赖 PyYAML:core 基础依赖仍只 pydantic + httpx(T0-1 红线),PyYAML 作为
+可选依赖 `mainspring[config]` 懒加载;缺失时报 MainspringError 并给出安装提示。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Callable, Mapping, Sequence
+from datetime import timedelta
+from pathlib import Path
+from typing import Any, Protocol, cast
+
+from pydantic import BaseModel, ConfigDict, SecretStr, ValidationError, field_validator
+
+from .agent import Agent
+from .errors import ConfigError, UnsupportedCapability
+from .model import ChatModel, ModelSettings, RetryPolicy
+from .providers import deepseek, glm, moonshot, ollama, openai, qwen
+from .providers.base import lazy_import
+from .runner import Runner
+from .session import MemoryStore, SessionStore
+from .tool import Tool
+from .tracing import ConsoleSink, TracingSink
+from .types import RunConfig
+
+__all__ = [
+    "AgentConfig",
+    "MainspringConfig",
+    "ModelConfig",
+    "ModelSettingsConfig",
+    "RetryPolicyConfig",
+    "RunSection",
+    "SessionConfig",
+    "TracingConfig",
+    "build_agent",
+    "build_model",
+    "build_run_config",
+    "build_runner",
+    "build_sink",
+    "build_store",
+    "load_config",
+    "load_config_file",
+    "parse_duration",
+]
+
+_ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_UNIT_SECONDS = {"s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
+_SHORT_DURATION = re.compile(r"(\d+(?:\.\d+)?)([smhd])")
+_ISO_DURATION = re.compile(
+    r"P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?"
+)
+
+
+# ------------------------------------------------------------------ 时长解析
+
+
+def parse_duration(value: Any) -> timedelta:
+    """解析时长:timedelta 原样返回;数字按秒;ISO 8601 或 "90s"/"5m"/"1h30m" 简写。"""
+    if isinstance(value, timedelta):
+        return value
+    if isinstance(value, bool):
+        raise ValueError(f"无法解析时长:{value!r}")
+    if isinstance(value, int | float):
+        return timedelta(seconds=float(value))
+    if not isinstance(value, str):
+        raise ValueError(f"无法解析时长:{value!r}")
+    text = value.strip()
+    if not text:
+        raise ValueError("时长不能为空")
+
+    iso = _ISO_DURATION.fullmatch(text)
+    if iso is not None:
+        days, hours, minutes, seconds = (float(part) if part else 0.0 for part in iso.groups())
+        if days == hours == minutes == seconds == 0.0:
+            raise ValueError(f"无法解析时长:{value!r}")
+        return timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
+
+    total = 0.0
+    position = 0
+    for match in _SHORT_DURATION.finditer(text):
+        if match.start() != position:
+            break
+        position = match.end()
+        total += float(match.group(1)) * _UNIT_SECONDS[match.group(2)]
+    if position == len(text) and position > 0:
+        return timedelta(seconds=total)
+    raise ValueError(f"无法解析时长:{value!r}(支持 90s / 5m / 1h30m 或 ISO 8601,如 PT90S)")
+
+
+# ------------------------------------------------------------------ 纯数据模型
+
+
+class RetryPolicyConfig(RetryPolicy):
+    """RetryPolicy 的 yaml 目标:未知字段报错(继承来的宽松校验收紧)。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ModelSettingsConfig(ModelSettings):
+    """ModelSettings 的 yaml 目标:未知字段报错(防拼错参数被静默忽略)。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    retry: RetryPolicyConfig = RetryPolicyConfig()
+
+
+class ModelConfig(BaseModel):
+    """单模型配置: provider 选方言,其余字段直落 Provider / ModelSettings。"""
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+    provider: str
+    model: str
+    base_url: str | None = None
+    api_key: SecretStr | None = None  # 只来自 ${VAR},序列化自动掩码
+    settings: ModelSettingsConfig = ModelSettingsConfig()
+
+
+class AgentConfig(BaseModel):
+    """Agent 中可配置的声明部分;工具 / skills 是运行时对象,由代码注入。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = "mainspring"
+    instructions: str = ""
+    max_turns: int = 20
+
+
+class RunSection(BaseModel):
+    """run 预算段:装配为 types.RunConfig。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_turns: int | None = None
+    token_budget: int | None = None
+    wall_clock: timedelta | None = None
+    approval_ttl: timedelta | None = None
+    no_progress_steps: int = 5
+
+    @field_validator("wall_clock", "approval_ttl", mode="before")
+    @classmethod
+    def _parse_duration_field(cls, value: object) -> object:
+        if value is None or isinstance(value, timedelta):
+            return value
+        try:
+            return parse_duration(value)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+
+
+class SessionConfig(BaseModel):
+    """会话后端段:M0 内置 memory;sqlite / redis / postgres 随 extras 落地。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    backend: str = "memory"
+
+
+class TracingConfig(BaseModel):
+    """追踪出口段:M0 内置 console;otel 随 extras 落地。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sink: str = "console"
+
+
+class MainspringConfig(BaseModel):
+    """yaml 根对象:纯数据,不持有任何运行时实例。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: ModelConfig
+    agent: AgentConfig = AgentConfig()
+    run: RunSection = RunSection()
+    session: SessionConfig = SessionConfig()
+    tracing: TracingConfig = TracingConfig()
+
+
+# ------------------------------------------------------------------ yaml 装载
+
+
+def load_config(
+    text: str,
+    *,
+    env: Mapping[str, str] | None = None,
+    source: str = "<yaml>",
+) -> MainspringConfig:
+    """yaml 文本 → MainspringConfig:${VAR} 插值 + 校验(错误带行号与字段路径)。"""
+    data, lines = _parse_yaml(text, source)
+    if data is None:
+        raise ConfigError(f"配置校验失败 {source}:<root>: 配置为空,缺少必填字段 model")
+    environ = os.environ if env is None else env
+    interpolated = _interpolate(data, (), environ, lines, source)
+    try:
+        return MainspringConfig.model_validate(interpolated)
+    except ValidationError as exc:
+        raise ConfigError(_format_validation_error(exc, lines, source)) from exc
+
+
+def load_config_file(
+    path: str | os.PathLike[str],
+    *,
+    env: Mapping[str, str] | None = None,
+) -> MainspringConfig:
+    """从文件装载配置;来源默认为文件路径,报错可定位到行。"""
+    file_path = Path(path)
+    text = file_path.read_text(encoding="utf-8")
+    return load_config(text, env=env, source=str(file_path))
+
+
+class _YamlModule(Protocol):
+    """PyYAML 的最小使用面(懒加载后按此协议访问,mypy 可见其属性)。"""
+
+    YAMLError: type[Exception]
+    MappingNode: type[Any]
+    SequenceNode: type[Any]
+
+    def compose(self, stream: str) -> Any: ...
+
+    def safe_load(self, stream: str) -> Any: ...
+
+
+def _yaml_module() -> _YamlModule:
+    return cast(_YamlModule, lazy_import("yaml", extra="pyyaml"))
+
+
+def _parse_yaml(text: str, source: str) -> tuple[Any, dict[tuple[object, ...], int]]:
+    module = _yaml_module()
+    try:
+        node = module.compose(text)
+        data = module.safe_load(text)
+    except module.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        line = mark.line + 1 if mark is not None else 1
+        problem = getattr(exc, "problem", str(exc))
+        raise ConfigError(f"配置解析失败 {source}:第 {line} 行:{problem}") from exc
+    lines: dict[tuple[object, ...], int] = {}
+    if node is not None:
+        _collect_lines(node, (), module, lines)
+    return data, lines
+
+
+def _collect_lines(
+    node: Any,
+    path: tuple[object, ...],
+    module: _YamlModule,
+    out: dict[tuple[object, ...], int],
+) -> None:
+    """把 yaml 节点树的字段路径映射到行号,供校验错误定位。"""
+    if isinstance(node, module.MappingNode):
+        for key_node, value_node in node.value:
+            key = str(key_node.value)
+            out[(*path, key)] = key_node.start_mark.line + 1
+            _collect_lines(value_node, (*path, key), module, out)
+    elif isinstance(node, module.SequenceNode):
+        for index, item in enumerate(node.value):
+            out[(*path, index)] = item.start_mark.line + 1
+            _collect_lines(item, (*path, index), module, out)
+
+
+def _interpolate(
+    value: Any,
+    path: tuple[object, ...],
+    env: Mapping[str, str],
+    lines: dict[tuple[object, ...], int],
+    source: str,
+) -> Any:
+    if isinstance(value, str):
+        return _ENV_PATTERN.sub(lambda match: _resolve_env(match, path, env, lines, source), value)
+    if isinstance(value, dict):
+        return {
+            str(key): _interpolate(item, (*path, str(key)), env, lines, source)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [
+            _interpolate(item, (*path, index), env, lines, source)
+            for index, item in enumerate(value)
+        ]
+    return value
+
+
+def _resolve_env(
+    match: re.Match[str],
+    path: tuple[object, ...],
+    env: Mapping[str, str],
+    lines: dict[tuple[object, ...], int],
+    source: str,
+) -> str:
+    name = match.group(1)
+    if name not in env:
+        line = _line_for(lines, path)
+        where = f"第 {line} 行 " if line is not None else ""
+        raise ConfigError(f"配置插值失败 {source}:{where}环境变量 {name} 未设置")
+    return env[name]
+
+
+def _line_for(lines: dict[tuple[object, ...], int], loc: tuple[object, ...]) -> int | None:
+    path = loc
+    while True:
+        if path in lines:
+            return lines[path]
+        if not path:
+            return None
+        path = path[:-1]
+
+
+def _format_validation_error(
+    exc: ValidationError,
+    lines: dict[tuple[object, ...], int],
+    source: str,
+) -> str:
+    parts: list[str] = []
+    for error in exc.errors():
+        loc = tuple(error["loc"])
+        line = _line_for(lines, loc)
+        where = ".".join(str(item) for item in loc) or "<root>"
+        prefix = f"第 {line} 行" if line is not None else "配置"
+        parts.append(f"{prefix} {where}: {error['msg']}")
+    return f"配置校验失败 {source}:" + "; ".join(parts)
+
+
+# ------------------------------------------------------------------ 装配器
+
+
+_PROVIDER_FACTORIES: dict[str, Callable[..., ChatModel]] = {
+    "deepseek": deepseek.create_model,
+    "glm": glm.create_model,
+    "moonshot": moonshot.create_model,
+    "ollama": ollama.create_model,
+    "openai": openai.create_model,
+    "qwen": qwen.create_model,
+}
+
+
+def build_model(config: ModelConfig) -> ChatModel:
+    """ModelConfig → ChatModel:provider 名解析方言,密钥经 Provider(SecretStr / 环境变量)。"""
+    name = config.provider.strip().lower()
+    factory = _PROVIDER_FACTORIES.get(name)
+    if factory is None:
+        if name in {"anthropic", "gemini"}:
+            raise UnsupportedCapability(
+                f"provider {name} 的原生方言尚未落地(T3);M0 请使用 OpenAI 兼容方言:"
+                f"{', '.join(sorted(_PROVIDER_FACTORIES))}"
+            )
+        raise UnsupportedCapability(
+            f"未知 provider:{config.provider};已知:{', '.join(sorted(_PROVIDER_FACTORIES))}"
+        )
+    api_key = config.api_key.get_secret_value() if config.api_key is not None else None
+    return factory(
+        config.model,
+        api_key=api_key,
+        base_url=config.base_url,
+        settings=config.settings,
+    )
+
+
+def build_agent(config: MainspringConfig, *, tools: Sequence[Tool] = ()) -> Agent:
+    """MainspringConfig → 运行时 Agent:模型由装配器构建,工具由代码注入。"""
+    return Agent(
+        name=config.agent.name,
+        instructions=config.agent.instructions,
+        model=build_model(config.model),
+        tools=list(tools),
+        max_turns=config.agent.max_turns,
+    )
+
+
+def build_run_config(run: RunSection) -> RunConfig:
+    """RunSection → types.RunConfig(预算四件套的纯数据载体)。"""
+    return RunConfig(
+        max_turns=run.max_turns,
+        token_budget=run.token_budget,
+        wall_clock=run.wall_clock,
+        approval_ttl=run.approval_ttl,
+        no_progress_steps=run.no_progress_steps,
+    )
+
+
+def build_store(config: SessionConfig) -> SessionStore:
+    """SessionConfig → SessionStore;M0 仅内置 memory,其余后端随 extras 装配。"""
+    if config.backend.strip().lower() == "memory":
+        return MemoryStore()
+    raise UnsupportedCapability(
+        f"session backend {config.backend} 未内置;M0 可用 memory,"
+        f"sqlite / redis / postgres 随 extras 安装后装配"
+    )
+
+
+def build_sink(config: TracingConfig) -> TracingSink:
+    """TracingConfig → TracingSink;M0 仅内置 console,otel 随 extras 装配。"""
+    if config.sink.strip().lower() == "console":
+        return ConsoleSink()
+    raise UnsupportedCapability(
+        f"tracing sink {config.sink} 未内置;M0 可用 console,otel 随 extras 安装后装配"
+    )
+
+
+def build_runner(config: MainspringConfig) -> Runner:
+    """按 yaml 装配 Runner(store / sink),循环与预算走 build_run_config。"""
+    return Runner(store=build_store(config.session), sink=build_sink(config.tracing))
