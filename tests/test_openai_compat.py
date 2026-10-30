@@ -237,12 +237,15 @@ async def test_chat_non_stream_parses_message_reasoning_usage_and_missing_call_i
     assert call.id  # 缺失 id 由 adapter 补生成
     assert call.name == "get_weather"
     assert call.arguments == '{"city":"上海"}'
+    # input_tokens=8 而非 12:T3-8 口径归一——prompt_tokens(12)含命中缓存的 4,
+    # Usage.input_tokens 只记「未命中」的部分,否则 budget_tokens 会把 4 计两遍
     assert response.usage == Usage(
-        input_tokens=12,
+        input_tokens=8,
         output_tokens=9,
         cache_read_tokens=4,
         reasoning_tokens=3,
     )
+    assert response.usage.cache_hit_rate == pytest.approx(4 / 12)
 
 
 @pytest.mark.asyncio

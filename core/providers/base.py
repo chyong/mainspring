@@ -66,6 +66,8 @@ PROVIDER_SPECS: dict[str, ProviderSpec] = {
             "supports_parallel_tool_calls": True,
             "supports_json": "json_schema",
             "supports_vision": True,
+            # 服务端自动按前缀缓存(无需请求参数),命中数走 prompt_tokens_details.cached_tokens
+            "supports_prompt_cache": True,
         },
     ),
     "deepseek": ProviderSpec(
@@ -75,6 +77,8 @@ PROVIDER_SPECS: dict[str, ProviderSpec] = {
         capabilities={
             "supports_tools": True,
             "supports_json": "json_object",
+            # 自动上下文缓存(命中数在 usage.prompt_cache_hit_tokens)
+            "supports_prompt_cache": True,
         },
     ),
     "qwen": ProviderSpec(
@@ -83,6 +87,7 @@ PROVIDER_SPECS: dict[str, ProviderSpec] = {
         capabilities={
             "supports_tools": True,
             "supports_json": "json_object",
+            "supports_prompt_cache": True,
         },
     ),
     "moonshot": ProviderSpec(
@@ -127,6 +132,7 @@ PROVIDER_SPECS: dict[str, ProviderSpec] = {
             "supports_tools": True,
             "supports_json": "json_schema",
             "supports_vision": True,
+            "supports_prompt_cache": True,  # 隐式缓存:cachedContentTokenCount
         },
     ),
 }

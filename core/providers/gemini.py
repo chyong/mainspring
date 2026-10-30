@@ -25,6 +25,7 @@
    §2.4 的 content_filter → run 级 guardrail 终态需要一条正常响应才走得通;
 9. 用量:`promptTokenCount → input`、`candidatesTokenCount → output`、
    `cachedContentTokenCount → cache_read`、`thoughtsTokenCount → reasoning`;
+   `promptTokenCount` **含** `cachedContentTokenCount`,故进 Usage 前先折减(T3-8 口径归一);
 10. Vertex AI 用 `Provider.extra["endpoint_path"]` 覆盖路径模板(项目 / 地域 / 发布者段由
     调用方给),与 T3-1 的网关口径一致:真 OAuth 签名不进 core。
 
@@ -558,8 +559,10 @@ def _block_reason(payload: dict[str, Any]) -> str | None:
 def _parse_usage(raw: Any) -> Usage:
     if not isinstance(raw, dict):
         return Usage()
-    return Usage(
-        input_tokens=_as_int(raw.get("promptTokenCount")),
+    # 口径归一(T3-8):promptTokenCount 含 cachedContentTokenCount(官方口径明确
+    # 「cached tokens are part of the prompt total」),先折减再进 Usage
+    return Usage.from_prompt_total(
+        prompt_tokens=_as_int(raw.get("promptTokenCount")),
         output_tokens=_as_int(raw.get("candidatesTokenCount")),
         cache_read_tokens=_as_int(raw.get("cachedContentTokenCount")),
         reasoning_tokens=_as_int(raw.get("thoughtsTokenCount")),

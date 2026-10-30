@@ -16,7 +16,12 @@
 9. 非流式调用包 `call_with_retry`(T1-2);流式包 `stream_single_retry`(T3-5)——首帧前断流
    重来一次,已推出内容则直接上抛,不做断点续传(v1)。两条路径的网络 / 超时异常统一映射
    为 ModelAPIError,error_type 供降级判定;
-10. 多模态 v1 仅图像输入:base64 Part 拼 data URL,url Part 直传。
+10. 多模态 v1 仅图像输入:base64 Part 拼 data URL,url Part 直传;
+11. 缓存命中(T3-8):`prompt_tokens` 含命中缓存的部分,进 Usage 前先折减成
+    「input_tokens = 未命中」——命中数的键名位置各家不同(标准 `prompt_tokens_details.
+    cached_tokens` / 顶层 `cached_tokens` / DeepSeek `prompt_cache_hit_tokens`),统一在
+    `_cache_read_tokens` 里认全。本层不打断缓存:常量(system + tools)顺序由上层保证,
+    方言层只做「不改写、不重排」。
 
 厂商薄配置(openai / deepseek / qwen / moonshot / glm / ollama)只提供默认模型、
 Provider 构建与 Profile,共用本模块。
@@ -44,12 +49,15 @@ from ..model import (
 )
 from ..types import ImagePart, Message, ModelResponse, TextPart, ToolCall, ToolSpec, Usage
 
-__all__ = ["REASONING_CONTENT_KEYS", "OpenAICompatibleModel"]
+__all__ = ["CACHE_READ_KEYS", "REASONING_CONTENT_KEYS", "OpenAICompatibleModel"]
 
 # reasoning 文本字段键名表(2026-10-30 冻结为夹具,T3-12 矩阵继续扩充):
 #   DeepSeek / Qwen / GLM / Kimi / 豆包 → reasoning_content
 #   部分兼容端点 → reasoning / thinking
 REASONING_CONTENT_KEYS: tuple[str, ...] = ("reasoning_content", "reasoning", "thinking")
+
+# 缓存命中数的键名表(T3-8):嵌套位与 usage 顶层都会查,厂商放哪一层都接得住
+CACHE_READ_KEYS: tuple[str, ...] = ("cached_tokens", "prompt_cache_hit_tokens")
 
 # 模型级 finish_reason 白名单(§2.1);其余值一律按 stop / tool_calls 兜底
 _KNOWN_FINISH_REASONS = frozenset({"stop", "tool_calls", "length", "content_filter"})
@@ -397,20 +405,38 @@ def _extract_reasoning(message: dict[str, Any]) -> str | None:
 def _parse_usage(raw: Any) -> Usage:
     if not isinstance(raw, dict):
         return Usage()
-    prompt_details = raw.get("prompt_tokens_details")
     completion_details = raw.get("completion_tokens_details")
-    return Usage(
-        input_tokens=int(raw.get("prompt_tokens") or 0),
+    # 口径归一(T3-8):prompt_tokens 含命中缓存的部分,交由 from_prompt_total 折减
+    return Usage.from_prompt_total(
+        prompt_tokens=int(raw.get("prompt_tokens") or 0),
         output_tokens=int(raw.get("completion_tokens") or 0),
-        cache_read_tokens=int(
-            prompt_details.get("cached_tokens") or 0 if isinstance(prompt_details, dict) else 0
-        ),
+        cache_read_tokens=_cache_read_tokens(raw),
         reasoning_tokens=int(
             completion_details.get("reasoning_tokens") or 0
             if isinstance(completion_details, dict)
             else 0
         ),
     )
+
+
+def _cache_read_tokens(raw: dict[str, Any]) -> int:
+    """取缓存命中数:同一厂家联盟里三种放法都要认(T3-8)。
+
+    - `prompt_tokens_details.cached_tokens` —— OpenAI / DashScope 等标准位置;
+    - `usage.cached_tokens` —— Moonshot 等把命中数放顶层的兼容端点;
+    - `prompt_cache_hit_tokens` —— DeepSeek 自有键名(与 `prompt_cache_miss_tokens` 成对)。
+
+    先查嵌套再查顶层:标准位置有值就以它为准,避免同一响应两种键并存时取错。
+    """
+    details = raw.get("prompt_tokens_details")
+    for source in ((details if isinstance(details, dict) else {}), raw):
+        for key in CACHE_READ_KEYS:
+            value = source.get(key)
+            if isinstance(value, int) and value > 0:
+                return value
+            if isinstance(value, str) and value.isdigit() and int(value) > 0:
+                return int(value)
+    return 0
 
 
 def _map_finish_reason(raw: Any, has_tool_calls: bool) -> Any:

@@ -193,13 +193,47 @@ class Message(BaseModel):
 
 
 class Usage(BaseModel):
-    """用量五字段(§2.1)。"""
+    """用量五字段(§2.1;T3-8 补口径契约)。
 
-    input_tokens: int = 0
+    **口径契约:`input_tokens` 只统计「未命中缓存」的输入。** 各家原生口径不一致:
+    Anthropic 的 `input_tokens` 本来就排除 `cache_read` / `cache_creation`;而
+    OpenAI 系 `prompt_tokens`、Gemini `promptTokenCount` 都把命中缓存的部分算在里面
+    (DeepSeek 更直白,拆成 `prompt_cache_hit_tokens + prompt_cache_miss_tokens`)。
+    含缓存的厂商在方言层先用 `from_prompt_total` 折减,再进本表——不折减有两个后果:
+    `budget_tokens` 把同一批 token 计两遍(预算提前触发),`cache_hit_rate` 分母虚高
+    (命中率偏低)。命中率要跨厂商可比,这条契约就得先定死。
+    """
+
+    input_tokens: int = 0  # 未命中缓存的输入
     output_tokens: int = 0
     cache_creation_tokens: int = 0  # Anthropic cache_creation_input_tokens
-    cache_read_tokens: int = 0  # cache_read_input_tokens
+    cache_read_tokens: int = 0  # cache_read_input_tokens / cached_tokens / prompt_cache_hit_tokens
     reasoning_tokens: int = 0  # OpenAI reasoning_tokens 等
+
+    @classmethod
+    def from_prompt_total(
+        cls,
+        *,
+        prompt_tokens: int,
+        output_tokens: int = 0,
+        cache_read_tokens: int = 0,
+        cache_creation_tokens: int = 0,
+        reasoning_tokens: int = 0,
+    ) -> Usage:
+        """按「prompt 总量含缓存命中」的厂商口径构造,内部折减出 input_tokens。
+
+        负数与「命中数大于总量」的异常回传一律夹到合法区间:宁可少记缓存,也不让
+        预算虚增——厂商回传脏数据时,错误的预算比错误的命中率更疼。
+        """
+        total = max(0, prompt_tokens)
+        cache_read = min(max(0, cache_read_tokens), total)
+        return cls(
+            input_tokens=total - cache_read,
+            output_tokens=max(0, output_tokens),
+            cache_creation_tokens=max(0, cache_creation_tokens),
+            cache_read_tokens=cache_read,
+            reasoning_tokens=max(0, reasoning_tokens),
+        )
 
     def merge(self, other: Usage) -> Usage:
         """累加另一次调用的用量,返回新实例(不修改自身)。"""
@@ -220,6 +254,18 @@ class Usage(BaseModel):
             + self.cache_creation_tokens
             + self.cache_read_tokens
         )
+
+    @property
+    def cache_hit_rate(self) -> float:
+        """输入侧缓存命中率(0~1):命中 token / 输入总量(T3-8)。
+
+        分母是「未命中 + 命中 + 写入」三者之和,即厂商口径下的完整输入;没有输入时
+        返回 0.0 而不是抛错——空调用的命中率无意义,不该让统计路径炸掉。
+        """
+        total = self.input_tokens + self.cache_read_tokens + self.cache_creation_tokens
+        if total <= 0:
+            return 0.0
+        return self.cache_read_tokens / total
 
 
 class ModelResponse(BaseModel):

@@ -35,6 +35,7 @@ uv run python examples/quickstart.py           # 3 个工具的最小闭环(T1-9
 uv run python examples/guardrail_injection.py  # 不可信工具 + 提示注入护栏(T2-3)
 uv run python examples/hitl_approval.py        # 审批挂起 → 裁决 → 恢复(T2-7);--deny 演示拒绝
 uv run python examples/audit_whitelist.py      # 白名单 + 审计 + 预算收口(T2-2 / T2-4)
+uv run python examples/prompt_cache.py         # 前缀稳定 vs 漂移:缓存省 59.4% vs 0%(T3-8)
 ```
 
 ## 开发
