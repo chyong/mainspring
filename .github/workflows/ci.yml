@@ -108,6 +108,22 @@ jobs:
       - name: core 测试(不依赖 ${{ matrix.extra }})
         run: uv run --no-sync pytest ${{ matrix.ignores }} --no-cov -q
 
+  examples:
+    name: examples smoke (ubuntu · py3.12,录制回放)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: 安装依赖(锁定 uv.lock,dev 组已含 workflow)
+        run: uv sync --frozen
+      - name: 三个示例冒烟(T5-2:默认 replay,零 API / 零网络)
+        run: |
+          uv run --no-sync python examples/support_triage.py
+          uv run --no-sync python examples/deep_research.py
+          uv run --no-sync python examples/data_qa.py
+
   eval:
     name: eval / replay (ubuntu · py3.12,零 API)
     runs-on: ubuntu-latest

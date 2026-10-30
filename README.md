@@ -59,6 +59,18 @@ uv run python examples/fallback_failover.py    # 主备降级:5xx 自动切换 /
 uv run python examples/full_stack_demo.py      # MCP + workflow + OTel + JSONL 回放联合演示(T4-6)
 ```
 
+三个完整场景示例(T5-2)默认走**录制回放**,零 API 零网络;`--mode live` 真机跑,
+`--mode record` 重录夹具。各带一篇 README,可直接复用为脚手架:
+
+```bash
+uv run python examples/support_triage.py       # 客服工单:结构化输出 + 工具白名单
+uv run python examples/deep_research.py        # 深度研究:子 agent 委托 + 长会话压缩
+uv run python examples/data_qa.py              # 数据问答:只读查询 + HITL 审批
+```
+
+文档:[客服工单](examples/support_triage.md) / [深度研究](examples/deep_research.md) /
+[数据问答](examples/data_qa.md)。
+
 ## 开发
 
 ```bash
