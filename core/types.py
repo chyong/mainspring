@@ -310,6 +310,9 @@ class RunResult(BaseModel):
     usage: Usage = Usage()
     finish_reason: RunFinishReason | None = None
     pending: list[PendingCall] = []
+    # 结构化输出(T3-4):Agent.output_type 已校验的实例;未声明或挂起时为 None。
+    # 类型是任意 BaseModel 实例,故这里只能是 Any(词汇表不引 pydantic 模型基类)
+    output: Any = None
 
 
 class RunContext(BaseModel, Generic[DepsT]):

@@ -37,7 +37,13 @@ from .agent import Agent
 from .errors import AgentRunError
 from .guardrails import GuardrailOutcome, GuardrailPipeline, GuardrailViolation
 from .hooks import HookPipeline, build_pipeline
-from .model import ModelSettings, StreamAggregator, drain_fallbacks
+from .model import (
+    ChatModel,
+    ModelSettings,
+    StreamAggregator,
+    drain_fallbacks,
+)
+from .output import StructuredOutputModel, drain_output_retries, parse_output
 from .providers.base import apply_profile
 from .session import MemoryCheckpoint, MemoryStore, RunCheckpoint, Session, SessionStore
 from .tool import TOOL_RESULT_CLOSE, TOOL_RESULT_OPEN, ToolRegistry
@@ -114,6 +120,9 @@ class _RunState:
     registry: ToolRegistry
     specs: list[ToolSpec]
     settings: ModelSettings
+    # 实际调用的模型:声明 output_type 时是 StructuredOutputModel(包装 agent.model),
+    # 否则就是 agent.model —— 循环只认这一个字段,不关心外面套了几层
+    model: ChatModel
     system: str
     max_turns: int
     cfg: RunConfig
@@ -613,6 +622,7 @@ class Runner:
             run_id=run_id,
             emitter=emitter,
             agent=agent,
+            model=_wrap_output(agent),
             deps=deps,
             session=session,
             conversation=conversation,
@@ -641,6 +651,7 @@ class Runner:
                     state.last_assistant,
                     stop,
                     _stop_detail(state, stop),
+                    output_type=state.agent.output_type,
                 )
             state.step_count += 1
             state.emitter.start_step(state.step_count)
@@ -667,7 +678,12 @@ class Runner:
 
             finish_reason = model_to_run_finish_reason(response.finish_reason)
             return await self._finish(
-                state.emitter, state.run_id, state.usage, assistant, finish_reason
+                state.emitter,
+                state.run_id,
+                state.usage,
+                assistant,
+                finish_reason,
+                output_type=state.agent.output_type,
             )
 
     async def _execute_calls(
@@ -814,11 +830,17 @@ class Runner:
         message: Message | None,
         finish_reason: RunFinishReason,
         detail: dict[str, Any] | None = None,
+        *,
+        output_type: type[Any] | None = None,
     ) -> RunResult:
         payload: dict[str, Any] = {
             "total_usage": usage.model_dump(),
             "finish_reason": finish_reason,
         }
+        parsed = _parse_output_quietly(output_type, message)
+        if parsed is not None:
+            # 流式没有 RunResult 可拿,结构化结果只能随终态事件出去;非流式两边都有一份
+            payload["output"] = parsed.model_dump(mode="json")
         if detail:
             payload.update(detail)  # 预算耗尽 / 无进展的具体数字(§2.4 payload 扩展键)
         await emitter.emit("run_finished", payload)
@@ -827,6 +849,7 @@ class Runner:
             message=message,
             usage=usage,
             finish_reason=finish_reason,
+            output=parsed,
         )
 
     async def _invoke(self, state: _RunState, streaming: bool) -> ModelResponse:
@@ -880,23 +903,28 @@ class Runner:
         self, state: _RunState, messages: list[Message], streaming: bool
     ) -> ModelResponse:
         """一次模型调用(流式 / 非流式同出口),完成时发 llm_call 事件。"""
-        if streaming:
-            aggregator = StreamAggregator()
-            async for event in state.agent.model.stream(messages, state.specs, state.settings):
-                aggregator.feed(event)
-                if event.type in ("text", "thinking", "tool_call"):
-                    await state.emitter.emit(
-                        "llm_delta", {"delta": event.model_dump(exclude_none=True)}
-                    )
-            response = aggregator.result()
-        else:
-            response = await state.agent.model.chat(messages, state.specs, state.settings)
+        try:
+            if streaming:
+                aggregator = StreamAggregator()
+                async for event in state.model.stream(messages, state.specs, state.settings):
+                    aggregator.feed(event)
+                    if event.type in ("text", "thinking", "tool_call"):
+                        await state.emitter.emit(
+                            "llm_delta", {"delta": event.model_dump(exclude_none=True)}
+                        )
+                response = aggregator.result()
+            else:
+                response = await state.model.chat(messages, state.specs, state.settings)
+        except AgentRunError:
+            # 重试用尽也要留痕:否则 trace 只看得到 run_failed,看不出模型被要求改过几次
+            await self._emit_output_retries(state)
+            raise
         # 降级审计(T3-3):降级发生在模型层,事件只能在 Runner 落 —— 先补发 model_fallback,
         # 再发 llm_call,保证 trace 里「为什么换了模型」出现在「实际用时」之前
-        fallbacks = drain_fallbacks(state.agent.model)
+        fallbacks = drain_fallbacks(state.model)
         # 真正回答的是谁:有降级记录时就是最后一段的名字,否则是 agent 声明的模型。
         # 少了这一行,llm_call 会把备选的用量记在主模型名下(成本归集直接算错账)
-        served_model = fallbacks[-1].to_model if fallbacks else state.agent.model.profile.model
+        served_model = fallbacks[-1].to_model if fallbacks else state.model.profile.model
         for record in fallbacks:
             await state.emitter.emit(
                 "model_fallback",
@@ -907,6 +935,7 @@ class Runner:
                     "reason": record.reason,
                 },
             )
+        await self._emit_output_retries(state)
         # attempts 来自 provider 层的重试审计(T2-9):流式不重试,聚合结果固定 1
         await state.emitter.emit(
             "llm_call",
@@ -918,6 +947,25 @@ class Runner:
             },
         )
         return response
+
+    async def _emit_output_retries(self, state: _RunState) -> None:
+        """把结构化校验失败的重试记录落成输出侧 guardrail 事件(T3-4)。
+
+        复用 guardrail 而不是新造事件类型:语义就是「输出被拒 → 重来」,只是拦截者不是
+        Guardrail 而是 schema。每次重试一条,reason 带校验明细,排查不用翻模型原始输出。
+        """
+        for retry in drain_output_retries(state.model):
+            await state.emitter.emit(
+                "guardrail",
+                {
+                    "guardrail_name": "output_type",
+                    "verdict": "deny",
+                    "phase": "output",
+                    "reason": "; ".join(retry.errors),
+                    "attempt": retry.attempt,
+                    "strategy": retry.strategy,
+                },
+            )
 
     async def _blocked(
         self,
@@ -945,6 +993,27 @@ class Runner:
             usage=usage,  # 已产生的模型成本照实记账,不因拦截吞掉
             finish_reason="content_filter",
         )
+
+
+def _wrap_output(agent: Agent) -> ChatModel:
+    """声明了 output_type 就套一层结构化包装器(T3-4):策略由 Profile 决定,调用方不手配。"""
+    if agent.output_type is None:
+        return agent.model
+    return StructuredOutputModel(agent.model, agent.output_type)
+
+
+def _parse_output_quietly(output_type: type[Any] | None, message: Message | None) -> Any:
+    """把终答解析成 output_type 实例;不适用时返回 None(解析失败也返回 None)。
+
+    包装器已经把重试做完了,这里再失败只可能是终态不是结构化答案(预算收尾 / 护栏拦截 /
+    截断),那种情况下 RunResult.output 就该是 None —— 不该让收尾路径再抛一次错。
+    """
+    if output_type is None or message is None or message.tool_calls:
+        return None
+    try:
+        return parse_output(message, output_type)
+    except AgentRunError:
+        return None
 
 
 def _build_registry(agent: Agent) -> ToolRegistry:

@@ -129,6 +129,20 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "GuardrailViolation",
         "PromptInjectionGuardrail",
     ],
+    # T3-4 结构化输出三策略(策略选择由 Profile 驱动)
+    "output": [
+        "STRUCTURED_TOOL_NAME",
+        "OutputRetry",
+        "OutputStrategy",
+        "OutputValidationError",
+        "StructuredOutputModel",
+        "drain_output_retries",
+        "output_prompt",
+        "output_tools",
+        "parse_output",
+        "response_format_for",
+        "select_strategy",
+    ],
     "hooks": [
         "Hook",
         "HookAudit",

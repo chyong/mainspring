@@ -20,7 +20,7 @@ import random
 import time
 import uuid
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal, TypeVar, cast
@@ -534,6 +534,15 @@ class FallbackModel(ChatModel):
         """各段累计失败次数(冷却判定之外的运维视图)。"""
         return {entry.name: entry.failures for entry in self._entries}
 
+    @property
+    def segments(self) -> tuple[ChatModel, ...]:
+        """各段模型对象(声明序)。
+
+        它是「穿透取记录」的公开入口:FallbackModel 有多个下游而不是单个 `.inner`,
+        审计函数(降级 / 结构化重试)只能靠它走进去,否则套在里面的记录会被静默丢掉。
+        """
+        return tuple(entry.model for entry in self._entries)
+
     def cooldown_remaining(self, model: str) -> float:
         """指定模型还剩多少秒冷却(不在冷却返回 0)。"""
         remaining = 0.0
@@ -638,16 +647,31 @@ class FallbackModel(ChatModel):
 def drain_fallbacks(model: ChatModel) -> list[FallbackEvent]:
     """收集模型包装链上累积的降级记录(降级在模型层,事件由 Runner 落 trace)。
 
-    沿 `.inner` 逐层向内走:调用方常把限流 / 录制回放套在 FallbackModel 外面,
-    降级记录在最里层,不穿透取就会被静默丢掉。
+    沿包装链向内走:调用方常把限流 / 录制回放套在 FallbackModel 外面,降级记录在最里层,
+    不穿透取就会被静默丢掉。`_walk_models` 同时走 `.inner`(单下游)与 `.segments`
+    (FallbackModel 的多下游),因此 `FallbackModel(FallbackModel(a, b), c)` 这种嵌套也取得到。
     """
     records: list[FallbackEvent] = []
-    cursor: Any = model
-    seen: set[int] = set()
-    while cursor is not None and id(cursor) not in seen:
-        seen.add(id(cursor))
+    for cursor in _walk_models(model):
         drain = getattr(cursor, "drain_fallbacks", None)
         if callable(drain):
             records.extend(drain())
-        cursor = getattr(cursor, "inner", None)
     return records
+
+
+def _walk_models(model: ChatModel) -> Iterator[ChatModel]:
+    """广度优先遍历模型包装链,`seen` 防自引用(let 环形的包装死循环)。"""
+    queue: list[ChatModel] = [model]
+    seen: set[int] = set()
+    while queue:
+        cursor = queue.pop(0)
+        if id(cursor) in seen:
+            continue
+        seen.add(id(cursor))
+        yield cursor
+        inner = getattr(cursor, "inner", None)
+        if isinstance(inner, ChatModel):
+            queue.append(inner)
+        segments = getattr(cursor, "segments", ())
+        if isinstance(segments, tuple):
+            queue.extend(item for item in segments if isinstance(item, ChatModel))
