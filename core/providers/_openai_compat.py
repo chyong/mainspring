@@ -13,8 +13,9 @@
 7. reasoning 字段按厂商键名表提取到 Message.thinking,用量 reasoning_tokens 进 Usage;
    thinking 默认不回传模型(T3-9),出站消息不带 reasoning 字段;
 8. HTTP 错误统一映射 ModelAPIError(error_type 决定可重试性,见 core/errors.py);
-9. 非流式调用包 `call_with_retry`(T1-2);流式不重试,首字节前失败直接上抛,中途失败不断点
-   续传(v1)——两条路径的网络 / 超时异常统一映射为 ModelAPIError,error_type 供降级判定;
+9. 非流式调用包 `call_with_retry`(T1-2);流式包 `stream_single_retry`(T3-5)——首帧前断流
+   重来一次,已推出内容则直接上抛,不做断点续传(v1)。两条路径的网络 / 超时异常统一映射
+   为 ModelAPIError,error_type 供降级判定;
 10. 多模态 v1 仅图像输入:base64 Part 拼 data URL,url Part 直传。
 
 厂商薄配置(openai / deepseek / qwen / moonshot / glm / ollama)只提供默认模型、
@@ -39,6 +40,7 @@ from ..model import (
     StreamEvent,
     ToolCallDelta,
     call_with_retry,
+    stream_single_retry,
 )
 from ..types import ImagePart, Message, ModelResponse, TextPart, ToolCall, ToolSpec, Usage
 
@@ -83,6 +85,15 @@ class OpenAICompatibleModel(ChatModel):
         return response.model_copy(update={"attempts": attempts})
 
     async def stream(
+        self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
+    ) -> AsyncIterator[StreamEvent]:
+        """流式(T3-5):首帧前断流允许重来一次,已推流则直接上抛(ADR-003)。"""
+        async for event in stream_single_retry(
+            lambda: self._stream_once(messages, tools, settings)
+        ):
+            yield event
+
+    async def _stream_once(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> AsyncIterator[StreamEvent]:
         payload = self._build_payload(messages, tools, settings, stream=True)

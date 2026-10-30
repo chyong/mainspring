@@ -387,7 +387,11 @@ class Runner:
     ) -> RunResult:
         """从最后快照重建循环继续执行(崩溃恢复);运行配置以快照内 config 为准。"""
         async with self._run_lock(run_id):
-            snapshot = await self._decision_snapshot(run_id, agent, statuses=("running", "pending"))
+            # cancelled 也要能恢复:优雅停机(§2.6)落的就是 cancelled 快照,重启后续跑正是
+            # 它的用途;只有 pending 例外——待审批未裁定,续跑会绕过人的决定
+            snapshot = await self._decision_snapshot(
+                run_id, agent, statuses=("running", "pending", "cancelled")
+            )
             if snapshot.pending:
                 raise AgentRunError(
                     f"run {run_id} 仍有 {len(snapshot.pending)} 个待审批调用,"
@@ -412,8 +416,8 @@ class Runner:
     ) -> RunSnapshot:
         """审批 / 恢复的前置校验:快照存在、agent 一致、状态合法、pending 的 TTL 未过期。
 
-        statuses 默认只收 pending(审批动作);崩溃恢复(resume)额外接受 running——
-        进程被 kill 时快照停在 running,恢复正是为它准备的。
+        statuses 默认只收 pending(审批动作);崩溃恢复(resume)额外接受 running(进程被 kill
+        时快照停在 running)与 cancelled(优雅停机 / 取消收口后的快照,重启后续跑正为它准备)。
         """
         snapshot = await self.checkpoint.load_run(run_id)
         if snapshot is None:
@@ -531,6 +535,7 @@ class Runner:
         )
         conversation: list[Message] = []
         suspended = False
+        state: _RunState | None = None
 
         if session is not None:
             session.begin_run()  # 并发互斥:挂起视作活跃由调用方保持,见 §2.9
@@ -566,6 +571,12 @@ class Runner:
         except _SuspendRun as signal:
             suspended = True
             return signal.result
+        except asyncio.CancelledError:
+            # 取消收口(T3-5/§2.4):先落最后一次快照 + 发 cancelled 终态,再原样抛回去。
+            # 取消不是异常而是正常终态,吞掉它会让调用方以为 run 还在跑
+            if state is not None:
+                await self._cancel(state)
+            raise
         except Exception as exc:  # run_failed 只面向真异常(AgentRunError / ModelAPIError 等)
             await emitter.emit(
                 "run_failed",
@@ -751,7 +762,14 @@ class Runner:
             state.stop_reason = "wall_clock"
             return _budget_result(call, "墙钟预算已耗尽,本次调用未执行")
         task: asyncio.Task[ToolResult] = asyncio.create_task(state.registry.execute(call))
-        done, _ = await asyncio.wait({task}, timeout=remaining)
+        try:
+            done, _ = await asyncio.wait({task}, timeout=remaining)
+        except asyncio.CancelledError:
+            # 上层取消(用户中断 / 流被关闭):在途工具任务一并收尾,不留后台孤儿——
+            # create_task 建的任务不会随父任务取消而自动取消,不显式 cancel 就是泄漏
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
         if task in done:
             return task.result()
         task.cancel()  # 在途工具任务干净取消
@@ -803,6 +821,25 @@ class Runner:
             await self._checkpoint_step(state)
             count += 1
         return count
+
+    async def _cancel(self, state: _RunState) -> None:
+        """取消收口(T3-5/§2.4):落最后一次快照(status=cancelled)+ 发 cancelled 终态。
+
+        为什么取消也要发 run_finished:取消是正常终态,不是异常。少了这条事件,下游只能
+        从「事件流突然中断」去猜发生了什么;流式客户端断线重连后也无从判断该不该重发。
+
+        快照先落再发事件:事件发不出去(客户端已断)时,落库的 cancelled 状态仍是权威。
+        """
+        state.stop_reason = "cancelled"
+        await self.checkpoint.save_step(state.run_id, self._snapshot(state, status="cancelled"))
+        await self._finish(
+            state.emitter,
+            state.run_id,
+            state.usage,
+            state.last_assistant,
+            "cancelled",
+            output_type=state.agent.output_type,
+        )
 
     async def _suspend(self, state: _RunState, pending: list[PendingCall]) -> NoReturn:
         """挂起:落最后一步快照 + pending 集合,发 approval_pending,抛控制流。"""
@@ -908,10 +945,11 @@ class Runner:
                 aggregator = StreamAggregator()
                 async for event in state.model.stream(messages, state.specs, state.settings):
                     aggregator.feed(event)
-                    if event.type in ("text", "thinking", "tool_call"):
-                        await state.emitter.emit(
-                            "llm_delta", {"delta": event.model_dump(exclude_none=True)}
-                        )
+                    # usage / finish 帧也下传(T3-5):客户端要能就地显示「这轮花了多少、为什么结束」,
+                    # 而不是等到 run_finished 才知道;exclude_none 保证空字段不污染 payload
+                    await state.emitter.emit(
+                        "llm_delta", {"delta": event.model_dump(exclude_none=True)}
+                    )
                 response = aggregator.result()
             else:
                 response = await state.model.chat(messages, state.specs, state.settings)

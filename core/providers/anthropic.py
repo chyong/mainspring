@@ -24,8 +24,8 @@
    cache_creation / cache_read(T3-8 从这里读命中率);
 9. 流式按 SSE 的 `event:` + `data:` 双行解析,`input_json_delta` 累积成工具参数,
    `signature_delta` 累积成 thinking_signature,`message_delta` 带末帧 stop_reason 与输出用量;
-10. 非流式包 `call_with_retry`(与 OpenAI 兼容层同口径);流式不重试,首字节前失败上抛
-    (ADR-003)。
+10. 非流式包 `call_with_retry`(与 OpenAI 兼容层同口径);流式包 `stream_single_retry`
+    (T3-5)——首帧前断流重来一次,已推流则上抛(ADR-003)。
 
 已知限制(如实记录,不掩盖):多个 thinking block 时只保留首个签名;`redacted_thinking`
 块不入词汇表,出站时丢弃。
@@ -49,6 +49,7 @@ from ..model import (
     StreamEvent,
     ToolCallDelta,
     call_with_retry,
+    stream_single_retry,
 )
 from ..types import (
     ImagePart,
@@ -123,6 +124,15 @@ class AnthropicModel(ChatModel):
         return response.model_copy(update={"attempts": attempts})
 
     async def stream(
+        self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
+    ) -> AsyncIterator[StreamEvent]:
+        """流式(T3-5):首帧前断流允许重来一次,已推流则直接上抛(ADR-003)。"""
+        async for event in stream_single_retry(
+            lambda: self._stream_once(messages, tools, settings)
+        ):
+            yield event
+
+    async def _stream_once(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> AsyncIterator[StreamEvent]:
         payload = self._build_payload(messages, tools, settings, stream=True)

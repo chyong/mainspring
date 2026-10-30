@@ -83,6 +83,7 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "ModelCall",
         "call_with_retry",
         "drain_fallbacks",
+        "stream_single_retry",
     ],
     # T1-5 工具系统
     "tool": [

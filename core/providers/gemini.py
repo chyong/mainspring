@@ -50,6 +50,7 @@ from ..model import (
     StreamEvent,
     ToolCallDelta,
     call_with_retry,
+    stream_single_retry,
 )
 from ..types import (
     ImagePart,
@@ -186,6 +187,15 @@ class GeminiModel(ChatModel):
         return response.model_copy(update={"attempts": attempts})
 
     async def stream(
+        self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
+    ) -> AsyncIterator[StreamEvent]:
+        """流式(T3-5):首帧前断流允许重来一次,已推流则直接上抛(ADR-003)。"""
+        async for event in stream_single_retry(
+            lambda: self._stream_once(messages, tools, settings)
+        ):
+            yield event
+
+    async def _stream_once(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> AsyncIterator[StreamEvent]:
         payload = self._build_payload(messages, tools, settings)

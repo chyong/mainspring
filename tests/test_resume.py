@@ -150,8 +150,11 @@ async def test_crash_mid_run_then_resume_from_last_snapshot(tmp_path: Path) -> N
     run_id = sink.run_id
     snapshot = await checkpoint.load_run(run_id)
     assert snapshot is not None
-    assert snapshot.status == "running"  # 未挂起、未终态:真实的崩溃现场
-    assert snapshot.step_id == 1  # 步末快照:最近完成的一步
+    # 取消收口(T3-5):Runner 无从区分「进程被杀」与「任务被取消」,两者都以最后一次
+    # 落库的快照为准;wait_for 超时走的是取消路径,故状态为 cancelled(进程级崩溃无法
+    # 在单测内模拟,但续跑所需的 step_id / 消息序列与崩溃现场一致)
+    assert snapshot.status == "cancelled"
+    assert snapshot.step_id == 2  # 取消发生在第 2 步中途(第 1 步的工具已回填)
     assert snapshot.session_id == "s1"
     assert any(message.role == "tool" for message in snapshot.messages)
 

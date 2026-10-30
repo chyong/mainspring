@@ -46,6 +46,7 @@ __all__ = [
     "ToolCallDelta",
     "call_with_retry",
     "drain_fallbacks",
+    "stream_single_retry",
 ]
 
 T = TypeVar("T")
@@ -125,6 +126,8 @@ class StreamEvent(BaseModel):
     与运行层 RunEvent 是两层:ChatModel.stream 产 StreamEvent,Runner 组装为 RunEvent。
     `signature` 承载 Anthropic 的 signature_delta(T3-1):思考文本与签名在流式里是两个
     独立分片,聚合器要把签名补回 Message.thinking_signature,否则工具链后续轮回传会失败。
+    `attempts` 只落在 `finish` 帧上(T3-5):断流重试过一次就要如实上报,否则 llm_call
+    会声称「一次就成功」,把重试成本藏起来。
     """
 
     type: Literal["text", "thinking", "tool_call", "usage", "finish"]
@@ -134,6 +137,7 @@ class StreamEvent(BaseModel):
     tool_call: ToolCallDelta | None = None
     usage: Usage | None = None
     finish_reason: ModelFinishReason | None = None
+    attempts: int | None = None
 
 
 class ChatModel(ABC):
@@ -195,6 +199,7 @@ class StreamAggregator:
         self._calls: dict[int, _ToolCallBuilder] = {}
         self._usage = Usage()
         self._finish: ModelFinishReason | None = None
+        self._attempts = 1  # 断流重试后由 finish 帧改写(默认一次就成)
 
     def feed(self, event: StreamEvent) -> None:
         if event.type == "text" and event.text:
@@ -210,8 +215,11 @@ class StreamAggregator:
             # 累加而非覆盖:Anthropic 把输入用量放在 message_start、输出用量放在
             # message_delta,分帧携带不同字段;单帧厂商(OpenAI 兼容)累加等价于赋值。
             self._usage = self._usage.merge(event.usage)
-        elif event.type == "finish" and event.finish_reason is not None:
-            self._finish = event.finish_reason
+        elif event.type == "finish":
+            if event.finish_reason is not None:
+                self._finish = event.finish_reason
+            if event.attempts is not None:
+                self._attempts = event.attempts
 
     def result(self) -> ModelResponse:
         calls = [
@@ -231,7 +239,10 @@ class StreamAggregator:
             tool_calls=calls,
         )
         return ModelResponse(
-            message=message, usage=self._usage, finish_reason=self._resolved_finish(calls)
+            message=message,
+            usage=self._usage,
+            finish_reason=self._resolved_finish(calls),
+            attempts=self._attempts,
         )
 
     def _resolved_finish(self, calls: list[ToolCall]) -> ModelFinishReason:
@@ -282,6 +293,47 @@ def _exhausted_error(exc: ModelAPIError, attempts: int) -> ModelAPIError:
         error_type=exc.error_type,
         retryable=False,
     )
+
+
+# 一旦推出就无法撤回的增量:出现过这些帧,断流就不能重来(会接出两段拼接的答案)
+_UNRECALLABLE_EVENT_TYPES = frozenset({"text", "thinking", "tool_call"})
+_MAX_STREAM_ATTEMPTS = 2  # 首次 + 一次重试
+
+
+async def stream_single_retry(
+    open_stream: Callable[[], AsyncIterator[StreamEvent]],
+) -> AsyncIterator[StreamEvent]:
+    """SSE 断流在**单次调用**内重试一次(T3-5 / ADR-003 边界)。
+
+    两条判据缺一不可:
+
+    1. **一帧内容都还没向外推**:已推出去的半个回答撤不回来,重来只会让调用方看到两段
+       拼接的答案(usage / finish 这类元数据帧算「尚未推出内容」,它们撤回无害);
+    2. **错误可重试**(`ModelAPIError.retryable`):网络抖动 / 5xx / 超时值得重来,
+       401 / 400 再来一次还是同一个结果。
+
+    重试固定 1 次且立即重来(不按 RetryPolicy 退避):流已经开着,长退避只是把客户端晾在
+    那儿;也**不跨步重试**——跨步是 Runner 的循环语义,模型层不替它决定再花一步。
+
+    重试次数落在 `finish` 帧的 `attempts` 上,聚合器据此回填 `ModelResponse.attempts`,
+    免得 llm_call 声称「一次就成功」把重试成本藏掉。
+    """
+    attempts = 0
+    while True:
+        attempts += 1
+        pushed = False
+        try:
+            async for event in open_stream():
+                if event.type in _UNRECALLABLE_EVENT_TYPES:
+                    pushed = True
+                if event.type == "finish":
+                    yield event.model_copy(update={"attempts": attempts})
+                else:
+                    yield event
+            return
+        except ModelAPIError as exc:
+            if pushed or attempts >= _MAX_STREAM_ATTEMPTS or not exc.retryable:
+                raise
 
 
 @dataclass

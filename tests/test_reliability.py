@@ -246,8 +246,8 @@ async def test_run_fails_with_non_retryable_error_after_exhaustion() -> None:
     assert sink.of_type("run_failed")[0].payload["exception_type"] == "ModelAPIError"
 
 
-async def test_stream_does_not_retry() -> None:
-    """流式只在首字节前失败可直接上抛(ADR-003 的降级判据),这一层不做退避。"""
+async def test_stream_retries_once_before_first_token() -> None:
+    """流式不做退避重试(T3-5 细化):首帧前断流只重来一次,封顶两次。"""
     seen = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -260,7 +260,7 @@ async def test_stream_does_not_retry() -> None:
         async for _ in model.stream([Message(role="user", content="x")], [], _fast_retry()):
             pass
 
-    assert seen["n"] == 1
+    assert seen["n"] == 2  # 首次 + 一次重试,不按 RetryPolicy 的 max_attempts 退避
     assert excinfo.value.error_type == "rate_limit" and excinfo.value.retryable is True
 
 
