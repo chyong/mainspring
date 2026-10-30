@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from typing import Any
+from functools import partial
+from typing import Any, cast
 
 from .agent import Agent
 from .model import ModelSettings, StreamAggregator
@@ -81,6 +83,45 @@ class _EventEmitter:
         return event
 
 
+def _run_in_new_loop(coro: Coroutine[Any, Any, RunResult]) -> RunResult:
+    """在独立线程的独立事件循环里跑协程(已有运行中循环时的 run_sync 路径)。"""
+    loop = asyncio.new_event_loop()
+    box: dict[str, Any] = {}
+
+    def target() -> None:
+        asyncio.set_event_loop(loop)
+        try:
+            box["result"] = loop.run_until_complete(coro)
+        except BaseException as exc:  # 含 CancelledError:结果原样带回主线程
+            box["error"] = exc
+        finally:
+            loop.close()
+
+    thread = threading.Thread(target=target, name="mainspring-run-sync", daemon=True)
+    thread.start()
+
+    _wait_thread(thread, partial(loop.call_soon_threadsafe, _cancel_all, loop))
+    if "error" in box:
+        raise box["error"]
+    return cast(RunResult, box["result"])
+
+
+def _wait_thread(thread: threading.Thread, cancel: Callable[[], object]) -> None:
+    """等待工作线程;主线程收到 Ctrl+C 时先取消循环内任务再退出,不留悬挂 run。"""
+    try:
+        thread.join()
+    except BaseException:  # KeyboardInterrupt(Windows 下含 CTRL_C_EVENT)
+        cancel()
+        thread.join(timeout=1.0)
+        raise
+
+
+def _cancel_all(loop: asyncio.AbstractEventLoop) -> None:
+    """在循环线程内取消全部任务(call_soon_threadsafe 调度,保证线程安全)。"""
+    for task in asyncio.all_tasks(loop):
+        task.cancel()
+
+
 class Runner:
     """运行循环(无状态调度器,run 状态全部在 RunEvent / RunSnapshot 中)。"""
 
@@ -120,6 +161,28 @@ class Runner:
             streaming=False,
             collector=None,
         )
+
+    def run_sync(
+        self,
+        agent: Agent,
+        input: str | list[Message],
+        *,
+        session: Session | None = None,
+        deps: Any = None,
+        cfg: RunConfig | None = None,
+    ) -> RunResult:
+        """同步入口(ADR-010):脚本与 Notebook 友好。
+
+        当前线程无运行中的事件循环 → `asyncio.run`(自带 SIGINT 处理,首按 Ctrl+C
+        取消主任务后抛 KeyboardInterrupt);已有循环(Jupyter 单元格 / async 环境)→
+        独立线程 + 独立事件循环执行,主线程 Ctrl+C 时请求取消循环内全部任务。
+        """
+        coro = self.run(agent, input, session=session, deps=deps, cfg=cfg)
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(coro)
+        return _run_in_new_loop(coro)
 
     async def stream(
         self,
