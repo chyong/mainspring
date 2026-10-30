@@ -117,6 +117,18 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
+name = "外挂之间互不 import(T4-5:extras 只向 core 单向依赖)"
+type = "independence"
+modules = [
+    "mainspring_mcp",
+    "mainspring_workflow",
+    "mainspring_session_sqlite",
+    "mainspring_session_redis",
+    "mainspring_session_postgres",
+    "mainspring_otel",
+]
+
+[[tool.importlinter.contracts]]
 name = "providers 具体方言互不 import(薄配置共享基类 _openai_compat 不列入独立名单)"
 type = "independence"
 modules = [

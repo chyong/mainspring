@@ -61,6 +61,38 @@ jobs:
             coverage.xml
             htmlcov/
 
+  extras-isolation:
+    name: extras isolation (no ${{ matrix.extra }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 逐个跳过安装一个外挂,只跑不依赖它的用例:core 不得对新外挂产生硬依赖。
+          - extra: mainspring-mcp
+            ignores: --ignore=tests/test_mcp.py
+          - extra: mainspring-workflow
+            # test_otel 也依赖 workflow(子 run 建树用例)
+            ignores: --ignore=tests/test_workflow.py --ignore=tests/test_otel.py
+          - extra: mainspring-session-sqlite
+            # HITL / 崩溃恢复用例拿 SQLite 后端当持久化底座
+            ignores: --ignore=tests/test_session_sqlite.py --ignore=tests/test_session_backends.py --ignore=tests/test_hitl.py --ignore=tests/test_resume.py
+          - extra: mainspring-session-redis
+            ignores: --ignore=tests/test_session_backends.py
+          - extra: mainspring-session-postgres
+            ignores: --ignore=tests/test_session_backends.py
+          - extra: mainspring-otel
+            ignores: --ignore=tests/test_otel.py
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: 安装依赖(跳过 ${{ matrix.extra }})
+        run: uv sync --frozen --no-install-package ${{ matrix.extra }}
+      - name: core 测试(不依赖 ${{ matrix.extra }})
+        run: uv run --no-sync pytest ${{ matrix.ignores }} --no-cov -q
+
   eval:
     name: eval / replay (ubuntu · py3.12,零 API)
     runs-on: ubuntu-latest
