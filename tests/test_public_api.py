@@ -135,6 +135,21 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "redact_event",
         "redact_payload",
     ],
+    # T2-8 录制回放 + CI 禁网(测试替身,不占顶层预算)
+    "testing": [
+        "NetworkBlocked",
+        "RecordedInteraction",
+        "RecordingFixture",
+        "RecordingModel",
+        "ReplayModel",
+        "RequestDigest",
+        "block_network",
+        "fixture_path",
+        "load_fixture",
+        "new_fixture",
+        "request_digest",
+        "save_fixture",
+    ],
     "providers": [
         "PROVIDER_SPECS",
         "ProviderSpec",

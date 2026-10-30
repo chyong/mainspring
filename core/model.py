@@ -262,10 +262,14 @@ class ModelCall:
 
 
 class TestModel(ChatModel):
-    """最小脚本化模型(T1-2;T2-8 完善)。
+    """脚本化模型(CI 主力,零网络):按顺序回放,字符串自动包成助手消息。
 
-    responses 按顺序回放:不为 str 时按 ModelResponse / Exception 处理,str 自动包成
-    finish_reason="stop" 的助手消息。脚本耗尽抛 AgentRunError,CI 零网络。
+    responses 里可以是 ModelResponse / str / Exception(第 N 次调用抛出,用于异常路径)。
+    脚本耗尽抛 AgentRunError——**故意不返回默认回答**:少写一条脚本和「用例其实没跑到底」
+    长得一模一样,静默兜底会把这类错误藏起来。
+
+    T2-8 完善:`add` 运行中追加脚本、`call_count` / `last_call` 断言便利属性、
+    `assert_exhausted` 锁住「脚本必须全部用完」。
     """
 
     # pytest 按 Test* 前缀收集类,本类非测试类(仅命名),显式退出收集
@@ -295,6 +299,33 @@ class TestModel(ChatModel):
         self._responses = list(responses or [])
         self._cursor = 0
         self.calls: list[ModelCall] = []
+
+    def add(self, *items: ModelResponse | str | Exception) -> None:
+        """追加脚本(多步场景里前一步结果决定后一步怎么答时用)。"""
+        self._responses.extend(items)
+
+    @property
+    def call_count(self) -> int:
+        return len(self.calls)
+
+    @property
+    def remaining(self) -> int:
+        """未消耗的脚本条数。"""
+        return len(self._responses) - self._cursor
+
+    @property
+    def last_call(self) -> ModelCall:
+        """最近一次调用(断言模型看到了什么);尚无调用即报错。"""
+        if not self.calls:
+            raise AgentRunError("TestModel 尚未被调用")
+        return self.calls[-1]
+
+    def assert_exhausted(self) -> None:
+        """脚本必须全部用完:剩下条目说明用例少跑了步骤,断言其实没验到。"""
+        if self.remaining:
+            raise AssertionError(
+                f"TestModel 还剩 {self.remaining} 条脚本未使用:用例可能提前结束,断言范围被缩小"
+            )
 
     def _next(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings

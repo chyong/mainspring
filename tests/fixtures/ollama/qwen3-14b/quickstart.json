@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "provider": "ollama",
+  "model": "qwen3:14b",
+  "case": "quickstart",
+  "recorded_at": "2026-10-30T13:23:09+00:00",
+  "interactions": [
+    {
+      "request": {
+        "messages_digest": "29d893ae69f567c5",
+        "message_count": 2,
+        "tool_names": [
+          "add",
+          "word_count"
+        ]
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": "好的，我需要处理用户的这个请求。用户说先调用add函数计算2+3，然后调用word_count统计'mainspring'的字符数，最后用一句话汇总结果。首先，我得确认这两个函数的参数是否正确。\n\n首先，add函数需要两个整数参数a和b。用户给出的参数是2和3，都是整数，没问题。所以第一步应该调用add，参数是a=2，b=3，结果应该是5。\n\n接下来是word_count函数，参数是text，类型是字符串。用户提供的文本是'mainspring'，这是一个字符串，没有问题。这个函数应该返回字符数，'mainspring'有10个字符，所以结果应该是10。\n\n最后，用户要求用一句话汇总。这时候需要把两个结果结合起来，比如“2+3的结果是5，'mainspring'的字符数是10。”\n\n现在需要检查是否每个步骤都正确调用了函数，参数是否正确，以及结果是否正确。确认无误后，就可以按照用户的指示依次调用函数并生成最终的回答。\n",
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "call_l6cl5grb",
+              "name": "add",
+              "arguments": "{\"a\":2,\"b\":3}"
+            },
+            {
+              "id": "call_wo0xe1h9",
+              "name": "word_count",
+              "arguments": "{\"text\":\"mainspring\"}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 211,
+          "output_tokens": 309,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls"
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "a0f37648ba98e037",
+        "message_count": 5,
+        "tool_names": [
+          "add",
+          "word_count"
+        ]
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "2+3的结果是5，'mainspring'的字符数是10。",
+          "thinking": "好的，现在用户让我先调用add函数计算2+3，然后调用word_count统计'mainspring'的字符数，最后用一句话汇总结果。我需要先确认这两个工具调用是否正确。\n\n首先，用户的问题分为两部分：数学加法和字符计数。先处理加法部分，调用add函数，参数a=2，b=3，结果应该是5。然后处理字符串部分，调用word_count，参数text='mainspring'，这个字符串有10个字符，所以结果应该是10。用户可能需要这两个结果的汇总，比如“2+3的结果是5，'mainspring'有10个字符。”需要确保结果正确，并且用简洁的中文表达出来。检查工具调用是否正确，参数是否正确传递，结果是否符合预期。确认无误后，将结果整合成一句话回复用户。\n",
+          "thinking_signature": null,
+          "tool_calls": [],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 291,
+          "output_tokens": 213,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "stop"
+      }
+    }
+  ],
+  "expected": {
+    "prompt": "先调用 add 算 2+3,再调用 word_count 数 'mainspring' 的字符数,最后用一句话汇总。",
+    "instructions": "用一句话回答。",
+    "temperature": 0.0,
+    "event_types": [
+      "run_started",
+      "llm_call",
+      "tool_call",
+      "tool_call",
+      "llm_call",
+      "run_finished"
+    ],
+    "total_usage": {
+      "input_tokens": 502,
+      "output_tokens": 522,
+      "cache_creation_tokens": 0,
+      "cache_read_tokens": 0,
+      "reasoning_tokens": 0
+    },
+    "finish_reason": "stop",
+    "message_text": "2+3的结果是5，'mainspring'的字符数是10。"
+  }
+}
