@@ -103,6 +103,16 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "Session",
         "SessionStore",
     ],
+    # T2-3 护栏(与 hook 事件分流,§2.4)
+    "guardrails": [
+        "Guardrail",
+        "InputGuardrail",
+        "OutputGuardrail",
+        "GuardrailOutcome",
+        "GuardrailPipeline",
+        "GuardrailViolation",
+        "PromptInjectionGuardrail",
+    ],
     "hooks": [
         "Hook",
         "HookAudit",

@@ -32,6 +32,7 @@ PUBLIC_MODULE_NAMES: tuple[str, ...] = (
     "runner",
     "session",
     "hooks",
+    "guardrails",
     "tracing",
     "config",
     "providers",

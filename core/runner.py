@@ -35,6 +35,7 @@ from typing import Any, NoReturn, cast
 
 from .agent import Agent
 from .errors import AgentRunError
+from .guardrails import GuardrailOutcome, GuardrailPipeline, GuardrailViolation
 from .hooks import HookPipeline, build_pipeline
 from .model import ModelSettings, StreamAggregator
 from .providers.base import apply_profile
@@ -117,6 +118,8 @@ class _RunState:
     max_turns: int
     cfg: RunConfig
     hooks: HookPipeline = field(default_factory=HookPipeline)
+    guardrails: GuardrailPipeline = field(default_factory=GuardrailPipeline)
+    input_check: asyncio.Task[GuardrailOutcome] | None = None  # 输入护栏在途任务(T2-3)
     suspended: bool = False  # 挂起后 Session 保持 active(§2.9),终态才 end_run
 
 
@@ -130,6 +133,19 @@ class _SuspendRun(BaseException):
     def __init__(self, result: RunResult) -> None:
         super().__init__("run 已挂起,等待审批")
         self.result = result
+
+
+@dataclass
+class _ModelStep:
+    """一步模型调用的二选一结果:模型响应 或 护栏拦截(T2-3)。
+
+    usage 单独携带:拦截时模型可能已经跑完(用量已产生),预算必须照实计入——
+    否则护栏一拦就把成本吞掉,步级 / run 级归集全失真。
+    """
+
+    response: ModelResponse | None = None
+    violations: tuple[GuardrailViolation, ...] = ()
+    usage: Usage = field(default_factory=Usage)
 
 
 def _run_in_new_loop(coro: Coroutine[Any, Any, RunResult]) -> RunResult:
@@ -511,6 +527,11 @@ class Runner:
                 last_assistant=None,
                 cfg=resolved_cfg,
             )
+            # 输入护栏与首步模型调用并行(§2.3):此处只启动任务,_invoke 内 gather / fail-fast
+            if len(state.guardrails):
+                state.input_check = asyncio.create_task(
+                    state.guardrails.check_input(_input_text(input), _tool_context(state))
+                )
             return await self._loop(state, streaming)
         except _SuspendRun as signal:
             suspended = True
@@ -580,6 +601,7 @@ class Runner:
             max_turns=max_turns,
             cfg=cfg,
             hooks=build_pipeline(agent.hooks, allowed_tools=agent.allowed_tools),
+            guardrails=GuardrailPipeline(agent.guardrails),
         )
 
     async def _loop(self, state: _RunState, streaming: bool) -> RunResult:
@@ -595,14 +617,7 @@ class Runner:
             state.step_count += 1
             state.emitter.start_step(state.step_count)
 
-            response = await self._invoke(
-                state.agent,
-                _build_prompt(state.system, state.conversation),
-                state.specs,
-                state.settings,
-                state.emitter,
-                streaming,
-            )
+            response = await self._invoke(state, streaming)
             state.usage = state.usage.merge(response.usage)
             assistant = _assign_id(response.message, state.run_id, len(state.conversation))
             state.conversation.append(assistant)
@@ -726,35 +741,105 @@ class Runner:
             finish_reason=finish_reason,
         )
 
-    async def _invoke(
+    async def _invoke(self, state: _RunState, streaming: bool) -> ModelResponse:
+        """单步模型调用 + 输入 / 输出护栏(T2-3)。
+
+        输入护栏与首步调用并行:命中即取消在途模型调用(拦截快于生成);模型先完成而护栏后
+        命中同样拦住——护栏判定必须早于工具执行。输出护栏在产出后、回填 / 工具前校验。
+        """
+        messages = _build_prompt(state.system, state.conversation)
+        check, state.input_check = state.input_check, None  # 输入护栏只作用于首步
+        ctx = _tool_context(state)
+        step = await self._call_guarded(state, messages, check, streaming)
+        if step.response is None or step.violations:
+            return await self._blocked(state, step.violations, step.usage)
+
+        verdict = await state.guardrails.check_output(step.response.message.text_content(), ctx)
+        if not verdict.allowed:
+            return await self._blocked(state, verdict.violations, step.response.usage)
+        return step.response
+
+    async def _call_guarded(
         self,
-        agent: Agent,
+        state: _RunState,
         messages: list[Message],
-        specs: list[ToolSpec],
-        settings: ModelSettings,
-        emitter: _EventEmitter,
+        check: asyncio.Task[GuardrailOutcome] | None,
         streaming: bool,
+    ) -> _ModelStep:
+        """把模型调用与输入护栏并发起来;返回「模型响应」或「护栏拦截」二选一。"""
+        if check is None:
+            return _ModelStep(response=await self._call_model(state, messages, streaming))
+        model_task: asyncio.Task[ModelResponse] = asyncio.create_task(
+            self._call_model(state, messages, streaming)
+        )
+        done, _ = await asyncio.wait({check, model_task}, return_when=asyncio.FIRST_COMPLETED)
+        if check in done and not check.result().allowed:
+            model_task.cancel()  # 拦截可提前中断:不浪费在途生成
+            settled = await asyncio.gather(model_task, return_exceptions=True)
+            finished = settled[0]
+            return _ModelStep(
+                violations=check.result().violations,
+                usage=finished.usage if isinstance(finished, ModelResponse) else Usage(),
+            )
+        response = await model_task
+        outcome = check.result() if check.done() else await check
+        if not outcome.allowed:
+            return _ModelStep(violations=outcome.violations, usage=response.usage)
+        return _ModelStep(response=response)
+
+    async def _call_model(
+        self, state: _RunState, messages: list[Message], streaming: bool
     ) -> ModelResponse:
+        """一次模型调用(流式 / 非流式同出口),完成时发 llm_call 事件。"""
         if streaming:
             aggregator = StreamAggregator()
-            async for event in agent.model.stream(messages, specs, settings):
+            async for event in state.agent.model.stream(messages, state.specs, state.settings):
                 aggregator.feed(event)
                 if event.type in ("text", "thinking", "tool_call"):
-                    await emitter.emit("llm_delta", {"delta": event.model_dump(exclude_none=True)})
+                    await state.emitter.emit(
+                        "llm_delta", {"delta": event.model_dump(exclude_none=True)}
+                    )
             response = aggregator.result()
         else:
-            response = await agent.model.chat(messages, specs, settings)
+            response = await state.agent.model.chat(messages, state.specs, state.settings)
         # attempts 由 T2-9 重试审计细化;M0 固定 1(T1-4 内部重试不对外暴露次数)
-        await emitter.emit(
+        await state.emitter.emit(
             "llm_call",
             {
-                "model": agent.model.profile.model,
+                "model": state.agent.model.profile.model,
                 "usage": response.usage.model_dump(),
                 "attempts": 1,
                 "finish_reason": response.finish_reason,
             },
         )
         return response
+
+    async def _blocked(
+        self,
+        state: _RunState,
+        violations: tuple[GuardrailViolation, ...],
+        usage: Usage,
+    ) -> ModelResponse:
+        """护栏拦截收口:发 guardrail 事件,返回 content_filter 合成响应。
+
+        §2.4 映射:content_filter → 运行级 guardrail 终态;循环体因此无需新分支。
+        """
+        for violation in violations:
+            await state.emitter.emit(
+                "guardrail",
+                {
+                    "guardrail_name": violation.guardrail_name,
+                    "verdict": "deny",
+                    "phase": violation.phase,
+                    "reason": violation.reason,
+                },
+            )
+        detail = ";".join(violation.describe() for violation in violations)
+        return ModelResponse(
+            message=Message(role="assistant", content=f"[[护栏拦截]] {detail}"),
+            usage=usage,  # 已产生的模型成本照实记账,不因拦截吞掉
+            finish_reason="content_filter",
+        )
 
 
 def _build_registry(agent: Agent) -> ToolRegistry:
@@ -784,6 +869,13 @@ def _snapshot_context(run_id: str, snapshot: RunSnapshot, deps: Any) -> RunConte
         session_id=snapshot.session_id,
         step_id=snapshot.step_id,
     )
+
+
+def _input_text(value: str | list[Message]) -> str:
+    """待检输入文本:输入护栏只看本轮新输入,不重扫历史(历史已在上游过审)。"""
+    if isinstance(value, str):
+        return value
+    return "\n".join(message.text_content() for message in value)
 
 
 def _normalize_input(value: str | list[Message]) -> list[Message]:
