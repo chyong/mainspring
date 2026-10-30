@@ -85,9 +85,21 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
     ],
     "agent": [],
     "runner": [],
-    "session": [],
+    # T1-7 会话与追踪
+    "session": [
+        "MemoryCheckpoint",
+        "MemoryStore",
+        "RunCheckpoint",
+        "Session",
+        "SessionStore",
+    ],
     "hooks": [],
-    "tracing": [],
+    "tracing": [
+        "ConsoleSink",
+        "TracingSink",
+        "redact_event",
+        "redact_payload",
+    ],
     "providers": [
         "PROVIDER_SPECS",
         "ProviderSpec",
@@ -112,6 +124,8 @@ EXPECTED_TOP_LEVEL: list[str] = [
     "HookVerdict",
     "ModelSettings",
     "ChatModel",
+    "SessionStore",
+    "TracingSink",
     "tool",
 ]
 

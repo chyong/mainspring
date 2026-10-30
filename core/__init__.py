@@ -26,7 +26,9 @@ __version__ = "0.1.0a0"
 #   第一层:各模块显式 __all__,进 tests/test_public_api.py 的 EXPECTED_MODULE_ALL 快照(总量不限);
 #   第二层:顶层重导出(本 __all__)≤ 20 个精选符号,定稿清单见测试 docstring,T1-x 逐卡填入。
 from .model import ChatModel, ModelSettings
+from .session import SessionStore
 from .tool import tool
+from .tracing import TracingSink
 from .types import (
     HookVerdict,
     ImagePart,
@@ -49,9 +51,11 @@ __all__ = [
     "Part",
     "RunConfig",
     "RunContext",
+    "SessionStore",
     "TextPart",
     "ToolCall",
     "ToolResult",
+    "TracingSink",
     "Usage",
     "tool",
 ]
