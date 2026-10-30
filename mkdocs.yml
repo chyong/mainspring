@@ -1,0 +1,119 @@
+# T5-1 文档站配置。
+# 构建:uv sync --group docs && uv run --no-sync mkdocs build --strict
+# API 参考页面由 scripts/gen_api_docs.py 从模块 __all__ 生成,不要手改 docs/api/*.md。
+site_name: mainspring
+site_description: 发条供力、擒纵控速——自主运转、精密受控的自研 Python Agent 框架
+site_url: https://mainspring.readthedocs.io/
+repo_url: https://github.com/mainspring-dev/mainspring
+edit_uri: ""
+docs_dir: docs
+
+theme:
+  name: material
+  language: zh
+  features:
+    - content.code.copy
+    - navigation.sections
+    - navigation.top
+    - search.highlight
+  palette:
+    - scheme: default
+      primary: indigo
+      toggle:
+        icon: material/weather-night
+        name: 切到深色
+    - scheme: slate
+      primary: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: 切到浅色
+
+nav:
+  - 首页: index.md
+  - 快速开始: quickstart.md
+  - 概念指南:
+      - 六层总览: concepts/index.md
+      - L1 词汇表: concepts/l1-vocabulary.md
+      - L2 模型方言: concepts/l2-models.md
+      - L3 工具系统: concepts/l3-tools.md
+      - L4 策略层: concepts/l4-policies.md
+      - L5 执行层: concepts/l5-execution.md
+      - L6 会话与观测: concepts/l6-state-observability.md
+  - 专题:
+      - 工具设计纪律: guides/tool-design.md
+      - HITL 与审批: guides/hitl.md
+      - 多模型切换与降级: guides/model-switching.md
+      - Prompt Cache 组装纪律: prompt-cache.md
+      - Reasoning 模型矩阵: reasoning-matrix.md
+  - API 参考:
+      - 总览: api/index.md
+      - types 词汇表: api/types.md
+      - errors 异常: api/errors.md
+      - model 模型层: api/model.md
+      - tool 工具系统: api/tool.md
+      - agent 声明: api/agent.md
+      - runner 执行循环: api/runner.md
+      - session 会话: api/session.md
+      - tokens 计数: api/tokens.md
+      - context 压缩: api/context.md
+      - guardrails 护栏: api/guardrails.md
+      - output 结构化输出: api/output.md
+      - hooks 钩子: api/hooks.md
+      - tracing 追踪: api/tracing.md
+      - testing 测试替身: api/testing.md
+      - providers 方言: api/providers.md
+      - config 配置装载: api/config.md
+  - 运维:
+      - 本地验证环境: local-dev.md
+  - 决策记录(ADR):
+      - ADR-001 命名定稿: adr/ADR-001-naming.md
+      - ADR-002 长期记忆: adr/ADR-002-long-term-memory.md
+      - ADR-003 流式降级: adr/ADR-003-stream-fallback.md
+      - ADR-004 配置插值: adr/ADR-004-config-interpolation.md
+      - ADR-005 渐进披露: adr/ADR-005-progressive-disclosure.md
+      - ADR-006 A2A 外挂: adr/ADR-006-a2a-external.md
+      - ADR-007 语义缓存: adr/ADR-007-semantic-cache.md
+      - ADR-008 模型接入: adr/ADR-008-model-access.md
+      - ADR-009 Pydantic 校验: adr/ADR-009-pydantic.md
+      - ADR-010 async-first: adr/ADR-010-async-first.md
+      - ADR-011 编排与 MCP 外挂化: adr/ADR-011-orchestration-and-mcp.md
+      - ADR-012 组合与异常: adr/ADR-012-composition-and-errors.md
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+plugins:
+  - search
+  - mkdocstrings:
+      default_handler: python
+      handlers:
+        python:
+          options:
+            docstring_style: google
+            docstring_options:
+              warn_unknown_params: false
+              warn_missing_types: false
+            show_source: false
+            show_root_heading: false
+            show_root_toc_entry: false
+            show_if_no_docstring: true
+            separate_signature: true
+            show_signature_annotations: true
+            signature_crossrefs: true
+            members_order: source
+            filters: ["!^_[^_]"]

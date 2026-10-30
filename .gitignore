@@ -8,6 +8,9 @@ build/
 # 虚拟环境
 .venv/
 
+# 文档站构建产物(T5-1)
+site/
+
 # 工具缓存
 .pytest_cache/
 .mypy_cache/

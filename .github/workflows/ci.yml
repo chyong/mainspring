@@ -35,6 +35,21 @@ jobs:
             echo "::error::发现受限许可证依赖"; exit 1
           fi
 
+  docs:
+    name: docs build (ubuntu · py3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: 安装依赖(含 docs 组)
+        run: uv sync --frozen --group docs
+      - name: API 参考漂移检查(M4 红线:__all__ 快照与文档一致)
+        run: uv run --no-sync python scripts/gen_api_docs.py --check
+      - name: mkdocs 严格构建(告警即失败)
+        run: uv run --no-sync mkdocs build --strict
+
   test:
     name: test (py${{ matrix.python-version }} · ${{ matrix.os }})
     strategy:

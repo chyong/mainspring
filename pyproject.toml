@@ -37,6 +37,14 @@ dev = [
     "mainspring-session-postgres",
     "mainspring-otel",
 ]
+# T5-1 文档站:单独分组——默认 `uv sync` 不装,构建时 `uv sync --group docs`;
+# 文档依赖不进运行时依赖,也不污染 CI 的测速与安装体积。
+docs = [
+    "mkdocs>=1.6",
+    "mkdocs-material>=9.5",
+    # mkdocstrings[python] = griffe 解析器,API 参考由类型注解自动生成
+    "mkdocstrings[python]>=0.26",
+]
 
 [tool.uv.sources]
 mainspring-mcp = { workspace = true }
