@@ -50,7 +50,30 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "RUN_FINISH_REASON_BY_MODEL",
         "model_to_run_finish_reason",
     ],
-    "model": [],
+    # T1-2 异常层级单点收口
+    "errors": [
+        "MainspringError",
+        "ModelAPIError",
+        "AgentRunError",
+        "ToolRetryError",
+        "SessionBusy",
+        "UnsupportedCapability",
+        "RETRYABLE_ERROR_TYPES",
+    ],
+    # T1-2 模型层(Provider / ModelProfile 六轮终审前移至本模块)
+    "model": [
+        "RetryPolicy",
+        "ModelSettings",
+        "ModelProfile",
+        "Provider",
+        "ToolCallDelta",
+        "StreamEvent",
+        "ChatModel",
+        "StreamAggregator",
+        "TestModel",
+        "ModelCall",
+        "call_with_retry",
+    ],
     "tool": [],
     "agent": [],
     "runner": [],
@@ -72,6 +95,8 @@ EXPECTED_TOP_LEVEL: list[str] = [
     "RunConfig",
     "RunContext",
     "HookVerdict",
+    "ModelSettings",
+    "ChatModel",
 ]
 
 

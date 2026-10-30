@@ -1,0 +1,71 @@
+"""异常层级单点收口(§2.11 三轮 / 五轮复审;ADR-012)。
+
+    ModelAPIError       模型层可重试 / 不可重试错误,调用方靠 .retryable 与 .error_type 区分
+    AgentRunError       run 控制流错误(非法 approve/deny 调用、脚本耗尽等),不可重试
+    ToolRetryError      工具层要求重试(仅幂等工具允许,退避复用 RetryPolicy,T1-5)
+    SessionBusy         同一 session 并发 run(§2.9 控制流异常,不进可重试层级)
+    UnsupportedCapability  Profile 缺能力时明确报错,不撞 500(T1-3)
+
+MaxTurnsExceeded 已除名(五轮复审):max_turns 超限是 finish_reason="max_turns" 优雅终态。
+"""
+
+from __future__ import annotations
+
+__all__ = [
+    "RETRYABLE_ERROR_TYPES",
+    "AgentRunError",
+    "MainspringError",
+    "ModelAPIError",
+    "SessionBusy",
+    "ToolRetryError",
+    "UnsupportedCapability",
+]
+
+# 可重试错误标签(与 RetryPolicy.retry_on 白名单同源;T2-9 错误分类表继续细化)
+RETRYABLE_ERROR_TYPES = frozenset({"rate_limit", "server_error", "timeout"})
+
+
+class MainspringError(Exception):
+    """框架异常基类,便于调用方一次兜底。"""
+
+
+class ModelAPIError(MainspringError):
+    """模型 API 调用错误。
+
+    error_type 为稳定标签(rate_limit / server_error / timeout / auth_error / invalid_request /
+    invalid_response / unknown);retryable 缺省由 error_type 推导。
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        provider: str | None = None,
+        model: str | None = None,
+        status_code: int | None = None,
+        error_type: str = "unknown",
+        retryable: bool | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.provider = provider
+        self.model = model
+        self.status_code = status_code
+        self.error_type = error_type
+        self.retryable = error_type in RETRYABLE_ERROR_TYPES if retryable is None else retryable
+
+
+class AgentRunError(MainspringError):
+    """run 层控制流错误(调用方 bug / 状态不合法),不可重试。"""
+
+
+class ToolRetryError(MainspringError):
+    """工具要求重试;仅声明幂等的工具允许触发(T1-5),退避复用 RetryPolicy。"""
+
+
+class SessionBusy(MainspringError):
+    """同一 session_id 已有活跃 run(挂起视作活跃,§2.9)。"""
+
+
+class UnsupportedCapability(MainspringError):
+    """ModelProfile 缺能力(T1-3):明确报错,不撞 provider 500。"""
