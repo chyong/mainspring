@@ -48,6 +48,7 @@ __all__ = [
     "RunEvent",
     "RunEventType",
     "RunFinishReason",
+    "RunResult",
     "RunSnapshot",
     "TextPart",
     "ToolCall",
@@ -292,6 +293,21 @@ class RunSnapshot(BaseModel):
     no_progress: list[str] = []  # 步级无进展指纹历史(T2-4);仅保留最近 no_progress_steps 条
     status: Literal["running", "pending", "finished", "failed", "cancelled"] = "running"
     saved_at: float = 0.0  # save_step 时 Runner 赋墙钟——挂起 TTL 判定通道
+
+
+class RunResult(BaseModel):
+    """run 出口(§2.11):status 只区分挂起 vs 终态,细分终态看 finish_reason。
+
+    pending 态 final message 为 None、pending 为待审批只读视图(T2-7)。
+    异常终态(run_failed)不返回 RunResult 而是向上抛。
+    """
+
+    run_id: str
+    status: Literal["finished", "pending"] = "finished"
+    message: Message | None = None
+    usage: Usage = Usage()
+    finish_reason: RunFinishReason | None = None
+    pending: list[PendingCall] = []
 
 
 class RunContext(BaseModel, Generic[DepsT]):

@@ -49,6 +49,7 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "RunContext",
         "RUN_FINISH_REASON_BY_MODEL",
         "model_to_run_finish_reason",
+        "RunResult",
     ],
     # T1-2 异常层级单点收口
     "errors": [
@@ -83,8 +84,16 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "clean_schema_for_strict",
         "tool",
     ],
-    "agent": [],
-    "runner": [],
+    "agent": [
+        "Agent",
+        "SkillSource",
+        "StaticSkill",
+    ],
+    "runner": [
+        "RunConfig",
+        "RunResult",
+        "Runner",
+    ],
     # T1-7 会话与追踪
     "session": [
         "MemoryCheckpoint",
@@ -121,11 +130,16 @@ EXPECTED_TOP_LEVEL: list[str] = [
     "ToolResult",
     "RunConfig",
     "RunContext",
+    "RunResult",
+    "Runner",
     "HookVerdict",
     "ModelSettings",
     "ChatModel",
     "SessionStore",
     "TracingSink",
+    "SkillSource",
+    "StaticSkill",
+    "Agent",
     "tool",
 ]
 

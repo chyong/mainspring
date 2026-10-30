@@ -1,12 +1,63 @@
 """Agent 声明与 SkillSource 装配点(RunContext 归 types.py,六轮终审防 agent↔hooks 环)。
 
-规划内容(T1-6 落地):
+T1-6 落地(§2.10 / §2.11):
 
-    Agent        name / instructions(静态或按 context 动态生成)/ model / tools /
-                 skills / output_type / guardrails / max_turns
-    SkillSource 装配点:system 常量区 = instructions + 各 skill.resolve 命中片段
-                 (按声明序,落在常量区尾部;ADR-005,§2.10)
+    SkillSource  渐进披露知识源 Protocol(name + resolve)
+    StaticSkill  core 自带极简实现(证明装配点可用、可测)
+    Agent        声明式对象:name / instructions(静态或按 context 动态生成)/
+                 model / model_settings / tools / skills / max_turns
+
+system 常量区 = instructions + 各 skill.resolve 命中片段(按声明序,落常量区尾部)。
 """
 
-# T0-3 第一层:公开符号显式声明(快照见 tests/test_public_api.py;骨架期为空,各卡落地时填入)
-__all__: list[str] = []
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Protocol, runtime_checkable
+
+from pydantic import BaseModel, ConfigDict
+
+from .model import ChatModel, ModelSettings
+from .tool import Tool
+from .types import RunContext
+
+__all__ = ["Agent", "SkillSource", "StaticSkill"]
+
+
+@runtime_checkable
+class SkillSource(Protocol):
+    """渐进披露的知识 / 指令源(ADR-005):命中时返回注入 system 常量区的片段。"""
+
+    name: str
+
+    async def resolve(self, ctx: RunContext[Any]) -> list[str]: ...
+
+
+@dataclass(frozen=True)
+class StaticSkill:
+    """core 自带极简 SkillSource:固定文本,恒命中。"""
+
+    name: str
+    text: str
+
+    async def resolve(self, ctx: RunContext[Any]) -> list[str]:
+        return [self.text]
+
+
+class Agent(BaseModel):
+    """Agent 声明(§2.11):运行时对象,不参与 yaml 反序列化(T1-11 装配器负责构建)。
+
+    hooks / guardrails / context_policy / output_type / allowed_tools 声明位由对应
+    能力卡(M1~M3)落地时加入,避免 M0 引入未消费字段。
+    """
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, protected_namespaces=())
+
+    name: str
+    instructions: str | Callable[[RunContext[Any]], str]
+    model: ChatModel
+    model_settings: ModelSettings | None = None  # temperature 等的唯一声明位
+    tools: list[Tool] = []
+    skills: list[SkillSource] = []
+    max_turns: int = 20  # RunConfig.max_turns=None(未设置)时本值生效

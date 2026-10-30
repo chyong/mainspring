@@ -25,7 +25,9 @@ __version__ = "0.1.0a0"
 # T0-3 公开 API 预算守卫——双层口径(2026-10-30 接口复审定稿):
 #   第一层:各模块显式 __all__,进 tests/test_public_api.py 的 EXPECTED_MODULE_ALL 快照(总量不限);
 #   第二层:顶层重导出(本 __all__)≤ 20 个精选符号,定稿清单见测试 docstring,T1-x 逐卡填入。
+from .agent import Agent, SkillSource, StaticSkill
 from .model import ChatModel, ModelSettings
+from .runner import RunConfig, Runner, RunResult
 from .session import SessionStore
 from .tool import tool
 from .tracing import TracingSink
@@ -34,7 +36,6 @@ from .types import (
     ImagePart,
     Message,
     Part,
-    RunConfig,
     RunContext,
     TextPart,
     ToolCall,
@@ -43,6 +44,7 @@ from .types import (
 )
 
 __all__ = [
+    "Agent",
     "ChatModel",
     "HookVerdict",
     "ImagePart",
@@ -51,7 +53,11 @@ __all__ = [
     "Part",
     "RunConfig",
     "RunContext",
+    "RunResult",
+    "Runner",
     "SessionStore",
+    "SkillSource",
+    "StaticSkill",
     "TextPart",
     "ToolCall",
     "ToolResult",

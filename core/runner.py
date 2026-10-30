@@ -1,13 +1,373 @@
-"""Runner:agent 运行循环 + RunConfig + 终止条件。
+"""Runner:agent 运行循环 + RunConfig / RunResult 重导出。
 
-规划内容(T1-6 落地;M1 红线:循环体冻结,新能力走注册与事件,不改循环):
+T1-6 落地(§2.4 / §2.11;M1 红线:循环体冻结,新能力走注册与事件,不改循环):
 
-    循环:组装(含 session 历史)→ spec → model.chat/stream → finish_reason 分支 → 工具管道回填
-    RunConfig:max_turns / token_budget / wall_clock / no_progress_steps
-    每步发 RunEvent;流式与非流式最终结果一致;工具异常转 is_error 回填,不炸 run
-    预留工具执行前检查点位置:M1 的 HITL 挂起点(§2.6 RunCheckpoint),M0 不实现——
-    挂起点位置必须在本卡写对,否则 M1 加 HITL 就要动循环,红线失守。
+    循环:组装(含 session 历史)→ spec → model.chat/stream → finish_reason 分支
+          → 工具管道回填 → 下一步 / 终态
+    每步发 RunEvent(run_started / llm_call / llm_delta / tool_call / run_finished /
+          run_failed);流式与非流式走同一循环,只差模型调用入口
+    max_turns 超限优雅终态:finish_reason="max_turns"、RunResult 携带部分产出、不抛异常
+    工具异常由 Tool.execute 收口为 is_error ToolResult,循环只负责回填,不炸 run
+    预留工具执行前检查点位置:M1 的 HITL 挂起点(§2.6),M0 不实现
+
+默认内存三件套(MemoryCheckpoint / ConsoleSink / MemoryStore)构造体内实例化,
+避免类定义期默认实例被所有 Runner 共享(§2.11 六轮终审注)。
 """
 
-# T0-3 第一层:公开符号显式声明(快照见 tests/test_public_api.py;骨架期为空,各卡落地时填入)
-__all__: list[str] = []
+from __future__ import annotations
+
+import asyncio
+import re
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+from .agent import Agent
+from .model import ModelSettings, StreamAggregator
+from .session import MemoryCheckpoint, MemoryStore, RunCheckpoint, Session, SessionStore
+from .tool import ToolRegistry
+from .tracing import ConsoleSink, TracingSink
+from .types import (
+    Message,
+    ModelResponse,
+    RunConfig,
+    RunContext,
+    RunEvent,
+    RunEventType,
+    RunFinishReason,
+    RunResult,
+    ToolCall,
+    ToolResult,
+    ToolSpec,
+    Usage,
+    model_to_run_finish_reason,
+)
+
+__all__ = ["RunConfig", "RunResult", "Runner"]
+
+# 失败事件里的密钥脱敏(模型 API 错误 / 工具异常消息可能携带 key 片段)
+_SECRET_PATTERN = re.compile(r"sk-[A-Za-z0-9_.-]+|Bearer\s+[A-Za-z0-9_.-]+")
+
+
+@dataclass
+class _EventEmitter:
+    """单次 run 的事件发射器:seq 由构造事件的同步段分配,(step_id, seq) 定序。"""
+
+    run_id: str
+    parent_run_id: str | None
+    sink: TracingSink
+    collector: Callable[[RunEvent], Awaitable[None]] | None = None
+    step_id: int = 0
+    seq: int = 0
+
+    def start_step(self, step_id: int) -> None:
+        self.step_id = step_id
+        self.seq = 0
+
+    async def emit(self, event_type: RunEventType, payload: dict[str, Any]) -> RunEvent:
+        event = RunEvent(
+            run_id=self.run_id,
+            parent_run_id=self.parent_run_id,
+            step_id=self.step_id,
+            seq=self.seq,
+            type=event_type,
+            payload=payload,
+        )
+        self.seq += 1
+        await self.sink.emit(event)
+        if self.collector is not None:
+            await self.collector(event)
+        return event
+
+
+class Runner:
+    """运行循环(无状态调度器,run 状态全部在 RunEvent / RunSnapshot 中)。"""
+
+    def __init__(
+        self,
+        *,
+        checkpoint: RunCheckpoint | None = None,
+        sink: TracingSink | None = None,
+        store: SessionStore | None = None,
+    ) -> None:
+        self.checkpoint: RunCheckpoint = (
+            checkpoint if checkpoint is not None else MemoryCheckpoint()
+        )
+        self.sink: TracingSink = sink if sink is not None else ConsoleSink()
+        self.store: SessionStore = store if store is not None else MemoryStore()
+
+    def session(self, session_id: str) -> Session:
+        """用 Runner.store 创建 Session(yaml 装配标准入口,同源规则见 §2.9)。"""
+        return Session(session_id, self.store)
+
+    async def run(
+        self,
+        agent: Agent,
+        input: str | list[Message],
+        *,
+        session: Session | None = None,
+        deps: Any = None,
+        cfg: RunConfig | None = None,
+    ) -> RunResult:
+        """非流式执行一次 run;工具异常回填、max_turns 优雅终态。"""
+        return await self._run(
+            agent,
+            input,
+            session=session,
+            deps=deps,
+            cfg=cfg,
+            streaming=False,
+            collector=None,
+        )
+
+    async def stream(
+        self,
+        agent: Agent,
+        input: str | list[Message],
+        *,
+        session: Session | None = None,
+        deps: Any = None,
+        cfg: RunConfig | None = None,
+    ) -> AsyncIterator[RunEvent]:
+        """流式执行并逐个产出 RunEvent(最终态看 run_finished 事件)。
+
+        与非流式走同一循环;模型调用入口换成 ChatModel.stream + StreamAggregator,
+        全部 llm_delta 消费完后结果与 run() 一致(T1-6 验收)。
+        """
+        queue: asyncio.Queue[RunEvent | None] = asyncio.Queue()
+
+        async def collect(event: RunEvent) -> None:
+            queue.put_nowait(event)
+
+        task = asyncio.create_task(
+            self._run(
+                agent,
+                input,
+                session=session,
+                deps=deps,
+                cfg=cfg,
+                streaming=True,
+                collector=collect,
+            )
+        )
+        task.add_done_callback(lambda _task: queue.put_nowait(None))
+        try:
+            while True:
+                event = await queue.get()
+                if event is None:
+                    break
+                yield event
+            await task  # 任务异常在此重新抛出(run_failed 已先行发出)
+        finally:
+            if not task.done():
+                task.cancel()
+
+    # ------------------------------------------------------------------ 循环
+
+    async def _run(
+        self,
+        agent: Agent,
+        input: str | list[Message],
+        *,
+        session: Session | None,
+        deps: Any,
+        cfg: RunConfig | None,
+        streaming: bool,
+        collector: Callable[[RunEvent], Awaitable[None]] | None,
+    ) -> RunResult:
+        resolved_cfg = cfg or RunConfig()
+        run_id = f"run_{uuid.uuid4().hex}"
+        emitter = _EventEmitter(
+            run_id=run_id,
+            parent_run_id=resolved_cfg.parent_run_id,
+            sink=self.sink,
+            collector=collector,
+        )
+        session_id = session.session_id if session is not None else None
+        usage = Usage()
+        conversation: list[Message] = []
+        step_count = 0
+        last_assistant: Message | None = None
+
+        if session is not None:
+            session.begin_run()  # 并发互斥:挂起视作活跃由调用方保持,见 §2.9
+        try:
+            emitter.start_step(0)
+            await emitter.emit("run_started", {"agent_name": agent.name})
+
+            if session is not None:
+                conversation.extend(await session.load())
+            conversation.extend(_normalize_input(input))
+            for index, message in enumerate(conversation):
+                conversation[index] = _assign_id(message, run_id, index)
+
+            registry = _build_registry(agent)
+            settings = agent.model_settings or agent.model.settings
+            system = await _build_system(
+                agent,
+                RunContext(
+                    run_id=run_id,
+                    deps=deps,
+                    usage=usage,
+                    session_id=session_id,
+                ),
+            )
+            max_turns = (
+                resolved_cfg.max_turns if resolved_cfg.max_turns is not None else agent.max_turns
+            )
+
+            while True:
+                if step_count >= max_turns:
+                    return await self._finish(emitter, run_id, usage, last_assistant, "max_turns")
+                step_count += 1
+                emitter.start_step(step_count)
+
+                response = await self._invoke(
+                    agent,
+                    _build_prompt(system, conversation),
+                    registry.specs,
+                    settings,
+                    emitter,
+                    streaming,
+                )
+                usage = usage.merge(response.usage)
+                assistant = _assign_id(response.message, run_id, len(conversation))
+                conversation.append(assistant)
+                last_assistant = assistant
+
+                if response.finish_reason == "tool_calls" and assistant.tool_calls:
+                    for call in assistant.tool_calls:
+                        # M1 HITL 挂起点:此处将按 HookVerdict.require_approval 检查快照 /
+                        # 挂起等待审批(T2-7);M0 直接执行,循环结构不变。
+                        result = await registry.execute(call)
+                        await emitter.emit(
+                            "tool_call",
+                            {
+                                "call_id": call.id,
+                                "name": call.name,
+                                "result": result.model_dump(),
+                            },
+                        )
+                        conversation.append(_tool_message(result, call, run_id, len(conversation)))
+                    continue
+
+                finish_reason = model_to_run_finish_reason(response.finish_reason)
+                return await self._finish(emitter, run_id, usage, assistant, finish_reason)
+        except Exception as exc:  # run_failed 只面向真异常(AgentRunError / ModelAPIError 等)
+            await emitter.emit(
+                "run_failed",
+                {
+                    "exception_type": type(exc).__name__,
+                    "message_redacted": _redact(str(exc)),
+                },
+            )
+            raise
+        finally:
+            if session is not None:
+                # 终态统一 append 回 Session(幂等去重靠 Message.id,见 §2.9)
+                await session.append(conversation)
+                session.end_run()
+
+    async def _finish(
+        self,
+        emitter: _EventEmitter,
+        run_id: str,
+        usage: Usage,
+        message: Message | None,
+        finish_reason: RunFinishReason,
+    ) -> RunResult:
+        await emitter.emit(
+            "run_finished",
+            {"total_usage": usage.model_dump(), "finish_reason": finish_reason},
+        )
+        return RunResult(
+            run_id=run_id,
+            message=message,
+            usage=usage,
+            finish_reason=finish_reason,
+        )
+
+    async def _invoke(
+        self,
+        agent: Agent,
+        messages: list[Message],
+        specs: list[ToolSpec],
+        settings: ModelSettings,
+        emitter: _EventEmitter,
+        streaming: bool,
+    ) -> ModelResponse:
+        if streaming:
+            aggregator = StreamAggregator()
+            async for event in agent.model.stream(messages, specs, settings):
+                aggregator.feed(event)
+                if event.type in ("text", "thinking", "tool_call"):
+                    await emitter.emit("llm_delta", {"delta": event.model_dump(exclude_none=True)})
+            response = aggregator.result()
+        else:
+            response = await agent.model.chat(messages, specs, settings)
+        # attempts 由 T2-9 重试审计细化;M0 固定 1(T1-4 内部重试不对外暴露次数)
+        await emitter.emit(
+            "llm_call",
+            {
+                "model": agent.model.profile.model,
+                "usage": response.usage.model_dump(),
+                "attempts": 1,
+                "finish_reason": response.finish_reason,
+            },
+        )
+        return response
+
+
+def _build_registry(agent: Agent) -> ToolRegistry:
+    registry = ToolRegistry()
+    for instance in agent.tools:
+        registry.register(instance)
+    return registry
+
+
+def _normalize_input(value: str | list[Message]) -> list[Message]:
+    if isinstance(value, str):
+        return [Message(role="user", content=value)]
+    return list(value)
+
+
+def _build_prompt(system: str, conversation: list[Message]) -> list[Message]:
+    messages = list(conversation)
+    if system:
+        messages.insert(0, Message(role="system", content=system))
+    return messages
+
+
+async def _build_system(agent: Agent, ctx: RunContext[Any]) -> str:
+    """system 常量区 = instructions + 各 skill.resolve 片段(按声明序,落尾部)。"""
+    base = agent.instructions
+    text = base(ctx) if callable(base) else base
+    fragments: list[str] = []
+    for skill in agent.skills:
+        fragments.extend(await skill.resolve(ctx))
+    parts = [part for part in [text, *fragments] if part]
+    return "\n\n".join(parts)
+
+
+def _assign_id(message: Message, run_id: str, index: int) -> Message:
+    """Runner 落库前赋 id:f"{run_id}-{n}",n = 赋值时消息列表长度(§2.1 五轮定稿)。"""
+    if message.id is not None:
+        return message
+    return message.model_copy(update={"id": f"{run_id}-{index}"})
+
+
+def _tool_message(result: ToolResult, call: ToolCall, run_id: str, index: int) -> Message:
+    return Message(
+        id=f"{run_id}-{index}",
+        role="tool",
+        content=result.content,
+        tool_call_id=call.id,
+        tool_is_error=result.is_error,
+        tool_untrusted=result.untrusted,
+        tool_handle=result.handle,
+    )
+
+
+def _redact(message: str) -> str:
+    return _SECRET_PATTERN.sub("***", message)
