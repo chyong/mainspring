@@ -120,6 +120,13 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "count_cjk",
         "default_counter",
     ],
+    # T3-7 上下文压缩
+    "context": [
+        "CompactResult",
+        "ContextManager",
+        "ContextPolicy",
+        "extractive_summary",
+    ],
     # T2-3 护栏(与 hook 事件分流,§2.4)
     "guardrails": [
         "Guardrail",

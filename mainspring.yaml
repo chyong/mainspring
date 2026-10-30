@@ -13,6 +13,11 @@ agent:
   # allowed_tools:                # T2-2 最小权限白名单,精确名 + 通配符;省略 = 不启用
   #   - read_*
   #   - search_docs
+  # context:                      # T3-7 上下文压缩;整段省略 = 不压缩(整体关闭)
+  #   enabled: true               # 显式止血开关:改 false 立即退回「不压缩」,不必发版
+  #   compact_threshold: 0.8      # 窗口占用 ≥80% 触发
+  #   keep_recent_turns: 2        # 最近 N 轮(user 消息 / 工具轮)保留原文
+  #   tool_result_max_chars: 8000 # 超长工具结果截断为「头部 + 尾部 + 句柄」
 
 # 模型层:provider 即方言选择;OpenAI 兼容系(openai/deepseek/qwen/moonshot/glm/ollama)
 # 共享同一基类 providers/_openai_compat.py,原生方言为 anthropic / gemini。

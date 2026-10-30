@@ -34,6 +34,7 @@ from functools import partial
 from typing import Any, NoReturn, cast
 
 from .agent import Agent
+from .context import ContextManager
 from .errors import AgentRunError
 from .guardrails import GuardrailOutcome, GuardrailPipeline, GuardrailViolation
 from .hooks import HookDecision, HookPipeline, build_pipeline
@@ -133,6 +134,7 @@ class _RunState:
     no_progress: list[str] = field(default_factory=list)  # 步级指纹历史(T2-4)
     stop_reason: RunFinishReason | None = None  # 步内触发的预算终态(如工具执行中途超墙钟)
     suspended: bool = False  # 挂起后 Session 保持 active(§2.9),终态才 end_run
+    context: ContextManager | None = None  # 上下文压缩(T3-7);None = Agent 未声明策略
 
 
 class _SuspendRun(BaseException):
@@ -649,6 +651,7 @@ class Runner:
             deadline=deadline,
             hooks=build_pipeline(agent.hooks, allowed_tools=agent.allowed_tools),
             guardrails=GuardrailPipeline(agent.guardrails),
+            context=_build_context(agent),
         )
 
     async def _loop(self, state: _RunState, streaming: bool) -> RunResult:
@@ -945,13 +948,36 @@ class Runner:
             output=parsed,
         )
 
+    async def _build_request(self, state: _RunState) -> list[Message]:
+        """构造本步请求视图:先按策略压缩(T3-7),再拼 system 常量区。
+
+        压缩结果**只作用于本次请求**:`state.conversation` 与会话存储保持原文(§2.9),
+        所以每步都从原文重算 —— 换模型 / 崩溃恢复不会被一份早期摘要锁死。
+        """
+        if state.context is None:
+            return _build_prompt(state.system, state.conversation)
+        result = await state.context.fit(state.system, state.conversation)
+        if result.compacted:
+            await state.emitter.emit(
+                "context_compact",
+                {
+                    "before_tokens": result.before_tokens,
+                    "after_tokens": result.after_tokens,
+                    "context_window": state.context.context_window,
+                    "threshold": state.context.budget,
+                    "summarized_messages": result.summarized_messages,
+                    "truncated_tool_results": result.truncated_tool_results,
+                },
+            )
+        return _build_prompt(state.system, result.messages)
+
     async def _invoke(self, state: _RunState, streaming: bool) -> ModelResponse:
         """单步模型调用 + 输入 / 输出护栏(T2-3)。
 
         输入护栏与首步调用并行:命中即取消在途模型调用(拦截快于生成);模型先完成而护栏后
         命中同样拦住——护栏判定必须早于工具执行。输出护栏在产出后、回填 / 工具前校验。
         """
-        messages = _build_prompt(state.system, state.conversation)
+        messages = await self._build_request(state)
         check, state.input_check = state.input_check, None  # 输入护栏只作用于首步
         ctx = _tool_context(state)
         step = await self._call_guarded(state, messages, check, streaming)
@@ -1087,6 +1113,18 @@ class Runner:
             usage=usage,  # 已产生的模型成本照实记账,不因拦截吞掉
             finish_reason="content_filter",
         )
+
+
+def _build_context(agent: Agent) -> ContextManager | None:
+    """声明了 context_policy 就建一个压缩器(T3-7):阈值按 agent 模型的窗口算。
+
+    窗口取 `agent.model.profile.context_window`(声明位,不是包装器的) —— 压缩判据
+    跟着「模型实际能吃多少」走,与结构化 / 限流 / 降级这些外层包装无关。
+    """
+    policy = agent.context_policy
+    if policy is None:
+        return None
+    return ContextManager(policy, context_window=agent.model.profile.context_window)
 
 
 def _wrap_output(agent: Agent) -> ChatModel:

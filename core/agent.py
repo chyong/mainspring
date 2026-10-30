@@ -18,6 +18,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict
 
+from .context import ContextPolicy
 from .guardrails import Guardrail
 from .hooks import Hook
 from .model import ChatModel, ModelSettings
@@ -50,8 +51,8 @@ class StaticSkill:
 class Agent(BaseModel):
     """Agent 声明(§2.11):运行时对象,不参与 yaml 反序列化(T1-11 装配器负责构建)。
 
-    hooks / allowed_tools / guardrails 随 T2-1~T2-3 生效,output_type 随 T3-4 生效;
-    context_policy 声明位留 T3-7。
+    hooks / allowed_tools / guardrails 随 T2-1~T2-3 生效,output_type 随 T3-4 生效,
+    context_policy 随 T3-7 生效(None = 不压缩,策略整体关闭的唯一开关)。
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True, protected_namespaces=())
@@ -66,4 +67,5 @@ class Agent(BaseModel):
     allowed_tools: list[str] | None = None  # T2-2 白名单:精确名 + 通配符,None = 不启用
     guardrails: list[Guardrail] = []  # T2-3 输入 / 输出护栏(与主循环并行 fail-fast)
     output_type: type[BaseModel] | None = None  # T3-4 结构化输出:pydantic 模型即 schema
+    context_policy: ContextPolicy | None = None  # T3-7 上下文压缩;None = 不压缩(整体关闭)
     max_turns: int = 20  # RunConfig.max_turns=None(未设置)时本值生效

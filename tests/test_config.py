@@ -218,6 +218,37 @@ def test_switch_vendor_only_by_yaml(
     assert agent.model.profile.model == model
 
 
+def test_context_section_is_wired_into_agent() -> None:
+    """T3-7:yaml 里声明 context 段即生效,阈值等字段直落 ContextPolicy。"""
+    text = (
+        MINIMAL
+        + """  context:
+    compact_threshold: 0.5
+    keep_recent_turns: 3
+    tool_result_max_chars: 1000
+"""
+    )
+    agent = build_agent(load_config(text, env={}))
+
+    policy = agent.context_policy
+    assert policy is not None
+    assert policy.compact_threshold == 0.5
+    assert policy.keep_recent_turns == 3
+    assert policy.tool_result_max_chars == 1000
+
+
+def test_context_section_can_be_disabled_from_yaml() -> None:
+    """enabled: false 是 yaml 层的止血开关:改一行就退回不压缩,不必发版。"""
+    text = MINIMAL + "  context:\n    enabled: false\n"
+    agent = build_agent(load_config(text, env={}))
+
+    assert agent.context_policy is None
+
+
+def test_context_section_is_off_by_default() -> None:
+    assert build_agent(load_config(MINIMAL, env={})).context_policy is None
+
+
 def test_unknown_provider_is_rejected() -> None:
     config = load_config("model:\n  provider: unknown-vendor\n  model: x\n", env={})
 

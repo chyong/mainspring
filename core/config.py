@@ -25,6 +25,7 @@ from typing import Any, Protocol, cast
 from pydantic import BaseModel, ConfigDict, SecretStr, ValidationError, field_validator
 
 from .agent import Agent
+from .context import ContextPolicy
 from .errors import ConfigError, UnsupportedCapability
 from .model import ChatModel, ModelSettings, RetryPolicy
 from .providers import anthropic, deepseek, gemini, glm, moonshot, ollama, openai, qwen
@@ -129,6 +130,32 @@ class ModelConfig(BaseModel):
     settings: ModelSettingsConfig = ModelSettingsConfig()
 
 
+class ContextSection(BaseModel):
+    """上下文压缩段(T3-7):装配为 context.ContextPolicy。
+
+    整段缺省 = 不压缩(与 `Agent.context_policy=None` 同义);`enabled: false` 是 yaml 层的
+    显式关闭开关——运维改一行配置就能止血,不必等发版。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    compact_threshold: float = 0.8
+    keep_recent_turns: int = 2
+    tool_result_max_chars: int = 8000
+    summarizer_model: str | None = None  # 预留:装配层按名解析副模型(T4 接入)
+
+    def to_policy(self) -> ContextPolicy | None:
+        if not self.enabled:
+            return None
+        return ContextPolicy(
+            compact_threshold=self.compact_threshold,
+            keep_recent_turns=self.keep_recent_turns,
+            tool_result_max_chars=self.tool_result_max_chars,
+            summarizer_model=self.summarizer_model,
+        )
+
+
 class AgentConfig(BaseModel):
     """Agent 中可配置的声明部分;工具 / skills 是运行时对象,由代码注入。"""
 
@@ -138,6 +165,7 @@ class AgentConfig(BaseModel):
     instructions: str = ""
     max_turns: int = 20
     allowed_tools: list[str] | None = None  # T2-2 白名单(精确名 + 通配符);None = 不启用
+    context: ContextSection | None = None  # T3-7 上下文压缩;None = 不压缩
 
 
 class RunSection(BaseModel):
@@ -375,6 +403,7 @@ def build_agent(config: MainspringConfig, *, tools: Sequence[Tool] = ()) -> Agen
         model=build_model(config.model),
         tools=list(tools),
         allowed_tools=config.agent.allowed_tools,
+        context_policy=config.agent.context.to_policy() if config.agent.context else None,
         max_turns=config.agent.max_turns,
     )
 
