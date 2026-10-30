@@ -1,0 +1,2 @@
+# shell 脚本强制 LF:core.autocrlf=true 时检出为 CRLF 会让 bash 报 bad interpreter / $'\r': command not found
+*.sh text eol=lf

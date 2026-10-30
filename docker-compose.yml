@@ -1,0 +1,65 @@
+# mainspring 本地验证环境(T0-5):随起随停、零 API 成本,仅服务本机冒烟/演练/契约测试;CI 不依赖本文件。
+# 用法:docker compose up -d 起服务;docker compose down 停服务(数据卷保留)。
+# 账号/密码统一为 mainspring。
+
+services:
+  jaeger:
+    # 镜像不含 shell,健康检查由宿主机 curl http://localhost:14269/ 完成(见 docs/local-dev.md)
+    image: jaegertracing/all-in-one:1.62.0
+    container_name: mainspring-jaeger
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    ports:
+      - "16686:16686"   # Jaeger UI
+      - "4317:4317"     # OTLP gRPC
+      - "4318:4318"     # OTLP HTTP
+      - "14269:14269"   # admin / 健康检查
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: mainspring-redis
+    command: ["redis-server", "--requirepass", "mainspring"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a mainspring --no-auth-warning ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: mainspring-postgres
+    environment:
+      POSTGRES_USER: mainspring
+      POSTGRES_PASSWORD: mainspring
+      POSTGRES_DB: mainspring
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mainspring -d mainspring"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # 本机未装 Ollama 时取消注释,改用容器实例(模型卷独立,需重新 pull):
+  # ollama:
+  #   image: ollama/ollama:latest
+  #   container_name: mainspring-ollama
+  #   ports:
+  #     - "11434:11434"
+  #   volumes:
+  #     - ollama-data:/root/.ollama
+  #   restart: unless-stopped
+
+volumes:
+  redis-data:
+  postgres-data:
+  # ollama-data:

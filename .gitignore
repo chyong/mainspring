@@ -24,3 +24,6 @@ htmlcov/
 # IDE
 .idea/
 .vscode/
+
+# 本地工作区辅助数据(记忆日志等,不入库)
+.workbuddy/
