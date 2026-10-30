@@ -30,13 +30,13 @@ model:
 session:
   backend: memory
 
-# 运行预算(T2-4 四件套):字段与装配已就绪,T2-4 落地前除 max_turns 外的三项为占位,
-# 校验通过但尚未生效(此处如实标注,避免误判预算已启用)
+# 运行预算(T2-4 四件套,全部生效):任一超限都以优雅终态收尾(status=finished),
+# run_finished 事件写明耗尽口径与数字;无进展另带 escalate_to_human=True
 run:
-  max_turns: 20                   # 已生效(硬上限,超出以 finish_reason="max_turns" 优雅收尾)
-  token_budget: null              # 总 token 预算,null 不限;T2-4 生效
-  wall_clock: null                # 墙钟预算,如 300s;T2-4 生效
-  no_progress_steps: 5            # 连续 N 步无进展则停;T2-4 生效
+  max_turns: 20                   # 硬上限,超出以 finish_reason="max_turns" 收尾
+  token_budget: null              # 总 token 预算,null 不限;口径 = input + output + cache(creation/read)
+  wall_clock: null                # 墙钟预算,如 300s;超时取消在途工具并回填 is_error
+  no_progress_steps: 5            # 连续 N 步 tool call 名称序列相同即停(finish_reason="no_progress")
 
 # 追踪:console 内置;otel 为 extras 外挂(extras/mainspring-otel)
 tracing:

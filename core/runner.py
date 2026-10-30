@@ -120,6 +120,9 @@ class _RunState:
     hooks: HookPipeline = field(default_factory=HookPipeline)
     guardrails: GuardrailPipeline = field(default_factory=GuardrailPipeline)
     input_check: asyncio.Task[GuardrailOutcome] | None = None  # 输入护栏在途任务(T2-3)
+    deadline: float | None = None  # 墙钟截止(monotonic;resume 时刻重起,§2.6)
+    no_progress: list[str] = field(default_factory=list)  # 步级指纹历史(T2-4)
+    stop_reason: RunFinishReason | None = None  # 步内触发的预算终态(如工具执行中途超墙钟)
     suspended: bool = False  # 挂起后 Session 保持 active(§2.9),终态才 end_run
 
 
@@ -461,6 +464,7 @@ class Runner:
                 last_assistant=_last_assistant(conversation),
                 cfg=snapshot.config,
             )
+            state.no_progress = list(snapshot.no_progress)  # 无进展计数自快照接续(§2.6)
             if state.last_assistant is not None and state.last_assistant.tool_calls:
                 # 已批准的调用已有 tool 结果 → 跳过;未考察的调用在此恢复后继续考察(§2.2)
                 await self._execute_calls(
@@ -584,6 +588,9 @@ class Runner:
             ),
         )
         max_turns = cfg.max_turns if cfg.max_turns is not None else agent.max_turns
+        deadline = (
+            None if cfg.wall_clock is None else time.monotonic() + cfg.wall_clock.total_seconds()
+        )
         return _RunState(
             run_id=run_id,
             emitter=emitter,
@@ -600,19 +607,22 @@ class Runner:
             system=system,
             max_turns=max_turns,
             cfg=cfg,
+            deadline=deadline,
             hooks=build_pipeline(agent.hooks, allowed_tools=agent.allowed_tools),
             guardrails=GuardrailPipeline(agent.guardrails),
         )
 
     async def _loop(self, state: _RunState, streaming: bool) -> RunResult:
         while True:
-            if state.step_count >= state.max_turns:
+            stop = _budget_stop(state)
+            if stop is not None:
                 return await self._finish(
                     state.emitter,
                     state.run_id,
                     state.usage,
                     state.last_assistant,
-                    "max_turns",
+                    stop,
+                    _stop_detail(state, stop),
                 )
             state.step_count += 1
             state.emitter.start_step(state.step_count)
@@ -678,11 +688,32 @@ class Runner:
             result = (
                 _denied_result(call, decision.reason)
                 if decision.denied
-                else await state.registry.execute(call)
+                else await self._execute_call(state, call)
             )
             await self._backfill(state, call, result)
             if decision.allowed:
                 await state.hooks.post(call, result, ctx)
+
+    async def _execute_call(self, state: _RunState, call: ToolCall) -> ToolResult:
+        """执行工具,受墙钟预算约束(§2.4 四件套):超时干净取消在途任务并转 is_error 回填。
+
+        取消而非强杀:工具内部的 `asyncio.wait_for` / to_thread 会随 cancel 收尾;已产生的
+        副作用由工具自身幂等性承担(v1 边界,见 §2.7)。回填保证 §2.2 不变量不被预算打破。
+        """
+        remaining = _remaining_seconds(state)
+        if remaining is None:
+            return await state.registry.execute(call)
+        if remaining <= 0:
+            state.stop_reason = "wall_clock"
+            return _budget_result(call, "墙钟预算已耗尽,本次调用未执行")
+        task: asyncio.Task[ToolResult] = asyncio.create_task(state.registry.execute(call))
+        done, _ = await asyncio.wait({task}, timeout=remaining)
+        if task in done:
+            return task.result()
+        task.cancel()  # 在途工具任务干净取消
+        await asyncio.gather(task, return_exceptions=True)
+        state.stop_reason = "wall_clock"
+        return _budget_result(call, "墙钟预算耗尽,在途工具调用已取消")
 
     async def _backfill(self, state: _RunState, call: ToolCall, result: ToolResult) -> None:
         """统一回填:tool_call 事件 + role="tool" 消息(执行 / deny / 未执行三来源同管道)。"""
@@ -704,6 +735,7 @@ class Runner:
             usage=state.usage,
             pending=list(pending),
             config=state.cfg,
+            no_progress=list(state.no_progress),
             status="pending",
             saved_at=time.time(),
         )
@@ -729,11 +761,15 @@ class Runner:
         usage: Usage,
         message: Message | None,
         finish_reason: RunFinishReason,
+        detail: dict[str, Any] | None = None,
     ) -> RunResult:
-        await emitter.emit(
-            "run_finished",
-            {"total_usage": usage.model_dump(), "finish_reason": finish_reason},
-        )
+        payload: dict[str, Any] = {
+            "total_usage": usage.model_dump(),
+            "finish_reason": finish_reason,
+        }
+        if detail:
+            payload.update(detail)  # 预算耗尽 / 无进展的具体数字(§2.4 payload 扩展键)
+        await emitter.emit("run_finished", payload)
         return RunResult(
             run_id=run_id,
             message=message,
@@ -757,6 +793,7 @@ class Runner:
         verdict = await state.guardrails.check_output(step.response.message.text_content(), ctx)
         if not verdict.allowed:
             return await self._blocked(state, verdict.violations, step.response.usage)
+        _record_progress(state, step.response)
         return step.response
 
     async def _call_guarded(
@@ -918,6 +955,83 @@ def _tool_message(result: ToolResult, call: ToolCall, run_id: str, index: int) -
         tool_is_error=result.is_error,
         tool_untrusted=result.untrusted,
         tool_handle=result.handle,
+    )
+
+
+def _remaining_seconds(state: _RunState) -> float | None:
+    """墙钟剩余秒数;未设预算返回 None(不限)。"""
+    if state.deadline is None:
+        return None
+    return state.deadline - time.monotonic()
+
+
+def _budget_stop(state: _RunState) -> RunFinishReason | None:
+    """终止条件四件套(§2.4 / §2.11):步内已触发 > 步数 > 墙钟 > token > 无进展。
+
+    检查点固定在步首:一步之内产生的用量在本步结束后计入,下一步步首生效——与
+    max_turns 的语义一致(不会打断进行中的模型调用,token 计数也才有完整一步可算)。
+    """
+    if state.stop_reason is not None:
+        return state.stop_reason
+    if state.step_count >= state.max_turns:
+        return "max_turns"
+    if state.deadline is not None and time.monotonic() >= state.deadline:
+        return "wall_clock"
+    budget = state.cfg.token_budget
+    if budget is not None and state.usage.budget_tokens >= budget:
+        return "token_budget"
+    window = max(1, state.cfg.no_progress_steps)
+    if len(state.no_progress) >= window and len(set(state.no_progress[-window:])) == 1:
+        return "no_progress"
+    return None
+
+
+def _stop_detail(state: _RunState, reason: RunFinishReason) -> dict[str, Any] | None:
+    """终态说明:预算耗尽写明口径与数字,无进展写明升级人工(§2.4 run_finished 扩展键)。"""
+    if reason == "token_budget":
+        return {
+            "budget": "token_budget",
+            "budget_limit": state.cfg.token_budget,
+            "budget_used": state.usage.budget_tokens,
+            "budget_exhausted": True,
+        }
+    if reason == "wall_clock":
+        return {
+            "budget": "wall_clock",
+            "budget_limit_seconds": (
+                state.cfg.wall_clock.total_seconds() if state.cfg.wall_clock else None
+            ),
+            "budget_exhausted": True,
+        }
+    if reason == "no_progress":
+        return {
+            "escalate_to_human": True,
+            "repeated_tool_sequence": state.no_progress[-1] if state.no_progress else None,
+            "no_progress_steps": state.cfg.no_progress_steps,
+        }
+    return None
+
+
+def _record_progress(state: _RunState, response: ModelResponse) -> None:
+    """记录步级指纹 = 本步 tool call 名称序列;仅保留最近 no_progress_steps 条。
+
+    无工具的步不参与判定:那是终态前奏,不是「原地打转」。
+    """
+    sequence = "|".join(call.name for call in response.message.tool_calls)
+    if not sequence:
+        return
+    state.no_progress.append(sequence)
+    window = max(1, state.cfg.no_progress_steps)
+    if len(state.no_progress) > window:
+        del state.no_progress[:-window]
+
+
+def _budget_result(call: ToolCall, reason: str) -> ToolResult:
+    """预算触发的未执行回填(与 _skipped_result 同貌:is_error + 可读原因)。"""
+    return ToolResult(
+        call_id=call.id,
+        content=f"{TOOL_RESULT_OPEN}\n未执行:{reason};如需该结果请扩大预算或拆小任务。\n{TOOL_RESULT_CLOSE}",
+        is_error=True,
     )
 
 
