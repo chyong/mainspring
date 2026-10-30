@@ -61,6 +61,10 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "UnsupportedCapability",
         "ConfigError",
         "RETRYABLE_ERROR_TYPES",
+        # T2-9 错误分类表(可重试 / 可降级两列,provider 与上层共用一份)
+        "DEGRADABLE_ERROR_TYPES",
+        "ERROR_CLASSIFICATION",
+        "ErrorClass",
     ],
     # T1-2 模型层(Provider / ModelProfile 六轮终审前移至本模块)
     "model": [
@@ -71,6 +75,7 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "ToolCallDelta",
         "StreamEvent",
         "ChatModel",
+        "ConcurrencyLimitedModel",
         "StreamAggregator",
         "TestModel",
         "ModelCall",

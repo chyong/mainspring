@@ -12,10 +12,15 @@ MaxTurnsExceeded 已除名(五轮复审):max_turns 超限是 finish_reason="max_
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 __all__ = [
+    "DEGRADABLE_ERROR_TYPES",
+    "ERROR_CLASSIFICATION",
     "RETRYABLE_ERROR_TYPES",
     "AgentRunError",
     "ConfigError",
+    "ErrorClass",
     "MainspringError",
     "ModelAPIError",
     "SessionBusy",
@@ -23,8 +28,38 @@ __all__ = [
     "UnsupportedCapability",
 ]
 
-# 可重试错误标签(与 RetryPolicy.retry_on 白名单同源;T2-9 错误分类表继续细化)
-RETRYABLE_ERROR_TYPES = frozenset({"rate_limit", "server_error", "timeout"})
+
+class ErrorClass(NamedTuple):
+    """一个错误标签的两项处置:是否退避重试、是否值得换模型(T2-9 错误分类表)。"""
+
+    retryable: bool
+    degrade: bool
+    description: str
+
+
+# 错误分类表(T2-9):provider 按 HTTP 状态 / 异常类型映射到这里的标签,上层据此决定
+# 「退避重试」还是「换一家模型重试」。两件事必须分开——对不重试的错误反复重试,
+# 只是把 401 拖成 401 的第三次;对不值得换厂商的错误降级,也只是把同一个 400 换个地方再撞一次。
+ERROR_CLASSIFICATION: dict[str, ErrorClass] = {
+    "rate_limit": ErrorClass(True, True, "429 限流:退避重试,耗尽后换模型"),
+    "server_error": ErrorClass(True, True, "5xx / 连接层错误:退避重试,耗尽后换模型"),
+    "timeout": ErrorClass(True, True, "超时:退避重试,耗尽后换模型"),
+    "auth_error": ErrorClass(False, True, "鉴权失败:重试无意义,换 key 或换厂商"),
+    "invalid_response": ErrorClass(False, True, "响应不可解析:换一家可能就好了"),
+    "unknown": ErrorClass(False, True, "未分类:不重试,但值得换厂商试一次"),
+    "invalid_request": ErrorClass(False, False, "请求本身非法:换厂商也一样错,直接上抛"),
+    "content_filter": ErrorClass(False, False, "内容被拦截:重试与降级都无意义"),
+}
+
+# 可重试标签(与 RetryPolicy.retry_on 白名单同源,由分类表派生,不再手工维护两份)
+RETRYABLE_ERROR_TYPES = frozenset(
+    label for label, error_class in ERROR_CLASSIFICATION.items() if error_class.retryable
+)
+
+# 值得降级的标签(FallbackModel 的判据,T3-3 消费)
+DEGRADABLE_ERROR_TYPES = frozenset(
+    label for label, error_class in ERROR_CLASSIFICATION.items() if error_class.degrade
+)
 
 
 class MainspringError(Exception):

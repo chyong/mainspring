@@ -891,13 +891,13 @@ class Runner:
             response = aggregator.result()
         else:
             response = await state.agent.model.chat(messages, state.specs, state.settings)
-        # attempts 由 T2-9 重试审计细化;M0 固定 1(T1-4 内部重试不对外暴露次数)
+        # attempts 来自 provider 层的重试审计(T2-9):流式不重试,聚合结果固定 1
         await state.emitter.emit(
             "llm_call",
             {
                 "model": state.agent.model.profile.model,
                 "usage": response.usage.model_dump(),
-                "attempts": 1,
+                "attempts": response.attempts,
                 "finish_reason": response.finish_reason,
             },
         )

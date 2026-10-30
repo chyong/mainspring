@@ -228,6 +228,8 @@ class ModelResponse(BaseModel):
     message: Message
     usage: Usage
     finish_reason: ModelFinishReason
+    # 本次调用实际尝试次数(T2-9 重试可见):provider 层重试后回填,Runner 写进 llm_call
+    attempts: int = 1
 
 
 class RunEvent(BaseModel):

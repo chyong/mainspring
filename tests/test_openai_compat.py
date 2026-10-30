@@ -523,7 +523,10 @@ async def test_chat_timeout_maps_to_retryable_timeout_error() -> None:
             [Message(role="user", content="x")], [], settings
         )
     assert excinfo.value.error_type == "timeout"
-    assert excinfo.value.retryable is True
+    # T2-9 口径:超时本身可重试,但 max_attempts 用尽后抛的是「不可再重试」的收口错误,
+    # 上层该拿它去降级换模型,而不是继续退避(流式不重试,仍保持 retryable=True)
+    assert excinfo.value.retryable is False
+    assert "已尝试 2 次" in excinfo.value.message
 
 
 @pytest.mark.asyncio

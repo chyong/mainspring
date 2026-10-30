@@ -20,6 +20,7 @@ import random
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal, TypeVar
 
@@ -30,6 +31,7 @@ from .types import Message, ModelFinishReason, ModelResponse, ToolCall, ToolSpec
 
 __all__ = [
     "ChatModel",
+    "ConcurrencyLimitedModel",
     "ModelCall",
     "ModelProfile",
     "ModelSettings",
@@ -234,7 +236,11 @@ async def call_with_retry(
     """按 RetryPolicy 执行一次操作,返回 (结果, 总尝试数)。
 
     仅重试 ModelAPIError 且 .retryable 为真、error_type 在 policy.retry_on 白名单内的错误;
-    退避 = min(max_backoff, initial_backoff * 2^(attempt-1)) * 抖动。重试耗尽抛最后一次错误。
+    退避 = min(max_backoff, initial_backoff * 2^(attempt-1)) * 抖动。
+
+    重试耗尽时抛**新的** ModelAPIError 且 `retryable=False`:这一层已经用尽手段,
+    上层(FallbackModel)该做的不是再退避,而是换模型——错误类型 / 状态码 / provider
+    原样保留,只是把「还能重试」这一项关掉。
     """
     pause = sleep or asyncio.sleep
     attempt = 0
@@ -246,10 +252,22 @@ async def call_with_retry(
             if not exc.retryable or exc.error_type not in policy.retry_on:
                 raise
             if attempt >= policy.max_attempts:
-                raise
+                raise _exhausted_error(exc, attempt) from exc
             raw = policy.initial_backoff * (2 ** (attempt - 1))
             delay = min(policy.max_backoff, raw * random.uniform(0.5, 1.5))
             await pause(delay)
+
+
+def _exhausted_error(exc: ModelAPIError, attempts: int) -> ModelAPIError:
+    """重试耗尽的收口错误:保留原始分类与状态码,只把 retryable 置假。"""
+    return ModelAPIError(
+        f"{exc.message}(已尝试 {attempts} 次,停止重试)",
+        provider=exc.provider,
+        model=exc.model,
+        status_code=exc.status_code,
+        error_type=exc.error_type,
+        retryable=False,
+    )
 
 
 @dataclass
@@ -373,3 +391,50 @@ class TestModel(ChatModel):
 
 def _chunk_text(text: str, size: int = 4) -> list[str]:
     return [text[i : i + size] for i in range(0, len(text), size)] or [""]
+
+
+class ConcurrencyLimitedModel(ChatModel):
+    """并发限流包装器(T2-9):同一模型同时在途调用不超过 limit。
+
+    组合优于继承——它自己就是 ChatModel,profile / provider / settings 全部透传,因此可以和
+    任意模型包装器(FallbackModel、录制回放、重试装饰器)按任意顺序嵌套,限流层不必知道
+    内层是谁;peak / in_flight 是观测口,让「真的限住了」可以被断言,而不是靠读代码相信。
+    """
+
+    def __init__(self, inner: ChatModel, *, limit: int = 4) -> None:
+        if limit < 1:
+            raise ValueError(f"limit 必须 >= 1,收到 {limit}")
+        super().__init__(profile=inner.profile, provider=inner.provider, settings=inner.settings)
+        self.inner = inner
+        self.limit = limit
+        self._semaphore = asyncio.Semaphore(limit)
+        self._in_flight = 0
+        self.peak = 0
+
+    @property
+    def in_flight(self) -> int:
+        """当前在途调用数(观测用)。"""
+        return self._in_flight
+
+    async def chat(
+        self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
+    ) -> ModelResponse:
+        async with self._slot():
+            return await self.inner.chat(messages, tools, settings)
+
+    async def stream(
+        self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
+    ) -> AsyncIterator[StreamEvent]:
+        async with self._slot():
+            async for event in self.inner.stream(messages, tools, settings):
+                yield event
+
+    @asynccontextmanager
+    async def _slot(self) -> AsyncIterator[None]:
+        async with self._semaphore:
+            self._in_flight += 1
+            self.peak = max(self.peak, self._in_flight)
+            try:
+                yield
+            finally:
+                self._in_flight -= 1

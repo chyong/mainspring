@@ -76,10 +76,11 @@ class OpenAICompatibleModel(ChatModel):
     async def chat(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> ModelResponse:
-        response, _attempts = await call_with_retry(
+        response, attempts = await call_with_retry(
             lambda: self._chat_once(messages, tools, settings), settings.retry
         )
-        return response
+        # 尝试次数回填进响应:T2-9「重试可见」,Runner 据此写 llm_call.payload.attempts
+        return response.model_copy(update={"attempts": attempts})
 
     async def stream(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
