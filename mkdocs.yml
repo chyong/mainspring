@@ -64,6 +64,7 @@ nav:
       - providers 方言: api/providers.md
       - config 配置装载: api/config.md
   - 运维:
+      - 性能基准: benchmarks.md
       - 本地验证环境: local-dev.md
       - 版本与发布策略: release.md
   - 决策记录(ADR):

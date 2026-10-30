@@ -71,6 +71,26 @@ uv run python examples/data_qa.py              # 数据问答:只读查询 + HIT
 文档:[客服工单](examples/support_triage.md) / [深度研究](examples/deep_research.md) /
 [数据问答](examples/data_qa.md)。
 
+## 性能
+
+框架开销在毫秒以下,真实模型延迟才是大头(本机 `qwen3:14b` 实测,2026-10-31):
+
+| 场景 | 端到端 p50 | 框架开销 p50 |
+|---|---|---|
+| 单步 run(零延迟合成模型) | 0.044 ms | 0.039 ms |
+| 工具步(1 次工具调用) | 0.315 ms | 0.301 ms |
+| 回放客服工单(Hook + 2 工具 + 结构化输出) | 0.958 ms | — |
+| 真机 run(`qwen3:14b`) | 18,334 ms | **1.41 ms**(< 0.01%) |
+
+单次 run 的 `tracemalloc` 峰值 25.2 KB。口径与复现:
+
+```bash
+uv run python benchmarks/bench_run.py              # 零 API 零网络,CI 同款
+uv run python benchmarks/bench_run.py --mode live   # 本机 Ollama 真机
+```
+
+方法与完整数字见 [性能基准](docs/benchmarks.md)。
+
 ## 开发
 
 ```bash

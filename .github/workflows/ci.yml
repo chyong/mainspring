@@ -124,6 +124,24 @@ jobs:
           uv run --no-sync python examples/deep_research.py
           uv run --no-sync python examples/data_qa.py
 
+  bench:
+    name: bench / replay (ubuntu · py3.12,零 API)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: 安装依赖(锁定 uv.lock)
+        run: uv sync --frozen
+      - name: 框架开销基准(合成模型 + 回放夹具,T5-5)
+        run: uv run --no-sync python benchmarks/bench_run.py --json | tee bench.json
+      - name: 上传基准结果
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-result
+          path: bench.json
+
   eval:
     name: eval / replay (ubuntu · py3.12,零 API)
     runs-on: ubuntu-latest
