@@ -60,3 +60,30 @@ jobs:
           path: |
             coverage.xml
             htmlcov/
+
+  eval:
+    name: eval / replay (ubuntu · py3.12,零 API)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: 安装依赖(锁定 uv.lock)
+        run: uv sync --frozen
+      - name: 回放评测(功能集 + 对抗集,T3-10)
+        run: |
+          uv run --no-sync python -m evals.run_eval \
+            --mode replay \
+            --report evals/report.md \
+            --json evals/report.json \
+            | tee eval-console.txt
+      - name: 上传评测报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report
+          path: |
+            evals/report.md
+            evals/report.json
+            eval-console.txt

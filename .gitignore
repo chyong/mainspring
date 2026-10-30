@@ -27,3 +27,7 @@ htmlcov/
 
 # 本地工作区辅助数据(记忆日志等,不入库)
 .workbuddy/
+
+# 评测产物(每次跑都不一样;夹具是数据要提交,报告不是)
+evals/report.md
+evals/report.json

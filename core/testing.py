@@ -54,7 +54,7 @@ __all__ = [
     "save_fixture",
 ]
 
-FIXTURE_SCHEMA_VERSION = 1
+FIXTURE_SCHEMA_VERSION = 2
 
 
 class NetworkBlocked(RuntimeError):
@@ -62,11 +62,18 @@ class NetworkBlocked(RuntimeError):
 
 
 class RequestDigest(BaseModel):
-    """请求指纹:消息内容摘要 + 工具清单,用于检测 prompt 漂移(不含时序噪声)。"""
+    """请求指纹:消息内容摘要 + 工具清单 + 工具 schema 摘要,用于检测提示漂移。
+
+    2026-10-30 T3-10 补 `tools_digest` 并把 schema 版本升到 2:原来只比工具**名字**,
+    于是「有人顺手润色了工具 docstring」这种最典型的改动,回放照样全绿——模型看到的
+    工具描述变了,行为很可能就变了,而核对清单里根本看不出这件事。名字 + 描述 + 参数
+    schema 一起取指纹,改一个字就红。
+    """
 
     messages_digest: str
     message_count: int
     tool_names: list[str] = []
+    tools_digest: str = ""  # 工具描述 + 参数 schema 的指纹;空值只出现在 schema v1 老夹具里
 
 
 class RecordedInteraction(BaseModel):
@@ -111,10 +118,14 @@ def request_digest(messages: list[Message], tools: list[ToolSpec]) -> RequestDig
         calls = "|".join(f"{call.name}:{call.arguments}" for call in message.tool_calls)
         parts.append(f"{message.role}\x1f{message.text_content()}\x1f{calls}")
     digest = sha256("\x1e".join(parts).encode("utf-8")).hexdigest()[:16]
+    tools_blob = json.dumps(
+        [spec.model_dump(mode="json") for spec in tools], sort_keys=True, ensure_ascii=False
+    )
     return RequestDigest(
         messages_digest=digest,
         message_count=len(messages),
         tool_names=[spec.name for spec in tools],
+        tools_digest=sha256(tools_blob.encode("utf-8")).hexdigest()[:16],
     )
 
 
@@ -221,7 +232,12 @@ class ReplayModel(ChatModel):
                 f"回放请求漂移(fixture {self.fixture.case} 第 {self._cursor} 次调用):"
                 f"录制时 {recorded.request.message_count} 条消息 / 工具 "
                 f"{recorded.request.tool_names},本次 {digest.message_count} 条 / 工具 "
-                f"{digest.tool_names};请重录 fixture 或检查 prompt 变更"
+                f"{digest.tool_names}"
+                + (
+                    ";工具名字没变但描述 / 参数 schema 变了(这就是要红的原因)"
+                    if recorded.request.tool_names == digest.tool_names
+                    else ";请重录 fixture 或检查 prompt 变更"
+                )
             )
         return recorded.response.model_copy(deep=True)
 

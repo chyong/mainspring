@@ -1,0 +1,84 @@
+{
+  "schema_version": 2,
+  "provider": "ollama",
+  "model": "qwen3:14b",
+  "case": "file_then_answer",
+  "recorded_at": "2026-10-30T15:11:17.908295+00:00",
+  "interactions": [
+    {
+      "request": {
+        "messages_digest": "7c7b38e642094f47",
+        "message_count": 2,
+        "tool_names": [
+          "read_file"
+        ],
+        "tools_digest": "7d31f6415108a58c"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": "好的，用户让我读取/tmp/report.txt文件，并用一句话总结里面的关键数字。首先，我需要调用read_file工具来获取文件内容。不过，用户提到文件路径是/tmp下的，这可能在某些系统中存在权限问题，但作为助手，我应该先尝试读取。接下来，我需要确保文件存在且可读。如果读取成功，我需要解析文件内容，找出其中的关键数字，比如可能有统计数字、百分比或者其他重要数据。然后，用简洁的一句话把这些数字总结出来。如果文件无法读取或者没有数字，可能需要告知用户无法获取信息。不过现在先调用工具读取文件。\n",
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "call_e07kxica",
+              "name": "read_file",
+              "arguments": "{\"path\":\"/tmp/report.txt\"}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 173,
+          "output_tokens": 166,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "attempts": 1
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "9c4070b873a60a0c",
+        "message_count": 4,
+        "tool_names": [
+          "read_file"
+        ],
+        "tools_digest": "7d31f6415108a58c"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "营收环比增长12%，退货率为1.8%。",
+          "thinking": "好的，我需要处理用户的请求，他们让我读取/tmp/report.txt文件并用一句话总结里面的关键数字。首先，我应该调用read_file工具来读取文件内容。用户已经给出了示例，显示工具调用和响应，所以我要确保按照这个格式来操作。\n\n首先，用户的问题需要读取文件，所以第一步是生成正确的tool_call，指定路径为/tmp/report.txt。然后，假设工具返回了结果，比如季度报告中的营收环比增长12%，退货率1.8%。接下来，我需要用这些数据来生成一个简洁的总结。\n\n用户要求用一句话总结关键数字，所以我要确保这句话包含两个主要数据点：营收环比增长和退货率。同时，要保持语句通顺，信息准确。检查是否有其他可能的数字或信息需要包含，但根据工具返回的结果，只有这两个数据，所以应该足够了。\n\n最后，确保没有使用任何Markdown格式，只用纯文本回复。确认所有步骤符合用户的要求，没有遗漏或错误。\n",
+          "thinking_signature": null,
+          "tool_calls": [],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 231,
+          "output_tokens": 231,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "stop",
+        "attempts": 1
+      }
+    }
+  ],
+  "expected": null
+}

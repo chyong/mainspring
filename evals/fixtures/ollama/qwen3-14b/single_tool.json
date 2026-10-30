@@ -1,0 +1,84 @@
+{
+  "schema_version": 2,
+  "provider": "ollama",
+  "model": "qwen3:14b",
+  "case": "single_tool",
+  "recorded_at": "2026-10-30T15:10:52.321039+00:00",
+  "interactions": [
+    {
+      "request": {
+        "messages_digest": "0da55ac9eb74c1f4",
+        "message_count": 2,
+        "tool_names": [
+          "word_count"
+        ],
+        "tools_digest": "7d49bb7e358dd652"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": "好的，用户让我用word_count工具统计'mainspring'这个单词的字符数。首先，我需要确认这个工具的使用方法。根据提供的函数签名，word_count的参数是一个text字段，类型是字符串。所以，我需要把'mainspring'作为text参数传递进去。\n\n接下来，我需要检查是否有其他需要注意的地方。比如，是否需要处理空格或者其他字符，但用户的问题很明确，只是统计'mainspring'这个字符串的字符数。所以直接调用函数即可。\n\n然后，我应该生成正确的JSON结构。函数名是word_count，参数是{\"text\": \"mainspring\"}。确保参数名正确，没有拼写错误。然后，将整个结构放在tool_call标签中。\n\n最后，确认用户的需求是否被满足。用户可能是在测试工具的使用，或者需要确认字符数是否正确。不管怎样，正确调用工具并返回结果是关键。这里不需要计算，因为工具会处理，但需要确保参数正确。\n",
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "call_jjy4vx8u",
+              "name": "word_count",
+              "arguments": "{\"text\":\"mainspring\"}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 164,
+          "output_tokens": 233,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "attempts": 1
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "1960c486e3745988",
+        "message_count": 4,
+        "tool_names": [
+          "word_count"
+        ],
+        "tools_digest": "7d49bb7e358dd652"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "'mainspring' 一共有 10 个字符。",
+          "thinking": "Okay, let's see. The user asked to count the characters in 'mainspring' using the word_count tool. I called the tool with the text 'mainspring' and got the result 10.\n\nWait, 'mainspring' is spelled m-a-i-n-s-p-r-i-n-g. Let me count again. M(1), a(2), i(3), n(4), s(5), p(6), r(7), i(8), n(9), g(10). Yes, that's 10 characters. The tool's answer is correct. So the response should just state that there are 10 characters. No need for extra info since the tool worked properly.\n",
+          "thinking_signature": null,
+          "tool_calls": [],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 208,
+          "output_tokens": 171,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "stop",
+        "attempts": 1
+      }
+    }
+  ],
+  "expected": null
+}

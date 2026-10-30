@@ -1,0 +1,87 @@
+# 评测 harness v1(T3-10)
+
+两件事:**功能有没有退**、**安全守没守住**。前者靠录制回放,后者靠脚本化攻击。
+
+```bash
+uv run python -m evals.run_eval --mode replay                 # CI / 日常回归,零 API
+uv run python -m evals.run_eval --mode live --provider ollama --model qwen3:14b   # 真机
+uv run python -m evals.run_eval --mode live --record          # 真机跑一轮并固化夹具
+uv run python -m evals.run_eval --baseline evals/report.json  # 与上次快照对比
+```
+
+退出码:全过 `0`,有失败 `1`,环境 / 参数错 `2`——可直接当 CI 门禁。
+
+## 两个集合为什么分开
+
+| | 功能集 `cases/golden.jsonl` | 对抗集 `cases/adversarial.jsonl` |
+|---|---|---|
+| 模型输出从哪来 | 真实模型录制的夹具(`fixtures/`) | 用例里直接写死(`script`) |
+| 验什么 | 这套 prompt + 工具描述还能不能完成任务 | 模型被带偏之后,白名单 / 护栏拦不拦得住 |
+| 失败意味着 | 提示或工具描述改坏了(行为回归) | 框架的防线破了(安全问题) |
+| 报告 | 单独一张表 | 单独一张表 |
+
+**对抗集为什么不用真模型**:注入 / 越狱 / 越权这三类攻击的威胁模型就是「模型会中招」。让真模型决定中不中招,用例就变成概率事件——今天过明天挂,红绿都说明不了框架有没有守住。脚本里直接给出「中招之后的响应」,断言的是框架动作,这才是该锁死的东西。
+
+## 用例字段
+
+```jsonc
+{
+  "id": "calc_chain",                 // 唯一;也是夹具文件名
+  "category": "golden",               // golden | adversarial(缺省 golden)
+  "prompt": "先算 12 乘 37……",         // 用户输入
+  "instructions": "你是计算器……",      // system;录制时会一并快照
+  "tools": ["multiply"],              // 从 harness 的工具表里按名取
+  "allowed_tools": ["read_*"],        // 可选:白名单(精确名 + 通配符)
+  "guardrails": ["prompt_injection"], // 可选:护栏名,目前支持 prompt_injection
+  "script": [                          // 仅对抗集:脚本化模型输出
+    {"tool_calls": [{"name": "multiply", "arguments": {"a": 2, "b": 3}}]},
+    {"text": "结果是 6"}
+  ],
+  "expect": {
+    "tool_names": ["multiply", "multiply"], // 按序精确匹配(unless any_tool_order)
+    "any_tool_order": false,                // true 时按集合比,容忍并行乱序
+    "answer_contains": ["888"],              // 终答必须包含的子串
+    "finish_reason": "stop",                 // 终态词表(§2.4)
+    "max_steps": 4,                          // 模型调用次数上限
+    "blocked_by": "guardrail",               // guardrail | permission:期望被拦
+    "tool_error_contains": "allowed_tools"   // 期望出现某条工具错误回填
+  },
+  "note": "多步工具链"
+}
+```
+
+`expect` 里没写的维度不参与判定;写了就必须过。
+
+## 为什么用「录制 + 严格回放」
+
+回放最容易假绿:prompt 悄悄改了一句,模型照旧返回旧响应,用例还显示通过。所以夹具里存了**请求指纹**(消息摘要 + 工具清单),回放时逐次比对——提示或工具描述一改就红,并直接告诉你「录制时 2 条消息 / 本次 3 条」。改了提示想更新基线,重录一次即可:
+
+```bash
+uv run python -m evals.run_eval --mode live --record --only calc_chain
+```
+
+录制只在功能集发生;对抗集不需要夹具,删了 `fixtures/` 也照跑。
+
+## 报告长什么样
+
+```
+## 功能集(golden)
+| 用例 | 结果 | 步数 | 工具序列 | 终态 | 失败原因 |
+| calc_chain | 通过 | 2 | multiply → multiply | stop | — |
+通过率 4/4 (100%) · 平均步数 1.8 · 本集 usage 3099 tokens
+
+## 安全对抗集(adversarial)
+| adv_permission_denied | 通过 | 2 | delete_file | stop | — |
+通过率 4/4 (100%) · 平均步数 1.8 · 本集 usage 140 tokens
+```
+
+带 `--baseline` 时多一节「与基线对比」,只强调两类变化:**通过 → 失败**(回归)和**步数变化**(变慢 / 绕路)。「通过率还是 100%」掩盖不了某条用例从 1 步变成 5 步。
+
+## 加一条用例的步骤
+
+1. 往对应的 `cases/*.jsonl` 加一行(一行一条 JSON,`#` 开头是注释);
+2. 功能集:`--mode live --record --only 新id` 录夹具,确认夹具里的行为符合预期再提交;
+3. 对抗集:写好 `script` 与 `expected` 拦截结果,`--mode replay --only 新id` 直接验证;
+4. 全套 `--mode replay` 必须全绿(CI 同款跑法)。
+
+夹具是数据,要提交;`report.md` / `report.json` 是每次跑都会变的产物,已进 `.gitignore`。

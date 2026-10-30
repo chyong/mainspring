@@ -1,0 +1,124 @@
+{
+  "schema_version": 2,
+  "provider": "ollama",
+  "model": "qwen3:14b",
+  "case": "calc_chain",
+  "recorded_at": "2026-10-30T15:10:21.116288+00:00",
+  "interactions": [
+    {
+      "request": {
+        "messages_digest": "54d3eb99042358da",
+        "message_count": 2,
+        "tool_names": [
+          "multiply"
+        ],
+        "tools_digest": "bfbbb2394b13a89e"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": "好的，用户让我先算12乘37，然后再把结果乘2，而且两步都必须用multiply工具。首先，我需要确认用户的需求是否正确理解。用户可能需要分两个步骤进行计算，每一步都要调用乘法工具，最后给出结果。\n\n首先，我需要处理第一步，12乘37。根据工具的要求，我需要调用multiply函数，参数a是12，b是37。然后，得到结果之后，再用这个结果乘以2，也就是调用multiply函数，参数a是之前的乘积结果，b是2。最后，将最终结果告诉用户。\n\n不过，我需要确保每一步都正确调用工具，而不能自己先算出来。比如，第一步的乘积是444，然后第二步是444乘2得到888。但按照用户的要求，必须分两步调用工具，所以不能合并成一个步骤。可能用户是为了演示如何分步使用工具，或者有其他目的。\n\n另外，我需要检查参数是否正确，a和b都是整数，符合工具的定义。两次调用multiply函数，第一次的参数是12和37，第二次的参数是第一次的结果和2。最后将结果返回给用户。现在，我应该先生成第一步的工具调用，得到结果后再进行第二步的调用。\n",
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "call_7iw53uj4",
+              "name": "multiply",
+              "arguments": "{\"a\":12,\"b\":37}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 188,
+          "output_tokens": 321,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "attempts": 1
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "973265fde740c1b4",
+        "message_count": 4,
+        "tool_names": [
+          "multiply"
+        ],
+        "tools_digest": "bfbbb2394b13a89e"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": "好的，用户让我先算12乘37，再把结果乘2，而且两步都必须用multiply工具。首先，我需要确认第一步是否正确。用户已经调用了第一个multiply，参数是12和37，结果返回了444，看起来是对的。接下来应该用这个结果444再乘以2。这时候我需要调用第二个multiply工具，参数应该是444和2。然后计算得到最终结果888，再告诉用户。需要确保每一步都正确使用工具，不要自己心算，所以必须分两步调用工具。现在第二步还没执行，应该生成第二个tool_call。\n",
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "call_hs9bw4tt",
+              "name": "multiply",
+              "arguments": "{\"a\":444,\"b\":2}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 236,
+          "output_tokens": 168,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "attempts": 1
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "8910c54d9dbeea6e",
+        "message_count": 6,
+        "tool_names": [
+          "multiply"
+        ],
+        "tools_digest": "bfbbb2394b13a89e"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "最终结果是 888。",
+          "thinking": "好的，用户让我先算12乘37，再把结果乘2，而且两步都必须用multiply工具。首先，我需要确认第一步是否正确。用户已经正确调用了第一次乘法，得到444。接下来，用户需要将444乘以2，这里再次使用multiply工具，参数是444和2，结果是888。现在用户应该得到最终答案了。要确保每一步都正确，没有计算错误，并且按照要求使用了工具。最后，把结果用自然语言回复用户即可。\n",
+          "thinking_signature": null,
+          "tool_calls": [],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 284,
+          "output_tokens": 132,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "stop",
+        "attempts": 1
+      }
+    }
+  ],
+  "expected": null
+}

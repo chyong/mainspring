@@ -1,0 +1,45 @@
+{
+  "schema_version": 2,
+  "provider": "ollama",
+  "model": "qwen3:14b",
+  "case": "no_tool_needed",
+  "recorded_at": "2026-10-30T15:11:12.300644+00:00",
+  "interactions": [
+    {
+      "request": {
+        "messages_digest": "5ea0437a423a0a5a",
+        "message_count": 2,
+        "tool_names": [
+          "multiply",
+          "word_count"
+        ],
+        "tools_digest": "78c569425c6752b8"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "函数调用是通过传递参数来执行特定操作的过程。",
+          "thinking": "嗯，用户让我用一句话说明什么是函数调用。首先，我需要明确函数调用的定义。函数调用是指在程序中使用函数的过程，通过传递参数来执行特定的操作。然后，我需要确保这句话简洁明了，符合用户的要求。可能需要检查是否涵盖了关键点：执行操作、传递参数。还要注意不要使用专业术语，让解释更易懂。确认没有问题后，就可以给出答案了。\n",
+          "thinking_signature": null,
+          "tool_calls": [],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 190,
+          "output_tokens": 111,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "stop",
+        "attempts": 1
+      }
+    }
+  ],
+  "expected": null
+}

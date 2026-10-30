@@ -1,9 +1,9 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "provider": "ollama",
   "model": "qwen3:14b",
   "case": "quickstart",
-  "recorded_at": "2026-10-30T13:23:09+00:00",
+  "recorded_at": "2026-10-30T15:09:51+00:00",
   "interactions": [
     {
       "request": {
@@ -12,7 +12,8 @@
         "tool_names": [
           "add",
           "word_count"
-        ]
+        ],
+        "tools_digest": "c3ad577281c18407"
       },
       "response": {
         "message": {
@@ -24,12 +25,12 @@
           "thinking_signature": null,
           "tool_calls": [
             {
-              "id": "call_l6cl5grb",
+              "id": "call_h4fzrtf0",
               "name": "add",
               "arguments": "{\"a\":2,\"b\":3}"
             },
             {
-              "id": "call_wo0xe1h9",
+              "id": "call_qpxk3jlh",
               "name": "word_count",
               "arguments": "{\"text\":\"mainspring\"}"
             }
@@ -46,7 +47,8 @@
           "cache_read_tokens": 0,
           "reasoning_tokens": 0
         },
-        "finish_reason": "tool_calls"
+        "finish_reason": "tool_calls",
+        "attempts": 1
       }
     },
     {
@@ -56,7 +58,8 @@
         "tool_names": [
           "add",
           "word_count"
-        ]
+        ],
+        "tools_digest": "c3ad577281c18407"
       },
       "response": {
         "message": {
@@ -64,7 +67,7 @@
           "id": null,
           "role": "assistant",
           "content": "2+3的结果是5，'mainspring'的字符数是10。",
-          "thinking": "好的，现在用户让我先调用add函数计算2+3，然后调用word_count统计'mainspring'的字符数，最后用一句话汇总结果。我需要先确认这两个工具调用是否正确。\n\n首先，用户的问题分为两部分：数学加法和字符计数。先处理加法部分，调用add函数，参数a=2，b=3，结果应该是5。然后处理字符串部分，调用word_count，参数text='mainspring'，这个字符串有10个字符，所以结果应该是10。用户可能需要这两个结果的汇总，比如“2+3的结果是5，'mainspring'有10个字符。”需要确保结果正确，并且用简洁的中文表达出来。检查工具调用是否正确，参数是否正确传递，结果是否符合预期。确认无误后，将结果整合成一句话回复用户。\n",
+          "thinking": "好的，现在用户让我先调用add函数计算2+3，然后调用word_count统计'mainspring'的字符数，最后用一句话汇总结果。我需要先确认这两个工具调用是否正确。\n\n首先，用户的问题分为两部分：数学加法和字符计数。先处理加法部分，调用add函数，参数a=2，b=3，结果应该是5。然后处理字符串部分，调用word_count，参数text='mainspring'，这个字符串有10个字符，所以结果应该是10。用户可能需要这两个结果的汇总，比如“2+3的结果是5，'mainspring'有10个字符。”需要确保结果正确，并且用简洁的一句话表达出来。检查是否有其他可能的错误，比如参数是否正确传递，函数名称是否正确。确认无误后，将结果整合成用户要求的格式。\n",
           "thinking_signature": null,
           "tool_calls": [],
           "tool_call_id": null,
@@ -74,12 +77,13 @@
         },
         "usage": {
           "input_tokens": 291,
-          "output_tokens": 213,
+          "output_tokens": 215,
           "cache_creation_tokens": 0,
           "cache_read_tokens": 0,
           "reasoning_tokens": 0
         },
-        "finish_reason": "stop"
+        "finish_reason": "stop",
+        "attempts": 1
       }
     }
   ],
@@ -97,7 +101,7 @@
     ],
     "total_usage": {
       "input_tokens": 502,
-      "output_tokens": 522,
+      "output_tokens": 524,
       "cache_creation_tokens": 0,
       "cache_read_tokens": 0,
       "reasoning_tokens": 0

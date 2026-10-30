@@ -1,0 +1,104 @@
+"""T3-10 评测入口:golden 回放跑分 / 真机跑分 / 录制夹具 / 基线对比。
+
+常用四种跑法:
+
+    # 1) 回放:CI 与日常回归,全程零 API(夹具严格比对请求,提示漂移即红)
+    uv run python -m evals.run_eval --mode replay
+
+    # 2) 真机:换模型 / 换 prompt 后想知道真实效果
+    uv run python -m evals.run_eval --mode live --provider ollama --model qwen3:14b
+
+    # 3) 录制:真机跑一轮并顺手固化夹具(功能集才需要;对抗集用脚本,不录)
+    uv run python -m evals.run_eval --mode live --record
+
+    # 4) 对比:存快照 → 改 prompt → 再跑 → 看谁从过变不过
+    uv run python -m evals.run_eval --json evals/report.json
+    uv run python -m evals.run_eval --baseline evals/report.json
+
+退出码:全部通过 0,有用例失败 1,参数 / 环境错误 2 —— CI 里能直接当门禁。
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:  # 支持 `python evals/run_eval.py` 直跑
+    sys.path.insert(0, str(ROOT))
+
+from evals.harness import (  # noqa: E402 - 路径先就位才能 import
+    SuiteReport,
+    load_json,
+    load_suite,
+    render_markdown,
+    run_case,
+    save_json,
+)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="T3-10 评测 harness v1")
+    parser.add_argument("--mode", choices=["replay", "live"], default="replay")
+    parser.add_argument("--provider", default="ollama", help="真机模式的厂商名")
+    parser.add_argument("--model", default="qwen3:14b", help="真机模型的标识")
+    parser.add_argument("--category", choices=["golden", "adversarial", "all"], default="all")
+    parser.add_argument("--only", help="只跑 id 前缀匹配的用例")
+    parser.add_argument("--report", help="把 Markdown 报告写到文件")
+    parser.add_argument("--json", dest="json_path", help="把结果快照写到文件(供 --baseline)")
+    parser.add_argument("--baseline", help="读一份旧快照并输出对比")
+    parser.add_argument("--record", action="store_true", help="真机跑并录制夹具(仅功能集)")
+    args = parser.parse_args()
+
+    if args.record and args.mode != "live":
+        print("--record 必须配 --mode live:录制本来就要求真实模型")
+        return 2
+
+    cases = load_suite(args.category)
+    if args.only:
+        cases = [case for case in cases if case.id.startswith(args.only)]
+    if not cases:
+        print("没有匹配的用例")
+        return 2
+
+    report = SuiteReport(mode=args.mode, provider=args.provider, model=args.model)
+    for case in cases:
+        try:
+            result, fixture_path = asyncio.run(
+                run_case(
+                    case,
+                    mode=args.mode,
+                    provider=args.provider,
+                    model=args.model,
+                    record=args.record,
+                )
+            )
+        except FileNotFoundError as exc:
+            print(f"{case.id}:{exc}")
+            return 2
+        report.cases.append(result)
+        mark = "通过" if result.passed else "失败"
+        print(f"{case.id:<32} {mark}  步数 {result.steps}  {';'.join(result.failures)}")
+        if fixture_path is not None:
+            print(f"  夹具已录 → {fixture_path}")
+
+    baseline = load_json(Path(args.baseline)) if args.baseline else None
+    markdown = render_markdown(report, baseline=baseline)
+    print()
+    print(markdown)
+
+    if args.report:
+        Path(args.report).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.report).write_text(markdown, encoding="utf-8")
+        print(f"报告已写入 {args.report}")
+    if args.json_path:
+        save_json(report, Path(args.json_path))
+        print(f"快照已写入 {args.json_path}")
+
+    return 0 if all(item.passed for item in report.cases) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

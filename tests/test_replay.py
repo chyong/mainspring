@@ -85,7 +85,9 @@ def _run(fixture: RecordingFixture, model: ReplayModel) -> tuple[Usage, str | No
 def test_recorded_fixture_is_complete() -> None:
     fixture = load_fixture(OLLAMA_CASE)
 
-    assert fixture.schema_version == 1
+    # v2(T3-10):请求指纹加了 tools_digest——只比工具名字的话,
+    # 「顺手润色工具描述」这种改动回放照样全绿
+    assert fixture.schema_version == 2
     assert (fixture.provider, fixture.model, fixture.case) == ("ollama", "qwen3:14b", "quickstart")
     assert fixture.recorded_at  # 录制时间可追溯
     expected = fixture.expected
@@ -252,7 +254,7 @@ def test_fixture_roundtrip_and_version_guard(tmp_path: Path) -> None:
     assert path == tmp_path / "ollama" / "qwen3-14b" / "roundtrip.json"
 
     saved = path.read_text(encoding="utf-8")
-    path.write_text(saved.replace('"schema_version": 1', '"schema_version": 99'), encoding="utf-8")
+    path.write_text(saved.replace('"schema_version": 2', '"schema_version": 99'), encoding="utf-8")
     with pytest.raises(AgentRunError, match="版本"):
         load_fixture(path)
 

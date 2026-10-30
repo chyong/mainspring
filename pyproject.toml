@@ -84,6 +84,8 @@ plugins = ["pydantic.mypy"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# 仓库根的包(`evals` 评测 harness,T3-10)不发布、不安装,靠这一行让它可 import
+pythonpath = ["."]
 # 异步测试统一 asyncio 模式(Runner / ChatModel 全链路 async)
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
