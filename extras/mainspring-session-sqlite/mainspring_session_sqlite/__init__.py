@@ -147,6 +147,23 @@ class SQLiteCheckpoint:
 
         await self._db.run(operation)
 
+    async def save_step_if(self, run_id: str, step: RunSnapshot, *, expected_status: str) -> bool:
+        """条件写(CAS):仅当已存的 status 等于 expected_status 时覆盖,返回是否写入。
+
+        T4-3 并发契约的扩展能力(Redis / Postgres 同样提供):approve / deny 跨进程竞态的
+        收口点——两个进程同时裁决同一挂起 run 时,只有一方能把快照从 pending 推进。
+        """
+
+        def operation(connection: sqlite3.Connection) -> bool:
+            cursor = connection.execute(
+                "UPDATE runs SET status = ?, saved_at = ?, payload = ? "
+                "WHERE run_id = ? AND status = ?",
+                (step.status, step.saved_at, step.model_dump_json(), run_id, expected_status),
+            )
+            return cursor.rowcount == 1
+
+        return await self._db.run(operation)
+
 
 def open_sqlite(path: str | Path) -> tuple[SQLiteSessionStore, SQLiteCheckpoint]:
     """同源工厂:store 与 checkpoint 指向同一文件(§2.9 store 同源规则的落库形态)。"""

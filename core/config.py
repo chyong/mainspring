@@ -211,6 +211,7 @@ class SessionConfig(BaseModel):
 
     backend: str = "memory"
     path: str | None = None  # 文件型后端(sqlite)的库路径;其余后端忽略
+    url: str | None = None  # 网络型后端(redis / postgres)的连接串;文件型后端忽略
 
 
 class TracingConfig(BaseModel):
