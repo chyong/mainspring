@@ -228,7 +228,8 @@ def test_unknown_provider_is_rejected() -> None:
 
 
 def test_native_dialect_reports_not_implemented() -> None:
-    config = load_config("model:\n  provider: anthropic\n  model: claude-3\n", env={})
+    # anthropic 已随 T3-1 落地;gemini 原生方言仍待 T3-2
+    config = load_config("model:\n  provider: gemini\n  model: gemini-2.5-pro\n", env={})
 
     with pytest.raises(UnsupportedCapability) as info:
         build_model(config.model)

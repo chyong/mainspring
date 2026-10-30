@@ -273,3 +273,27 @@ def test_chat_model_is_abstract() -> None:
 def test_json_roundtrip_of_settings_never_leaks_key() -> None:
     settings = ModelSettings(extra_headers={"X-Trace": "1"})
     assert json.loads(settings.model_dump_json())["extra_headers"] == {"X-Trace": "1"}
+
+
+@pytest.mark.asyncio
+async def test_test_model_stream_carries_thinking_signature() -> None:
+    """T3-1:TestModel 的流式也要带签名,否则「思考 + 工具链」用例无法用替身覆盖。"""
+    model = TestModel(
+        [
+            ModelResponse(
+                message=Message(
+                    role="assistant", content="答", thinking="想", thinking_signature="sig-1"
+                ),
+                usage=Usage(input_tokens=3),
+                finish_reason="stop",
+            )
+        ]
+    )
+    aggregator = StreamAggregator()
+    async for event in model.stream([Message(role="user", content="问")], [], ModelSettings()):
+        aggregator.feed(event)
+
+    result = aggregator.result()
+    assert result.message.thinking == "想"
+    assert result.message.thinking_signature == "sig-1"
+    assert result.usage.input_tokens == 3

@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr, ValidationError, field_va
 from .agent import Agent
 from .errors import ConfigError, UnsupportedCapability
 from .model import ChatModel, ModelSettings, RetryPolicy
-from .providers import deepseek, glm, moonshot, ollama, openai, qwen
+from .providers import anthropic, deepseek, glm, moonshot, ollama, openai, qwen
 from .providers.base import lazy_import
 from .runner import Runner
 from .session import MemoryStore, RunCheckpoint, SessionStore
@@ -339,6 +339,7 @@ def _format_validation_error(
 
 
 _PROVIDER_FACTORIES: dict[str, Callable[..., ChatModel]] = {
+    "anthropic": anthropic.create_model,
     "deepseek": deepseek.create_model,
     "glm": glm.create_model,
     "moonshot": moonshot.create_model,
@@ -353,9 +354,9 @@ def build_model(config: ModelConfig) -> ChatModel:
     name = config.provider.strip().lower()
     factory = _PROVIDER_FACTORIES.get(name)
     if factory is None:
-        if name in {"anthropic", "gemini"}:
+        if name == "gemini":
             raise UnsupportedCapability(
-                f"provider {name} 的原生方言尚未落地(T3);M0 请使用 OpenAI 兼容方言:"
+                f"provider {name} 的原生方言尚未落地(T3-2);可先用 OpenAI 兼容方言:"
                 f"{', '.join(sorted(_PROVIDER_FACTORIES))}"
             )
         raise UnsupportedCapability(

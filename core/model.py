@@ -119,11 +119,14 @@ class StreamEvent(BaseModel):
     """provider 层流式增量(§2.11 辅助类型;T3-5 细化)。
 
     与运行层 RunEvent 是两层:ChatModel.stream 产 StreamEvent,Runner 组装为 RunEvent。
+    `signature` 承载 Anthropic 的 signature_delta(T3-1):思考文本与签名在流式里是两个
+    独立分片,聚合器要把签名补回 Message.thinking_signature,否则工具链后续轮回传会失败。
     """
 
     type: Literal["text", "thinking", "tool_call", "usage", "finish"]
     text: str | None = None
     thinking: str | None = None
+    signature: str | None = None
     tool_call: ToolCallDelta | None = None
     usage: Usage | None = None
     finish_reason: ModelFinishReason | None = None
@@ -184,6 +187,7 @@ class StreamAggregator:
     def __init__(self) -> None:
         self._text = ""
         self._thinking = ""
+        self._signature: str | None = None
         self._calls: dict[int, _ToolCallBuilder] = {}
         self._usage = Usage()
         self._finish: ModelFinishReason | None = None
@@ -191,12 +195,17 @@ class StreamAggregator:
     def feed(self, event: StreamEvent) -> None:
         if event.type == "text" and event.text:
             self._text += event.text
-        elif event.type == "thinking" and event.thinking:
-            self._thinking += event.thinking
+        elif event.type == "thinking":
+            if event.thinking:
+                self._thinking += event.thinking
+            if event.signature:
+                self._signature = event.signature
         elif event.type == "tool_call" and event.tool_call is not None:
             self._calls.setdefault(event.tool_call.index, _ToolCallBuilder()).apply(event.tool_call)
         elif event.type == "usage" and event.usage is not None:
-            self._usage = event.usage
+            # 累加而非覆盖:Anthropic 把输入用量放在 message_start、输出用量放在
+            # message_delta,分帧携带不同字段;单帧厂商(OpenAI 兼容)累加等价于赋值。
+            self._usage = self._usage.merge(event.usage)
         elif event.type == "finish" and event.finish_reason is not None:
             self._finish = event.finish_reason
 
@@ -214,6 +223,7 @@ class StreamAggregator:
             role="assistant",
             content=self._text,
             thinking=self._thinking or None,
+            thinking_signature=self._signature,
             tool_calls=calls,
         )
         return ModelResponse(
@@ -375,6 +385,8 @@ class TestModel(ChatModel):
         # 规范序(§2.1):thinking → text → tool_calls,与真实 provider 的推送顺序一致
         if response.message.thinking:
             yield StreamEvent(type="thinking", thinking=response.message.thinking)
+        if response.message.thinking_signature:
+            yield StreamEvent(type="thinking", signature=response.message.thinking_signature)
         text = response.message.text_content()
         for chunk in _chunk_text(text):
             yield StreamEvent(type="text", text=chunk)
