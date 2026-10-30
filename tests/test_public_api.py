@@ -103,6 +103,14 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "Session",
         "SessionStore",
     ],
+    # T2-5 token 计数
+    "tokens": [
+        "CharEstimateCounter",
+        "TiktokenCounter",
+        "TokenCounter",
+        "count_cjk",
+        "default_counter",
+    ],
     # T2-3 护栏(与 hook 事件分流,§2.4)
     "guardrails": [
         "Guardrail",
