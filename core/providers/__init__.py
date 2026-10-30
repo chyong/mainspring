@@ -9,5 +9,20 @@
     同一 ChatModel 换 Provider(官方 → Azure → 自建网关 → Ollama)零代码改动。
 """
 
-# T0-3 第一层:公开符号显式声明(快照见 tests/test_public_api.py;骨架期为空,T1-3 落地时填入)
-__all__: list[str] = []
+from .base import (
+    PROVIDER_SPECS,
+    ProviderSpec,
+    apply_profile,
+    build_provider,
+    default_profile,
+    lazy_import,
+)
+
+__all__ = [
+    "PROVIDER_SPECS",
+    "ProviderSpec",
+    "apply_profile",
+    "build_provider",
+    "default_profile",
+    "lazy_import",
+]

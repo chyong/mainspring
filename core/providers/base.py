@@ -1,0 +1,262 @@
+"""Provider 工厂 + 能力降级守卫(T1-3,§2.8 / §2.11)。
+
+鉴权 / 端点(Provider)与 API 方言(ChatModel 实现)正交分离:同一 ChatModel 实现换
+Provider(官方 → Azure → 自建网关 → Ollama)零代码改动。
+
+职责边界(六轮终审):Provider / ModelProfile 本体归 model.py;本模块只留
+
+    ProviderSpec        已知厂商的默认端点与密钥环境变量表
+    build_provider      端点 + 密钥 → Provider(密钥只经环境变量进入)
+    default_profile     厂商保守能力画像(逐模型差异由配置层覆盖,T1-11)
+    apply_profile       能力降级守卫:硬需求缺 → UnsupportedCapability,
+                        软需求(并行 / reasoning)→ 降级并告警
+    lazy_import         可选 SDK 懒加载,不进 core 依赖(T0-1)
+
+密钥约定(T1-3 定稿):
+    MAINSPRING_<PROVIDER>_API_KEY   框架覆盖位(最高优先级)
+    <VENDOR>_API_KEY                厂商标准变量(兼容既有习惯,见 PROVIDER_SPECS)
+ollama 无需密钥。密钥只进 Provider.api_key(SecretStr,序列化自动掩码),
+永不进事件 / trace(T1-7 redaction 联动)。
+"""
+
+from __future__ import annotations
+
+import importlib
+import os
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from types import ModuleType
+from typing import Any
+
+from pydantic import SecretStr
+
+from ..errors import MainspringError, UnsupportedCapability
+from ..model import ModelProfile, ModelSettings, Provider
+from ..types import ToolSpec
+
+__all__ = [
+    "PROVIDER_SPECS",
+    "ProviderSpec",
+    "apply_profile",
+    "build_provider",
+    "default_profile",
+    "lazy_import",
+]
+
+
+@dataclass(frozen=True)
+class ProviderSpec:
+    """已知厂商的端点 / 密钥约定 / 保守能力画像。"""
+
+    base_url: str
+    key_envs: tuple[str, ...] = ()
+    requires_key: bool = True
+    context_window: int = 32768
+    capabilities: dict[str, Any] = field(default_factory=dict)
+
+
+PROVIDER_SPECS: dict[str, ProviderSpec] = {
+    # 官方端点(T1-9 换厂商只改 yaml 的基准)
+    "openai": ProviderSpec(
+        base_url="https://api.openai.com/v1",
+        key_envs=("OPENAI_API_KEY",),
+        context_window=128000,
+        capabilities={
+            "supports_tools": True,
+            "supports_parallel_tool_calls": True,
+            "supports_json": "json_schema",
+            "supports_vision": True,
+        },
+    ),
+    "deepseek": ProviderSpec(
+        base_url="https://api.deepseek.com/v1",
+        key_envs=("DEEPSEEK_API_KEY",),
+        context_window=65536,
+        capabilities={
+            "supports_tools": True,
+            "supports_json": "json_object",
+        },
+    ),
+    "qwen": ProviderSpec(
+        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        key_envs=("DASHSCOPE_API_KEY",),
+        capabilities={
+            "supports_tools": True,
+            "supports_json": "json_object",
+        },
+    ),
+    "moonshot": ProviderSpec(
+        base_url="https://api.moonshot.cn/v1",
+        key_envs=("MOONSHOT_API_KEY",),
+        capabilities={
+            "supports_tools": True,
+            "supports_json": "json_object",
+        },
+    ),
+    "glm": ProviderSpec(
+        base_url="https://open.bigmodel.cn/api/paas/v4",
+        key_envs=("ZHIPUAI_API_KEY",),
+        capabilities={
+            "supports_tools": True,
+            "supports_json": "json_object",
+        },
+    ),
+    # 本机 Ollama(T0-5):OpenAI 兼容端点,零密钥;本地模型能力如实降级
+    "ollama": ProviderSpec(
+        base_url="http://127.0.0.1:11434/v1",
+        requires_key=False,
+        context_window=8192,
+        capabilities={"supports_tools": True},
+    ),
+    # 原生方言(T3-1 / T3-2 落实现,此处只给端点与密钥约定)
+    "anthropic": ProviderSpec(
+        base_url="https://api.anthropic.com",
+        key_envs=("ANTHROPIC_API_KEY",),
+        context_window=200000,
+        capabilities={
+            "supports_tools": True,
+            "supports_vision": True,
+            "supports_prompt_cache": True,
+        },
+    ),
+    "gemini": ProviderSpec(
+        base_url="https://generativelanguage.googleapis.com",
+        key_envs=("GOOGLE_API_KEY", "GEMINI_API_KEY"),
+        context_window=1000000,
+        capabilities={
+            "supports_tools": True,
+            "supports_json": "json_schema",
+            "supports_vision": True,
+        },
+    ),
+}
+
+
+def _key_env_names(name: str, spec: ProviderSpec | None) -> tuple[str, ...]:
+    """按约定给出密钥环境变量候选名(框架覆盖位在前)。"""
+    prefix = f"MAINSPRING_{name.upper()}_API_KEY"
+    vendor = spec.key_envs if spec is not None else ()
+    return (prefix, *vendor)
+
+
+def build_provider(
+    name: str,
+    *,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    api_version: str | None = None,
+    extra: dict[str, Any] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> Provider:
+    """按厂商名构建 Provider:端点可覆盖、密钥只从环境变量读。
+
+    - 已知厂商:未显式给 base_url 时用默认端点;云端厂商缺密钥即报错(报错列出变量名)。
+    - 自建网关:未知厂商名 + 显式 base_url 合法,密钥可选(本地网关常无鉴权)。
+    - 未知厂商且未给 base_url:报 UnsupportedCapability 并列出已知厂商。
+    """
+    normalized = name.strip().lower()
+    spec = PROVIDER_SPECS.get(normalized)
+    if spec is None and not base_url:
+        known = ", ".join(sorted(PROVIDER_SPECS))
+        raise UnsupportedCapability(
+            f"未知 provider:{name};请显式给出 base_url 接入自建网关,或使用已知厂商:{known}"
+        )
+
+    env = os.environ if environ is None else environ
+    candidates = _key_env_names(normalized, spec)
+    resolved_key = api_key
+    if not resolved_key:
+        for env_name in candidates:
+            if env.get(env_name):
+                resolved_key = env[env_name]
+                break
+    if not resolved_key and spec is not None and spec.requires_key:
+        raise MainspringError(
+            f"provider {normalized} 缺少 API key:请设置环境变量 {candidates[0]}"
+            + (f"(或厂商标准变量 {' / '.join(candidates[1:])})" if len(candidates) > 1 else "")
+        )
+
+    resolved_base_url = base_url or (spec.base_url if spec is not None else None)
+    return Provider(
+        name=normalized,
+        base_url=resolved_base_url,
+        api_key=SecretStr(resolved_key) if resolved_key else None,
+        api_version=api_version,
+        extra=dict(extra or {}),
+    )
+
+
+def default_profile(
+    provider: str,
+    model: str,
+    *,
+    context_window: int | None = None,
+    **overrides: Any,
+) -> ModelProfile:
+    """给出厂商保守能力画像;逐模型差异在配置层(T1-11)覆盖。
+
+    保守原则:厂商级默认只开「确定支持」的能力,reasoning / prompt cache 等
+    模型级能力默认关闭,由 yaml 按模型显式打开——错开能力的代价是撞 provider 500,
+    多关一个能力的代价只是少用一项优化。
+    """
+    normalized = provider.strip().lower()
+    spec = PROVIDER_SPECS.get(normalized)
+    if spec is None:
+        raise UnsupportedCapability(f"未知 provider:{provider}")
+    window = context_window or spec.context_window
+    return ModelProfile(
+        model=model,
+        context_window=window,
+        **{**spec.capabilities, **overrides},
+    )
+
+
+def apply_profile(
+    profile: ModelProfile,
+    *,
+    tools: Sequence[ToolSpec] = (),
+    settings: ModelSettings | None = None,
+) -> tuple[list[ToolSpec], ModelSettings, list[str]]:
+    """能力降级守卫(§2.8):硬需求缺报错,软需求降级并告警。
+
+    - 工具:Profile 不支持工具却传了工具 → UnsupportedCapability(静默清空会改变
+      模型可见语义,失败要早要响);
+    - parallel_tool_calls=True 但不支持 → 改 False(串行仍正确);
+    - reasoning_effort 设置但不支持 thinking → 置 None(参数被忽略比 400 好)。
+    返回(工具副本, 降级后的 settings, 告警列表);不修改传入的 settings 实例。
+    """
+    tool_list = list(tools)
+    if tool_list and not profile.supports_tools:
+        raise UnsupportedCapability(
+            f"模型 {profile.model} 的 profile 未声明 supports_tools;"
+            f"请改用支持工具的模型,或不给该模型注册工具"
+        )
+
+    resolved = settings or ModelSettings()
+    updates: dict[str, Any] = {}
+    warnings: list[str] = []
+
+    if resolved.parallel_tool_calls and not profile.supports_parallel_tool_calls:
+        updates["parallel_tool_calls"] = False
+        warnings.append(f"模型 {profile.model} 不支持并行工具调用,parallel_tool_calls 已降级为串行")
+    if resolved.reasoning_effort is not None and not profile.supports_reasoning:
+        updates["reasoning_effort"] = None
+        warnings.append(f"模型 {profile.model} 未声明 supports_reasoning,reasoning_effort 已忽略")
+
+    if updates:
+        resolved = resolved.model_copy(update=updates)
+    return tool_list, resolved, warnings
+
+
+def lazy_import(module_path: str, *, extra: str | None = None) -> ModuleType:
+    """懒加载可选 provider SDK(T0-1:SDK 永不进 core 依赖)。
+
+    缺依赖时报 MainspringError 并给出安装提示,而不是裸 ImportError。
+    """
+    try:
+        return importlib.import_module(module_path)
+    except ImportError as exc:  # pragma: no cover - 依赖安装失败的防御性分支
+        hint = extra or module_path.split(".")[0]
+        raise MainspringError(
+            f"缺少可选依赖 {module_path}:请先安装对应 SDK(pip install {hint})"
+        ) from exc

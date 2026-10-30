@@ -80,7 +80,14 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
     "session": [],
     "hooks": [],
     "tracing": [],
-    "providers": [],  # providers/* 内部模块随 T1-3 落地符号时纳入本清单
+    "providers": [
+        "PROVIDER_SPECS",
+        "ProviderSpec",
+        "apply_profile",
+        "build_provider",
+        "default_profile",
+        "lazy_import",
+    ],
 }
 
 # ---- 第二层快照:顶层重导出(20 符号定稿清单见 docstring,T1-x 落地时逐个填入) ----
