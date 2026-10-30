@@ -1,4 +1,5 @@
-"""工具系统:@tool / ToolRegistry / 执行管道(工具三件套 ToolSpec/ToolCall/ToolResult 归 types.py,六轮终审)。
+"""工具系统:@tool / ToolRegistry / 执行管道(工具三件套 ToolSpec/ToolCall/ToolResult 归 types.py,
+六轮终审)。
 
 规划内容(T1-5 落地,形状见 §2.7):
 

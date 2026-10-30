@@ -25,4 +25,29 @@ __version__ = "0.1.0a0"
 # T0-3 公开 API 预算守卫——双层口径(2026-10-30 接口复审定稿):
 #   第一层:各模块显式 __all__,进 tests/test_public_api.py 的 EXPECTED_MODULE_ALL 快照(总量不限);
 #   第二层:顶层重导出(本 __all__)≤ 20 个精选符号,定稿清单见测试 docstring,T1-x 逐卡填入。
-__all__: list[str] = []
+from .types import (
+    HookVerdict,
+    ImagePart,
+    Message,
+    Part,
+    RunConfig,
+    RunContext,
+    TextPart,
+    ToolCall,
+    ToolResult,
+    Usage,
+)
+
+__all__ = [
+    # T1-1 词汇表(按字母序,RUF022)
+    "HookVerdict",
+    "ImagePart",
+    "Message",
+    "Part",
+    "RunConfig",
+    "RunContext",
+    "TextPart",
+    "ToolCall",
+    "ToolResult",
+    "Usage",
+]

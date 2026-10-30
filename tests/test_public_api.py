@@ -26,7 +26,30 @@ import mainspring
 
 # ---- 第一层快照:模块 __all__(骨架期全空,各卡落地时填入并保持一致) ----
 EXPECTED_MODULE_ALL: dict[str, list[str]] = {
-    "types": [],
+    # T1-1 词汇表
+    "types": [
+        "DepsT",
+        "TextPart",
+        "ImagePart",
+        "Part",
+        "ToolSpec",
+        "ToolCall",
+        "ToolResult",
+        "Message",
+        "Usage",
+        "ModelFinishReason",
+        "ModelResponse",
+        "RunEventType",
+        "RunFinishReason",
+        "RunEvent",
+        "HookVerdict",
+        "PendingCall",
+        "RunConfig",
+        "RunSnapshot",
+        "RunContext",
+        "RUN_FINISH_REASON_BY_MODEL",
+        "model_to_run_finish_reason",
+    ],
     "model": [],
     "tool": [],
     "agent": [],
@@ -38,7 +61,18 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
 }
 
 # ---- 第二层快照:顶层重导出(20 符号定稿清单见 docstring,T1-x 落地时逐个填入) ----
-EXPECTED_TOP_LEVEL: list[str] = []
+EXPECTED_TOP_LEVEL: list[str] = [
+    "Message",
+    "Part",
+    "TextPart",
+    "ImagePart",
+    "Usage",
+    "ToolCall",
+    "ToolResult",
+    "RunConfig",
+    "RunContext",
+    "HookVerdict",
+]
 
 
 def _actual_top_level_modules() -> set[str]:
@@ -56,9 +90,7 @@ def test_module_all_registered_and_snapshot() -> None:
     for name, expected in EXPECTED_MODULE_ALL.items():
         module = importlib.import_module(f"mainspring.{name}")
         declared = getattr(module, "__all__", None)
-        assert declared is not None, (
-            f"mainspring.{name} 未定义 __all__(第一层要求每模块显式声明)"
-        )
+        assert declared is not None, f"mainspring.{name} 未定义 __all__(第一层要求每模块显式声明)"
         assert sorted(declared) == sorted(expected), (
             f"mainspring.{name}.__all__ 快照不一致:请同步 EXPECTED_MODULE_ALL "
             f"并在 review 中说明新增理由"

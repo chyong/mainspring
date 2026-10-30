@@ -61,6 +61,9 @@ members = ["extras/*"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# 计划 / 文档里的 Python 代码块不受 ruff 管:ruff 0.17 起 format 会改写 Markdown 内嵌代码,
+# 会动到作为执行看板的 agent-framework-implementation-plan.md(2026-10-30 T1-1 执行记录)。
+extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
 # E/F/W 基础质量,I 导入排序,UP 现代化语法,B 常见坑,C4/SIM/RUF 简洁
