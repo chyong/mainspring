@@ -2,6 +2,7 @@
 name = "mainspring-mcp"
 version = "0.1.0a0"
 description = "mainspring 外挂:MCP client 工具接入(stdio + streamable HTTP,T4-1)"
+license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
     "mainspring",
