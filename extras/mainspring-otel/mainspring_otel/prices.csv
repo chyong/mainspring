@@ -1,4 +1,3 @@
-# 示例价格表(美元 / 百万 token),仅用于本地演示与成本口径验证;调价请以厂商官网为准。
 model,input_per_1m,output_per_1m,cache_read_per_1m,cache_write_per_1m
 gpt-4o,2.5,10,1.25,2.5
 gpt-4o-mini,0.15,0.6,0.075,0
