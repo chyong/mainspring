@@ -15,7 +15,7 @@ agent:
 # 共享同一基类 providers/_openai_compat.py,原生方言为 anthropic / gemini。
 model:
   provider: ollama                # 本机 Ollama,零 API 成本(T0-5)
-  model: qwen3
+  model: qwen3:14b
   # base_url: ${OLLAMA_BASE_URL}  # 默认 http://127.0.0.1:11434/v1;远端 Ollama 用 ${VAR} 插值
   # api_key: ${DEEPSEEK_API_KEY}  # 切换云端厂商示例:改 provider 并解注对应变量
   settings:

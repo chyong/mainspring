@@ -195,7 +195,7 @@ def test_repository_yaml_loads_without_env() -> None:
 
     assert config.agent.name == "mainspring"
     assert config.model.provider == "ollama"
-    assert config.model.model == "qwen3"
+    assert config.model.model == "qwen3:14b"
     assert config.run.wall_clock is None
 
 
