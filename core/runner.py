@@ -702,7 +702,15 @@ class Runner:
             for audit in decision.audits:
                 await state.emitter.emit("hook", audit.payload())
             if decision.requires_approval:
-                await self._suspend(state, [PendingCall(call=call, reason=decision.reason)])
+                # reason 为空也要给审批人一句可读的理由(跨进程落库后就是唯一线索)
+                await self._suspend(
+                    state,
+                    [
+                        PendingCall(
+                            call=call, reason=decision.reason or _default_approval_reason(call)
+                        )
+                    ],
+                )
             result = (
                 _denied_result(call, decision.reason)
                 if decision.denied
@@ -1116,6 +1124,11 @@ def _pop_pending(snapshot: RunSnapshot, call_id: str, run_id: str) -> ToolCall:
         if pending.call.id == call_id:
             return snapshot.pending.pop(index).call
     raise AgentRunError(f"call {call_id} 不在 run {run_id} 的待审批集合中")
+
+
+def _default_approval_reason(call: ToolCall) -> str:
+    """Hook 未给理由时的兜底文案:审批人跨进程读快照,总得知道在批什么。"""
+    return f"工具 {call.name} 需人工审批"
 
 
 def _last_assistant(messages: list[Message]) -> Message | None:
