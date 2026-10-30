@@ -8,3 +8,6 @@
           (与 T1-3 api_key 只经环境变量的约定联动)
     T4-4  OTel 导出为外挂(extras/mainspring-otel),core 不依赖
 """
+
+# T0-3 第一层:公开符号显式声明(快照见 tests/test_public_api.py;骨架期为空,各卡落地时填入)
+__all__: list[str] = []

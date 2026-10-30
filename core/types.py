@@ -26,3 +26,6 @@
   与唯一消费方 Agent.skills 同住更内聚,不再迁移,见 §2.10)。
 - Message.id 赋值纪律:Runner 在消息进入落库路径前必须赋 id;id=None 照写不去重(见 §2.1 / §2.9)。
 """
+
+# T0-3 第一层:公开符号显式声明(快照见 tests/test_public_api.py;骨架期为空,各卡落地时填入)
+__all__: list[str] = []

@@ -8,3 +8,6 @@
     预留工具执行前检查点位置:M1 的 HITL 挂起点(§2.6 RunCheckpoint),M0 不实现——
     挂起点位置必须在本卡写对,否则 M1 加 HITL 就要动循环,红线失守。
 """
+
+# T0-3 第一层:公开符号显式声明(快照见 tests/test_public_api.py;骨架期为空,各卡落地时填入)
+__all__: list[str] = []

@@ -10,3 +10,6 @@
     T2-6  RunCheckpoint Protocol(§2.6;RunSnapshot 本体归 types.py)——断点续跑与 HITL 审批
           共用同一底座;SQLite 实现在 extras/mainspring-session-sqlite
 """
+
+# T0-3 第一层:公开符号显式声明(快照见 tests/test_public_api.py;骨架期为空,各卡落地时填入)
+__all__: list[str] = []

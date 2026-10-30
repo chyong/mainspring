@@ -12,3 +12,6 @@
     T2-9  RetryPolicy 落地 + ConcurrencyLimitedModel 包装器
     T3-3  FallbackModel 组合器(ADR-003:首字节前失败可降级,流中途失败向上抛)
 """
+
+# T0-3 第一层:公开符号显式声明(快照见 tests/test_public_api.py;骨架期为空,各卡落地时填入)
+__all__: list[str] = []

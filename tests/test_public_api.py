@@ -1,34 +1,90 @@
-"""T0-3:公开 API 预算守卫——core 公开符号快照。
+"""T0-3:公开 API 预算守卫——双层口径(2026-10-30 接口复审定稿,替代原「总数 ≤ 20」单层)。
 
-规则:
-- core 公开 API ≤ 20 符号(预算断言);
-- 新增公开符号必须显式修改本文件的 EXPECTED_ALL,快照不一致即红,review 可见;
-- 未列入 ``__all__`` 的符号不得出现在包的公开运行时表面(dir 去除 dunder/私有后必须为空)。
+单层口径作废原因:核心类型 ~28 + 辅助类型 5 + 异常 ≥6,总数 ≥40,「总数 ≤ 20」算术不成立
+(骨架期为空、快照 trivially 绿,冲突被掩盖)。
+
+双层预算:
+- 第一层(模块层):core/ 每个顶层模块必须显式定义 __all__ 并进 EXPECTED_MODULE_ALL 快照;
+  总量不限,新增符号必须显式改快照,review 可见;
+- 第二层(顶层重导出层):core/__init__.py 的 __all__ ≤ 20 个精选符号并进 EXPECTED_TOP_LEVEL
+  快照;子模块符号经顶层签名合法引用(Runner.run 引 Session、TracingSink.emit 引 RunEvent 等),
+  不占顶层预算。
+
+顶层 20 符号定稿清单(2026-10-30 三轮复审,T1-x 落地对应符号时逐个填入 EXPECTED_TOP_LEVEL):
+    Agent / Runner / RunConfig / RunContext / RunResult / Message / Part / TextPart /
+    ImagePart / Usage / ToolCall / ToolResult / tool(装饰器) / ModelSettings /
+    HookVerdict / ChatModel / SessionStore / TracingSink / SkillSource / StaticSkill
+    (TestModel、ToolSpec、Provider、ModelProfile、RunEvent、ContextPolicy、ConsoleSink、
+     MemoryStore 与异常类退子模块重导出,不占顶层预算)
 """
+
+import importlib
+import pkgutil
+import types as _builtin_types
 
 import mainspring
 
-# 符号快照:任何公开 API 变更都必须同步修改这里(与 core/__init__.py 的 __all__ 对齐)。
-EXPECTED_ALL: list[str] = []
+# ---- 第一层快照:模块 __all__(骨架期全空,各卡落地时填入并保持一致) ----
+EXPECTED_MODULE_ALL: dict[str, list[str]] = {
+    "types": [],
+    "model": [],
+    "tool": [],
+    "agent": [],
+    "runner": [],
+    "session": [],
+    "hooks": [],
+    "tracing": [],
+    "providers": [],  # providers/* 内部模块随 T1-3 落地符号时纳入本清单
+}
+
+# ---- 第二层快照:顶层重导出(20 符号定稿清单见 docstring,T1-x 落地时逐个填入) ----
+EXPECTED_TOP_LEVEL: list[str] = []
 
 
-def test_all_matches_snapshot() -> None:
-    assert sorted(mainspring.__all__) == sorted(EXPECTED_ALL), (
-        "core 公开 API 快照不一致:请同步更新 tests/test_public_api.py 的 EXPECTED_ALL "
-        "与 core/__init__.py 的 __all__,并在 review 中说明新增理由"
+def _actual_top_level_modules() -> set[str]:
+    return {m.name for m in pkgutil.iter_modules(mainspring.__path__)}
+
+
+def test_module_all_registered_and_snapshot() -> None:
+    # 完整性:core 下新增顶层模块必须显式登记进 EXPECTED_MODULE_ALL,漏登记即红
+    actual = _actual_top_level_modules()
+    missing = sorted(set(EXPECTED_MODULE_ALL) - actual)
+    assert missing == [], f"EXPECTED_MODULE_ALL 中的模块在 core/ 下不存在:{missing}"
+    unregistered = sorted(actual - set(EXPECTED_MODULE_ALL))
+    assert unregistered == [], f"core/ 新增顶层模块未登记进 EXPECTED_MODULE_ALL:{unregistered}"
+    # 快照一致:每模块显式 __all__ 且与快照逐项一致
+    for name, expected in EXPECTED_MODULE_ALL.items():
+        module = importlib.import_module(f"mainspring.{name}")
+        declared = getattr(module, "__all__", None)
+        assert declared is not None, (
+            f"mainspring.{name} 未定义 __all__(第一层要求每模块显式声明)"
+        )
+        assert sorted(declared) == sorted(expected), (
+            f"mainspring.{name}.__all__ 快照不一致:请同步 EXPECTED_MODULE_ALL "
+            f"并在 review 中说明新增理由"
+        )
+
+
+def test_top_level_budget() -> None:
+    assert len(mainspring.__all__) <= 20, (
+        f"顶层重导出预算超限:{len(mainspring.__all__)} > 20;"
+        f"子模块符号退子模块重导出(如 mainspring.testing.TestModel),不占顶层预算"
     )
 
 
-def test_public_api_budget() -> None:
-    assert len(mainspring.__all__) <= 20, (
-        f"公开 API 预算超限:{len(mainspring.__all__)} > 20,新增前请先论证并收敛既有符号"
+def test_top_level_snapshot() -> None:
+    assert sorted(mainspring.__all__) == sorted(EXPECTED_TOP_LEVEL), (
+        "顶层重导出快照不一致:请同步 EXPECTED_TOP_LEVEL(20 符号定稿清单见本模块 docstring)"
     )
 
 
 def test_no_undeclared_public_names() -> None:
+    # 子模块 import 后会成为包属性,属合法运行时表面,不计入未声明符号
     undeclared = [
         name
         for name in dir(mainspring)
-        if not name.startswith("_") and name not in mainspring.__all__
+        if not name.startswith("_")
+        and name not in mainspring.__all__
+        and not isinstance(getattr(mainspring, name), _builtin_types.ModuleType)
     ]
-    assert undeclared == [], f"未列入 __all__ 的公开符号:{undeclared}"
+    assert undeclared == [], f"未列入顶层 __all__ 的非模块公开符号:{undeclared}"

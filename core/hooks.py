@@ -11,3 +11,6 @@
           2026-10-30 三轮复审更名,原 PermissionGuardrail——工具级权限走 Hook 管道,事件落 hook type,见 §2.4)
     T2-3  输入 / 输出 Guardrail 并行 fail-fast(与首步模型调用 asyncio.gather 并行)
 """
+
+# T0-3 第一层:公开符号显式声明(快照见 tests/test_public_api.py;骨架期为空,各卡落地时填入)
+__all__: list[str] = []
