@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from mainspring.agent import Agent
 from mainspring.hooks import HookAudit, HookDecision, HookPipeline
-from mainspring.model import TestModel
+from mainspring.model import ModelSettings, TestModel
 from mainspring.runner import Runner
 from mainspring.session import MemoryCheckpoint, MemoryStore
 from mainspring.tool import Tool, tool
@@ -187,7 +187,16 @@ def _response(text: str, *, tool_calls: list[ToolCall] | None = None) -> ModelRe
 
 
 def _agent(model: TestModel, hooks: list[Any], tools: list[Tool]) -> Agent:
-    return Agent(name="demo", instructions="", model=model, tools=tools, hooks=hooks)
+    # 本文件验收的是**串行**裁决语义(首个 require_approval 即挂起,其余恢复后再考察);
+    # 并行模式(T3-6)是整批裁决后一次性挂起,语义不同,故显式关掉并行
+    return Agent(
+        name="demo",
+        instructions="",
+        model=model,
+        model_settings=ModelSettings(parallel_tool_calls=False),
+        tools=tools,
+        hooks=hooks,
+    )
 
 
 async def test_hook_deny_backfills_error_and_model_can_redirect() -> None:

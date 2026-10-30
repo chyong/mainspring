@@ -36,7 +36,7 @@ from typing import Any, NoReturn, cast
 from .agent import Agent
 from .errors import AgentRunError
 from .guardrails import GuardrailOutcome, GuardrailPipeline, GuardrailViolation
-from .hooks import HookPipeline, build_pipeline
+from .hooks import HookDecision, HookPipeline, build_pipeline
 from .model import (
     ChatModel,
     ModelSettings,
@@ -710,44 +710,100 @@ class Runner:
         挂起点在此(§2.2 / §2.6):任一调用 require_approval 即保存快照并抛出 _SuspendRun;
         串行模式首个 require_approval 即挂起,其后未考察的调用恢复后继续考察(其 Hook 此时才跑,
         verdict 是时点决策不重跑)。恢复路径跳过已有 tool 结果的调用(已批准 / 已拒绝同此)。
+
+        并行模式(T3-6)只在**工具执行段**内分叉:循环体、事件契约、回填不变量都不变。
         """
         answered = {
             message.tool_call_id
             for message in state.conversation
             if message.role == "tool" and message.tool_call_id is not None
         }
+        calls = [call for call in assistant.tool_calls if call.id not in answered]
+        if not calls:
+            await self._checkpoint_step(state)
+            return
         ctx = _tool_context(state)
-        for call in assistant.tool_calls:
-            if call.id in answered:
-                continue
-            if not executed:
-                # 截断 / 内容过滤:不执行也不裁决(不变量只要求每个调用有回填)
+        if not executed:
+            # 截断 / 内容过滤:不执行也不裁决(不变量只要求每个调用有回填)
+            for call in calls:
                 await self._backfill(state, call, _skipped_result(call, finish_reason or "stop"))
-                continue
+        elif _parallel_enabled(state) and len(calls) > 1:
+            await self._run_calls_parallel(state, calls, ctx)
+        else:
+            for call in calls:
+                await self._run_call_serial(state, call, ctx)
+        # 步末落快照(§2.6):崩溃后 resume 从最近完成的一步继续,不必重跑已回填的工具
+        await self._checkpoint_step(state)
 
+    async def _run_call_serial(
+        self, state: _RunState, call: ToolCall, ctx: RunContext[Any]
+    ) -> None:
+        """串行路径:裁决 → 执行 → 回填 → post,一个调用一条链走到底。"""
+        decision = await state.hooks.pre(call, ctx)
+        for audit in decision.audits:
+            await state.emitter.emit("hook", audit.payload())
+        if decision.requires_approval:
+            # reason 为空也要给审批人一句可读的理由(跨进程落库后就是唯一线索)
+            await self._suspend(
+                state,
+                [PendingCall(call=call, reason=decision.reason or _default_approval_reason(call))],
+            )
+        result = (
+            _denied_result(call, decision.reason)
+            if decision.denied
+            else await self._execute_call(state, call)
+        )
+        await self._backfill(state, call, result)
+        if decision.allowed:
+            await state.hooks.post(call, result, ctx)
+
+    async def _run_calls_parallel(
+        self, state: _RunState, calls: list[ToolCall], ctx: RunContext[Any]
+    ) -> None:
+        """并行路径(T3-6):整批裁决 → gather 执行 → 按声明序回填。
+
+        三条纪律决定它是这个形状:
+
+        1. **裁决先整批做完,再决定执行**:任一 `require_approval` 就整批挂起、一个都不执行。
+           「一半执行了、一半等审批」的中间态没法审计——恢复时也判断不出哪些副作用已经发生
+           (串行模式没有这个歧义:挂起时前面几个已落地,快照里看得见);
+        2. **回填顺序按声明序,不按完成序**:tool 消息、`tool_call` 事件、post 审计三处顺序
+           必须确定,否则同一份 trace 重放 / diff 会得到不同结果;
+        3. **单工具失败不拖垮整批**:`ToolRegistry.execute` 已把工具异常收成 is_error 结果,
+           这里再兜一层 `return_exceptions=True`,连它自身抛的意外也不许炸掉同批其它调用。
+        """
+        decisions: dict[str, HookDecision] = {}
+        waiting: list[PendingCall] = []
+        for call in calls:
             decision = await state.hooks.pre(call, ctx)
             for audit in decision.audits:
                 await state.emitter.emit("hook", audit.payload())
+            decisions[call.id] = decision
             if decision.requires_approval:
-                # reason 为空也要给审批人一句可读的理由(跨进程落库后就是唯一线索)
-                await self._suspend(
-                    state,
-                    [
-                        PendingCall(
-                            call=call, reason=decision.reason or _default_approval_reason(call)
-                        )
-                    ],
+                waiting.append(
+                    PendingCall(call=call, reason=decision.reason or _default_approval_reason(call))
                 )
+        if waiting:
+            await self._suspend(state, waiting)
+
+        runnable = [call for call in calls if decisions[call.id].allowed]
+        outcomes = await asyncio.gather(
+            *(self._execute_call(state, call) for call in runnable), return_exceptions=True
+        )
+        results: dict[int, ToolResult] = {
+            id(call): (
+                outcome if isinstance(outcome, ToolResult) else _failed_result(call, outcome)
+            )
+            for call, outcome in zip(runnable, outcomes, strict=True)
+        }
+        for call in calls:
+            decision = decisions[call.id]
             result = (
-                _denied_result(call, decision.reason)
-                if decision.denied
-                else await self._execute_call(state, call)
+                results[id(call)] if decision.allowed else _denied_result(call, decision.reason)
             )
             await self._backfill(state, call, result)
-            if decision.allowed:
-                await state.hooks.post(call, result, ctx)
-        # 步末落快照(§2.6):崩溃后 resume 从最近完成的一步继续,不必重跑已回填的工具
-        await self._checkpoint_step(state)
+        for call in runnable:  # post 观察同样按声明序,不随完成顺序抖动
+            await state.hooks.post(call, results[id(call)], ctx)
 
     async def _execute_call(self, state: _RunState, call: ToolCall) -> ToolResult:
         """执行工具,受墙钟预算约束(§2.4 四件套):超时干净取消在途任务并转 is_error 回填。
@@ -1138,6 +1194,34 @@ def _remaining_seconds(state: _RunState) -> float | None:
     if state.deadline is None:
         return None
     return state.deadline - time.monotonic()
+
+
+def _parallel_enabled(state: _RunState) -> bool:
+    """本步是否并行执行工具(T3-6):Settings 显式值优先,否则随 Profile。
+
+    `apply_profile` 已把「Profile 不支持却要求并行」降级成串行(§2.8 软需求),所以走到这里
+    拿到 True 就意味着能力确实在;False 是调用方显式要求串行。
+    """
+    flag = state.settings.parallel_tool_calls
+    if flag is not None:
+        return flag
+    return state.model.profile.supports_parallel_tool_calls
+
+
+def _failed_result(call: ToolCall, exc: BaseException) -> ToolResult:
+    """并行批次里的意外异常收成 is_error:一个工具炸了,不该拖垮同批其它调用。
+
+    取消除外——CancelledError 是控制流而不是失败,继续向上抛,否则并行批次会吞掉 run 级取消。
+    """
+    if isinstance(exc, asyncio.CancelledError):
+        raise exc
+    return ToolResult(
+        call_id=call.id,
+        content=(
+            f"{TOOL_RESULT_OPEN}\n工具执行失败:{type(exc).__name__}: {exc}\n{TOOL_RESULT_CLOSE}"
+        ),
+        is_error=True,
+    )
 
 
 def _budget_stop(state: _RunState) -> RunFinishReason | None:

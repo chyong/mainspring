@@ -122,7 +122,8 @@ def _agent(
         name="demo",
         instructions="你是一个助手",
         model=model,
-        model_settings=ModelSettings(temperature=0.0),
+        # 串行裁决语义:多个工具调用逐个裁决(并行模式整批挂起,见 T3-6)
+        model_settings=ModelSettings(temperature=0.0, parallel_tool_calls=False),
         tools=[echo, add],
         hooks=list(hooks),
         allowed_tools=None if allowed_tools is None else list(allowed_tools),
