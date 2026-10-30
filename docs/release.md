@@ -32,7 +32,7 @@
 
 | 版本 | 允许的破坏性变更 | 兼容承诺 |
 |---|---|---|
-| `0.x.y`(当前 `0.1.0a0`) | `minor` 可以破坏,但必须先弃用一轮;`patch` 只修 bug / 补文档,不改公开 API | 同一 `minor` 内,公开 API 的调用方式不变 |
+| `0.x.y`(当前 `0.1.0`) | `minor` 可以破坏,但必须先弃用一轮;`patch` 只修 bug / 补文档,不改公开 API | 同一 `minor` 内,公开 API 的调用方式不变 |
 | `1.0.0` 及以后 | 只有 `major` 可以破坏 | `minor` 只加功能,`patch` 只修 bug |
 
 具体到本项目:
@@ -82,7 +82,7 @@
 # 1. 本地 dry-run:构建 + 元数据校验 + 隔离环境安装
 uv build
 uv run --no-sync --with twine twine check dist/*
-uv run --isolated --with "dist/mainspring-0.1.0a0-py3-none-any.whl" python examples/support_triage.py
+uv run --isolated --with "dist/mainspring-0.1.0-py3-none-any.whl" python examples/support_triage.py
 
 # 2. 打 tag 触发 Release workflow(build → verify 矩阵 → publish)
 git tag -a v0.1.0 -m "mainspring v0.1.0"

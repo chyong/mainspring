@@ -31,7 +31,7 @@ __all__ = [
     "stdio_client",
 ]
 
-_CLIENT_VERSION = "0.1.0a0"
+_CLIENT_VERSION = "0.1.0"
 _PROTOCOL_VERSION = "2024-11-05"
 
 

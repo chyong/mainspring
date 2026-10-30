@@ -22,7 +22,7 @@ M0 已落地(2026-10-30):核心模块按下述归属填充完毕,词汇表 / 模
     tracing.py   TracingSink Protocol + ConsoleSink(T1-7)
 """
 
-__version__ = "0.1.0a0"
+__version__ = "0.1.0"
 
 # T0-3 公开 API 预算守卫——双层口径(2026-10-30 接口复审定稿):
 #   第一层:各模块显式 __all__,进 tests/test_public_api.py 的 EXPECTED_MODULE_ALL 快照(总量不限);

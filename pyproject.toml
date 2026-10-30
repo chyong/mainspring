@@ -1,6 +1,6 @@
 [project]
 name = "mainspring"
-version = "0.1.0a0"
+version = "0.1.0"
 description = "自研 Agent 框架:发条供力、擒纵控速——自主运转、精密受控"
 readme = "README.md"
 license = "MIT"

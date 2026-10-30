@@ -874,7 +874,7 @@ wheels = [
 
 [[package]]
 name = "mainspring"
-version = "0.1.0a0"
+version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
@@ -940,7 +940,7 @@ docs = [
 
 [[package]]
 name = "mainspring-mcp"
-version = "0.1.0a0"
+version = "0.1.0"
 source = { editable = "extras/mainspring-mcp" }
 dependencies = [
     { name = "mainspring" },
@@ -951,7 +951,7 @@ requires-dist = [{ name = "mainspring", editable = "." }]
 
 [[package]]
 name = "mainspring-otel"
-version = "0.1.0a0"
+version = "0.1.0"
 source = { editable = "extras/mainspring-otel" }
 dependencies = [
     { name = "mainspring" },
@@ -970,7 +970,7 @@ requires-dist = [
 
 [[package]]
 name = "mainspring-session-postgres"
-version = "0.1.0a0"
+version = "0.1.0"
 source = { editable = "extras/mainspring-session-postgres" }
 dependencies = [
     { name = "asyncpg" },
@@ -985,7 +985,7 @@ requires-dist = [
 
 [[package]]
 name = "mainspring-session-redis"
-version = "0.1.0a0"
+version = "0.1.0"
 source = { editable = "extras/mainspring-session-redis" }
 dependencies = [
     { name = "mainspring" },
@@ -1000,7 +1000,7 @@ requires-dist = [
 
 [[package]]
 name = "mainspring-session-sqlite"
-version = "0.1.0a0"
+version = "0.1.0"
 source = { editable = "extras/mainspring-session-sqlite" }
 dependencies = [
     { name = "mainspring" },
@@ -1011,7 +1011,7 @@ requires-dist = [{ name = "mainspring", editable = "." }]
 
 [[package]]
 name = "mainspring-workflow"
-version = "0.1.0a0"
+version = "0.1.0"
 source = { editable = "extras/mainspring-workflow" }
 dependencies = [
     { name = "mainspring" },

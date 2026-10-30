@@ -1,0 +1,47 @@
+"""M1 红线守卫:Runner 循环体冻结(新能力走注册与事件,不改循环)。
+
+两条断言:
+
+1. **行数上限**:`Runner._loop` 源码 ≤100 行——循环一旦膨胀,说明新能力被塞进了循环体;
+2. **结构快照**:循环函数 AST 的 sha256 固定;任何一行改动都会红,迫使改动者显式确认
+   「这次确实要动循环」,而不是顺手在热路径里加个 if。
+
+更新方式(只有评审通过才允许):跑 `python -c "..."` 打印新摘要,连同改动原因一起改
+本文件;否则保持原值。HITL / 压缩 / 预算 / 并行工具全部落在这条线之外,靠 Hook 管道、
+事件与 `_RunState` 扩展点接入。
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import inspect
+import textwrap
+
+from mainspring.runner import Runner
+
+# 2026-10-31 T5-4 红线复检时冻结;此前最后一次结构性改动是 T1-6 预留挂起点。
+LOOP_AST_DIGEST = "0e05ca1810722db9"
+MAX_LOOP_LINES = 100
+
+
+def _loop_source() -> str:
+    return textwrap.dedent(inspect.getsource(Runner._loop))
+
+
+def test_loop_body_has_a_hard_line_limit() -> None:
+    """循环函数 ≤100 行:超出即说明新能力长进了循环体,应改为 Hook / 事件 / 扩展点。"""
+    lines = [line for line in _loop_source().splitlines() if line.strip()]
+    assert len(lines) <= MAX_LOOP_LINES, f"Runner._loop 已 {len(lines)} 行,超过 {MAX_LOOP_LINES}"
+
+
+def test_loop_structure_is_frozen() -> None:
+    """结构快照:AST 摘要必须与冻结值一致,任何改动都要显式确认。"""
+    source = _loop_source()
+    assert "while True:" in source, "取值对象不是循环函数,结构快照失效"
+    tree = ast.parse(source)
+    digest = hashlib.sha256(ast.dump(tree, annotate_fields=True).encode("utf-8")).hexdigest()[:16]
+    assert digest == LOOP_AST_DIGEST, (
+        f"Runner._loop 结构已变化(当前 {digest})。若确属评审通过的改动,"
+        f"请更新 tests/test_runner_freeze.py 的 LOOP_AST_DIGEST 并在提交信息里写明原因"
+    )
