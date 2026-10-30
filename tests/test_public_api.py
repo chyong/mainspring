@@ -74,7 +74,15 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "ModelCall",
         "call_with_retry",
     ],
-    "tool": [],
+    # T1-5 工具系统
+    "tool": [
+        "TOOL_RESULT_CLOSE",
+        "TOOL_RESULT_OPEN",
+        "Tool",
+        "ToolRegistry",
+        "clean_schema_for_strict",
+        "tool",
+    ],
     "agent": [],
     "runner": [],
     "session": [],
@@ -104,6 +112,7 @@ EXPECTED_TOP_LEVEL: list[str] = [
     "HookVerdict",
     "ModelSettings",
     "ChatModel",
+    "tool",
 ]
 
 
