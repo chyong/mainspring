@@ -1,0 +1,267 @@
+"""MCP client:握手、工具发现 / 调用、超时与重连。
+
+协议面只做 MCP 稳定子集(T4-1):
+
+    initialize / notifications/initialized   会话握手(protocolVersion + clientInfo)
+    tools/list                               工具发现(支持 cursor 分页)
+    tools/call                               工具调用(content / isError / structuredContent)
+
+连接生命周期(设计小节的核心结论):
+
+- MCP session 与 transport 同生共死:transport 断开 = session 消失,client 下次请求时
+  重建 transport 并重新握手(只重试一次,防雪崩);
+- **超时不重连**:慢调用可能已经产生副作用,重放不安全;超时直接报错,由工具层转 is_error;
+- 传输错误(子进程退出 / HTTP 连接断开)才重连,因为此时请求确定没有完成。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+from .transport import HttpTransport, MCPTransportError, StdioTransport, Transport
+
+__all__ = [
+    "MCPClient",
+    "MCPError",
+    "MCPToolCallError",
+    "http_client",
+    "stdio_client",
+]
+
+_CLIENT_VERSION = "0.1.0a0"
+_PROTOCOL_VERSION = "2024-11-05"
+
+
+class MCPError(RuntimeError):
+    """MCP 协议 / 连接错误(JSON-RPC error、握手失败、服务不可用)。"""
+
+
+class MCPToolCallError(MCPError):
+    """工具返回 isError=true:由 Tool 执行管道转成 is_error 回填,run 不炸。"""
+
+
+class MCPClient:
+    """一次 MCP 会话:transport 由工厂创建,断开后自动重建一次。"""
+
+    def __init__(
+        self,
+        transport_factory: Callable[[], Transport],
+        *,
+        name: str = "mcp",
+        timeout: float = 60.0,
+        reconnect: bool = True,
+    ) -> None:
+        self._transport_factory = transport_factory
+        self.name = name
+        self.timeout = timeout
+        self.reconnect = reconnect
+        self._transport: Transport | None = None
+        self._ids = itertools.count(1)
+        self._closed = False
+        self._ever_connected = False
+        self.server_info: dict[str, Any] = {}
+
+    # ---------------------------------------------------------------- 生命周期
+
+    async def connect(self) -> dict[str, Any]:
+        """建立会话:启动 transport + initialize 握手 + initialized 通知。"""
+        if self._closed:
+            raise MCPError("MCPClient 已关闭")
+        await self._start_transport()
+        result = await self._request(
+            "initialize",
+            {
+                "protocolVersion": _PROTOCOL_VERSION,
+                "capabilities": {"roots": {"listChanged": False}, "sampling": {}},
+                "clientInfo": {"name": self.name, "version": _CLIENT_VERSION},
+            },
+        )
+        self.server_info = dict(result)
+        await self._notify("notifications/initialized", {})
+        self._ever_connected = True
+        return self.server_info
+
+    async def _start_transport(self) -> None:
+        transport = self._transport_factory()
+        self._transport = transport
+        try:
+            await transport.start()
+        except Exception:
+            self._transport = None
+            await transport.aclose()
+            raise
+
+    async def aclose(self) -> None:
+        self._closed = True
+        transport, self._transport = self._transport, None
+        if transport is not None:
+            await transport.aclose()
+
+    async def __aenter__(self) -> MCPClient:
+        await self.connect()
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+    # ---------------------------------------------------------------- 协议方法
+
+    async def list_tools(self) -> list[dict[str, Any]]:
+        """tools/list 全量拉取(跟随 nextCursor 分页)。"""
+        tools: list[dict[str, Any]] = []
+        cursor: str | None = None
+        while True:
+            params: dict[str, Any] = {} if cursor is None else {"cursor": cursor}
+            result = await self._request("tools/list", params)
+            for item in result.get("tools", []):
+                if isinstance(item, dict):
+                    tools.append(item)
+            cursor = result.get("nextCursor")
+            if not isinstance(cursor, str) or not cursor:
+                return tools
+
+    async def call_tool(self, name: str, arguments: Mapping[str, Any] | None = None) -> Any:
+        """tools/call;服务端 isError=true 抛 MCPToolCallError。"""
+        return await self._request("tools/call", {"name": name, "arguments": dict(arguments or {})})
+
+    # ---------------------------------------------------------------- 请求内核
+
+    async def _notify(self, method: str, params: Mapping[str, Any]) -> None:
+        if self._transport is None:
+            await self._ensure_connected()
+        transport = self._ensure_transport()
+        message = {"jsonrpc": "2.0", "method": method, "params": dict(params)}
+        try:
+            async with _timeout(self.timeout):
+                await transport.notify(message)
+        except TimeoutError as exc:
+            raise MCPError(f"MCP 通知超时(>{self.timeout}s):{method}") from exc
+        except MCPTransportError as exc:
+            raise MCPError(str(exc)) from exc
+
+    async def _request(self, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
+        message = {
+            "jsonrpc": "2.0",
+            "id": next(self._ids),
+            "method": method,
+            "params": dict(params),
+        }
+        attempts = 2 if self.reconnect else 1
+        last_error: Exception | None = None
+        for attempt in range(attempts):
+            if self._transport is None:
+                await self._ensure_connected()
+            transport = self._ensure_transport()
+            try:
+                async with _timeout(self.timeout):
+                    response = await transport.request(message)
+            except TimeoutError as exc:
+                # 超时不重放:慢调用可能已产生副作用(设计小节)
+                raise MCPError(f"MCP 请求超时(>{self.timeout}s):{method}") from exc
+            except MCPTransportError as exc:
+                last_error = exc
+                await self._reset_transport()
+                if attempt + 1 < attempts:
+                    await self._connect_after_reset()
+                    continue
+                raise MCPError(str(exc)) from exc
+            if response is None:
+                raise MCPError(f"MCP 请求 {method} 没有收到响应")
+            error = response.get("error")
+            if isinstance(error, dict):
+                code = error.get("code")
+                detail = error.get("message", "")
+                data = error.get("data")
+                suffix = f"(data: {data})" if data not in (None, "") else ""
+                raise MCPError(f"MCP JSON-RPC error[{code}]:{detail}{suffix}")
+            result = response.get("result")
+            if not isinstance(result, dict):
+                raise MCPError(f"MCP 响应缺少 result 对象:{method}")
+            return result
+        raise MCPError(str(last_error) if last_error is not None else "MCP 请求失败")
+
+    def _ensure_transport(self) -> Transport:
+        if self._closed:
+            raise MCPError("MCPClient 已关闭")
+        if self._transport is None:
+            raise MCPError("MCPClient 尚未 connect")
+        return self._transport
+
+    async def _ensure_connected(self) -> None:
+        """transport 缺失时的补建:首次需显式 connect,断开后允许自动重连一次。"""
+        if self._closed:
+            raise MCPError("MCPClient 已关闭")
+        if not self._ever_connected or not self.reconnect:
+            raise MCPError("MCPClient 尚未 connect")
+        await self._connect_after_reset()
+
+    async def _reset_transport(self) -> None:
+        transport, self._transport = self._transport, None
+        if transport is not None:
+            await transport.aclose()
+
+    async def _connect_after_reset(self) -> None:
+        """传输断开后重建并重新握手:仅用于传输错误路径(超时不走这里)。"""
+        await self._start_transport()
+        await self._request(
+            "initialize",
+            {
+                "protocolVersion": _PROTOCOL_VERSION,
+                "capabilities": {"roots": {"listChanged": False}, "sampling": {}},
+                "clientInfo": {"name": self.name, "version": _CLIENT_VERSION},
+            },
+        )
+        await self._notify("notifications/initialized", {})
+        self._ever_connected = True
+
+
+def stdio_client(
+    command: Sequence[str],
+    *,
+    name: str = "mcp",
+    env: Mapping[str, str] | None = None,
+    cwd: str | None = None,
+    timeout: float = 60.0,
+    reconnect: bool = True,
+) -> MCPClient:
+    """stdio MCP client 便捷构造(远程 / 本地 server 同为一条命令行)。"""
+
+    def factory() -> Transport:
+        return StdioTransport(command, env=env, cwd=cwd)
+
+    return MCPClient(factory, name=name, timeout=timeout, reconnect=reconnect)
+
+
+def http_client(
+    url: str,
+    *,
+    name: str = "mcp",
+    headers: Mapping[str, str] | None = None,
+    timeout: float = 60.0,
+    reconnect: bool = True,
+) -> MCPClient:
+    """Streamable HTTP MCP client 便捷构造。"""
+
+    def factory() -> Transport:
+        return HttpTransport(url, headers=headers)
+
+    return MCPClient(factory, name=name, timeout=timeout, reconnect=reconnect)
+
+
+class _timeout:
+    """asyncio.timeout 的薄封装(Python 3.11 起可用)。"""
+
+    def __init__(self, seconds: float) -> None:
+        self._seconds = seconds
+        self._scope: asyncio.Timeout | None = None
+
+    async def __aenter__(self) -> None:
+        self._scope = asyncio.timeout(self._seconds)
+        await self._scope.__aenter__()
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        assert self._scope is not None
+        await self._scope.__aexit__(exc_type, exc, tb)

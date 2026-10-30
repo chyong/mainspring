@@ -1,0 +1,274 @@
+"""MCP 传输层:stdio(子进程 JSONL)与 Streamable HTTP(JSON-RPC over POST / SSE)。
+
+设计要点(T4-1 设计小节):
+
+1. **传输只负责一收一发,不持有会话状态**:`request(message)` 发一条 JSON-RPC 并返回
+   `id` 匹配的那条响应;协议握手、重连、超时全部由 `client.py` 管——transport 保持
+   可替换,stdio 与 HTTP 两条路径共用同一套 client 逻辑;
+2. **stdio 用换行分隔 JSON**(MCP 规范),不是 LSP 的 Content-Length 头;stderr 异步
+   收集尾部文本,子进程崩溃时能把原因带进异常消息;
+3. **Streamable HTTP 同时接受 JSON 与 SSE 响应**:服务端可回 `application/json`,
+   也可回 `text/event-stream`(逐事件 `data:`),两种都按 JSON-RPC `id` 匹配;
+4. 连接生命周期与 session 的关系:**MCP session 绑定 transport**,transport 死了就等于
+   session 没了;`client` 在传输错误时重建 transport 并重新 initialize,超时不重连
+   (超时的那次调用可能已经产生副作用,重放不安全)。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import sys
+from collections.abc import Mapping, Sequence
+from typing import Any, Protocol, runtime_checkable
+
+import httpx
+
+__all__ = ["HttpTransport", "MCPTransportError", "StdioTransport", "Transport"]
+
+
+class MCPTransportError(RuntimeError):
+    """传输层失败(连接断开 / 子进程退出 / HTTP 传输错误);client 据此触发重连。"""
+
+
+@runtime_checkable
+class Transport(Protocol):
+    """一条 MCP 传输:启动、请求、关闭。"""
+
+    async def start(self) -> None: ...
+
+    async def request(self, message: dict[str, Any]) -> dict[str, Any] | None: ...
+
+    async def notify(self, message: dict[str, Any]) -> None: ...
+
+    async def aclose(self) -> None: ...
+
+
+class StdioTransport:
+    """stdio 传输:子进程 stdin / stdout 上跑换行分隔的 JSON-RPC。"""
+
+    def __init__(
+        self,
+        command: Sequence[str],
+        *,
+        env: Mapping[str, str] | None = None,
+        cwd: str | None = None,
+    ) -> None:
+        if not command:
+            raise ValueError("stdio transport 需要非空的启动命令")
+        self.command = list(command)
+        self.env = dict(env or {})
+        self.cwd = cwd
+        self._process: asyncio.subprocess.Process | None = None
+        self._stderr_task: asyncio.Task[None] | None = None
+        self._stderr_tail: list[str] = []
+
+    async def start(self) -> None:
+        if self._process is not None:
+            return
+        environment = {**os.environ, **self.env}
+        command = _windows_command(self.command)
+        self._process = await asyncio.create_subprocess_exec(
+            *command,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=environment,
+            cwd=self.cwd,
+        )
+        self._stderr_task = asyncio.create_task(self._drain_stderr())
+
+    async def _drain_stderr(self) -> None:
+        """持续排空 stderr,防止管道写满阻塞服务端;只保留尾部 20 行供报错。"""
+        process = self._process
+        if process is None or process.stderr is None:
+            return
+        while True:
+            line = await process.stderr.readline()
+            if not line:
+                return
+            self._stderr_tail.append(line.decode("utf-8", "replace").rstrip())
+            del self._stderr_tail[:-20]
+
+    async def request(self, message: dict[str, Any]) -> dict[str, Any] | None:
+        await self._write(message)
+        while True:
+            response = await self._read()
+            if response.get("id") != message.get("id"):
+                continue  # 通知 / 其它请求的响应:stdio 单通道,按 id 丢弃
+            return response
+
+    async def notify(self, message: dict[str, Any]) -> None:
+        await self._write(message)
+
+    async def _write(self, message: dict[str, Any]) -> None:
+        process = self._process
+        if process is None or process.stdin is None:
+            raise MCPTransportError("stdio transport 未启动")
+        line = json.dumps(message, ensure_ascii=False, separators=(",", ":"))
+        process.stdin.write((line + "\n").encode("utf-8"))
+        try:
+            await process.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            raise MCPTransportError(self._dead_message()) from exc
+
+    async def _read(self) -> dict[str, Any]:
+        process = self._process
+        if process is None or process.stdout is None:
+            raise MCPTransportError("stdio transport 未启动")
+        line = await process.stdout.readline()
+        if not line:
+            await self._await_exit()
+            raise MCPTransportError(self._dead_message())
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise MCPTransportError(f"MCP server 输出了非 JSON 行:{line[:200]!r}") from exc
+        if not isinstance(payload, dict):
+            raise MCPTransportError(f"MCP server 输出了非对象 JSON:{line[:200]!r}")
+        return payload
+
+    def _dead_message(self) -> str:
+        code = self._process.returncode if self._process is not None else None
+        tail = " | ".join(self._stderr_tail[-5:])
+        detail = f"退出码 {code}" if code is not None else "连接已关闭"
+        return f"MCP stdio 服务不可用({detail})" + (f";stderr: {tail}" if tail else "")
+
+    async def _await_exit(self) -> None:
+        process = self._process
+        if process is None:
+            return
+        try:
+            await asyncio.wait_for(process.wait(), timeout=1.0)
+        except TimeoutError:
+            return
+
+    async def aclose(self) -> None:
+        process, self._process = self._process, None
+        if self._stderr_task is not None:
+            self._stderr_task.cancel()
+            self._stderr_task = None
+        if process is None:
+            return
+        if process.stdin is not None:
+            process.stdin.close()
+        if process.returncode is None:
+            process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), timeout=2.0)
+            except TimeoutError:
+                process.kill()
+                await process.wait()
+
+
+class HttpTransport:
+    """Streamable HTTP 传输:POST JSON-RPC,响应可为 JSON 或 SSE;支持 Mcp-Session-Id。"""
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        client: httpx.AsyncClient | None = None,
+        protocol_version: str = "2024-11-05",
+    ) -> None:
+        self.url = url
+        self.headers = dict(headers or {})
+        self._client = client
+        self._owns_client = client is None
+        self.session_id: str | None = None
+        self.protocol_version = protocol_version
+
+    async def start(self) -> None:
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=httpx.Timeout(30.0))
+            self._owns_client = True
+
+    def _request_headers(self) -> dict[str, str]:
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            **self.headers,
+        }
+        if self.session_id:
+            headers["Mcp-Session-Id"] = self.session_id
+        return headers
+
+    async def request(self, message: dict[str, Any]) -> dict[str, Any] | None:
+        client = self._client
+        if client is None:
+            raise MCPTransportError("HTTP transport 未启动")
+        try:
+            response = await client.post(self.url, json=message, headers=self._request_headers())
+        except httpx.TransportError as exc:
+            raise MCPTransportError(f"MCP HTTP 传输失败:{type(exc).__name__}: {exc}") from exc
+        session_id = response.headers.get("Mcp-Session-Id")
+        if session_id:
+            self.session_id = session_id
+        if response.status_code == 202:
+            return None
+        if response.status_code >= 400:
+            raise MCPTransportError(
+                f"MCP HTTP 服务返回 {response.status_code}:{response.text[:200]}"
+            )
+        content_type = response.headers.get("content-type", "")
+        if "text/event-stream" in content_type:
+            return _match_sse(response.text, message.get("id"))
+        payload = response.json()
+        if isinstance(payload, list):
+            for item in payload:
+                if isinstance(item, dict) and item.get("id") == message.get("id"):
+                    return item
+            return None
+        return payload if isinstance(payload, dict) else None
+
+    async def notify(self, message: dict[str, Any]) -> None:
+        await self.request(message)
+
+    async def aclose(self) -> None:
+        client, self._client = self._client, None
+        if client is not None and self._owns_client:
+            await client.aclose()
+
+
+def _windows_command(command: Sequence[str]) -> list[str]:
+    """Windows 下解析 PATH 中的 `npx` / `uvx`(:`.cmd` 需要经 cmd.exe 启动)。
+
+    这是 T4-1 G12(Windows runner)的现实坑:`create_subprocess_exec` 不走 PATHEXT,
+    直接传 `npx` 会 WinError 2;`.cmd` / `.bat` 也不能被 CreateProcess 直接执行。
+    """
+    parts = list(command)
+    if not parts or sys.platform != "win32":
+        return parts
+    if os.path.isabs(parts[0]) and os.path.exists(parts[0]):
+        resolved = parts[0]
+    else:
+        resolved = shutil.which(parts[0]) or parts[0]
+    if resolved.lower().endswith((".cmd", ".bat")):
+        comspec = os.environ.get("COMSPEC", "cmd.exe")
+        return [comspec, "/c", resolved, *parts[1:]]
+    return [resolved, *parts[1:]]
+
+
+def _match_sse(text: str, request_id: Any) -> dict[str, Any] | None:
+    """从 SSE 文本中取 id 匹配的 JSON-RPC 响应;非 JSON 的 data 行跳过。"""
+    data_lines: list[str] = []
+    events: list[str] = []
+    for line in text.splitlines():
+        if line.startswith("data:"):
+            data_lines.append(line[5:].lstrip())
+        elif line == "" and data_lines:
+            events.append("\n".join(data_lines))
+            data_lines.clear()
+    if data_lines:
+        events.append("\n".join(data_lines))
+    for event in events:
+        try:
+            payload = json.loads(event)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict) and payload.get("id") == request_id:
+            return payload
+    return None
