@@ -10,6 +10,7 @@ Provider(官方 → Azure → 自建网关 → Ollama)零代码改动。
     default_profile     厂商保守能力画像(逐模型差异由配置层覆盖,T1-11)
     apply_profile       能力降级守卫:硬需求缺 → UnsupportedCapability,
                         软需求(并行 / reasoning)→ 降级并告警
+    check_message_capabilities  逐消息能力守卫:带图但 Profile 无视觉 → 立刻报错
     lazy_import         可选 SDK 懒加载,不进 core 依赖(T0-1)
 
 密钥约定(T1-3 定稿):
@@ -32,13 +33,14 @@ from pydantic import SecretStr
 
 from ..errors import MainspringError, UnsupportedCapability
 from ..model import ModelProfile, ModelSettings, Provider
-from ..types import ToolSpec
+from ..types import ImagePart, Message, ToolSpec
 
 __all__ = [
     "PROVIDER_SPECS",
     "ProviderSpec",
     "apply_profile",
     "build_provider",
+    "check_message_capabilities",
     "default_profile",
     "lazy_import",
 ]
@@ -297,6 +299,29 @@ def apply_profile(
     if updates:
         resolved = resolved.model_copy(update=updates)
     return tool_list, resolved, warnings
+
+
+def check_message_capabilities(profile: ModelProfile, messages: Sequence[Message]) -> None:
+    """逐消息能力守卫(§2.8):消息里带图但 Profile 未声明视觉 → 立刻报错。
+
+    为什么必须在这里拦而不是等厂商 400:各家的报错形状完全不同——有的说
+    `image URLs are not currently supported`,有的说「内容格式不支持」,还有的把图悄悄
+    丢掉只答文字。三种表现里只有最后一种最危险:run 全程无错、回答却是「我没看到图片」。
+    能力标志已经在 Profile 里声明过,拿它做前置判断就没有理由去撞运行时。
+
+    为什么是「报错」而不是「降级去掉图」:去图之后模型照样会答,只是答的是另一道题。
+    让配置错误以配置错误的样子出现,比悄悄给一个自信的错误答案好得多。
+    """
+    if profile.supports_vision:
+        return  # 常见路径:支持视觉的模型零开销,不做逐 Part 扫描
+    for index, message in enumerate(messages):
+        if isinstance(message.content, str):
+            continue
+        if any(isinstance(part, ImagePart) for part in message.content):
+            raise UnsupportedCapability(
+                f"消息 #{index}(role={message.role})含图片,但模型 {profile.model} 的 profile "
+                f"未声明 supports_vision;请改用支持视觉的模型,或移除该图片"
+            )
 
 
 def lazy_import(module_path: str, *, extra: str | None = None) -> ModuleType:

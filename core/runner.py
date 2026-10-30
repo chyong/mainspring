@@ -24,6 +24,7 @@ T1-6 落地(§2.4 / §2.11;M1 红线:循环体冻结,新能力走注册与事件
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import threading
 import time
@@ -45,7 +46,7 @@ from .model import (
     drain_fallbacks,
 )
 from .output import StructuredOutputModel, drain_output_retries, parse_output
-from .providers.base import apply_profile
+from .providers.base import apply_profile, check_message_capabilities
 from .session import MemoryCheckpoint, MemoryStore, RunCheckpoint, Session, SessionStore
 from .tool import TOOL_RESULT_CLOSE, TOOL_RESULT_OPEN, ToolRegistry
 from .tracing import ConsoleSink, TracingSink
@@ -69,6 +70,8 @@ from .types import (
 )
 
 __all__ = ["RunConfig", "RunResult", "Runner"]
+
+_logger = logging.getLogger("mainspring.runner")
 
 # 失败事件里的密钥脱敏(模型 API 错误 / 工具异常消息可能携带 key 片段)
 _SECRET_PATTERN = re.compile(r"sk-[A-Za-z0-9_.-]+|Bearer\s+[A-Za-z0-9_.-]+")
@@ -615,9 +618,14 @@ class Runner:
         settings = agent.model_settings or agent.model.settings
         # 能力降级守卫(§2.8 / T1-3):硬需求(工具)缺 → UnsupportedCapability;
         # 软需求(并行工具 / reasoning)→ 降级,交回本步实际使用的 spec 与 settings
-        specs, settings, _degradations = apply_profile(
+        specs, settings, degradations = apply_profile(
             agent.model.profile, tools=registry.specs, settings=settings
         )
+        # 降级必须留痕(T3-11 收口):静默降级是本条红线最坏的形态——功能看着正常、
+        # 性能悄悄打了折,事后只能靠猜。发 warning 而不是新增事件类型:事件面在 T1-7 已定稿,
+        # 降级属「装配期配置告警」而非「运行期动作」,用日志不为一次告警动 schema。
+        for degradation in degradations:
+            _logger.warning("能力降级:%s", degradation)
         system = await _build_system(
             agent,
             RunContext(
@@ -978,6 +986,9 @@ class Runner:
         命中同样拦住——护栏判定必须早于工具执行。输出护栏在产出后、回填 / 工具前校验。
         """
         messages = await self._build_request(state)
+        # 逐消息能力守卫(§2.8 / T3-11):声明了无视觉却带图,在真正发出请求之前就报错——
+        # 各家的「不支持图片」报错形状不同,还有悄悄丢图的,那种 run 全程无错却答非所问
+        check_message_capabilities(state.agent.model.profile, messages)
         check, state.input_check = state.input_check, None  # 输入护栏只作用于首步
         ctx = _tool_context(state)
         step = await self._call_guarded(state, messages, check, streaming)
