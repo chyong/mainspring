@@ -227,14 +227,16 @@ def test_unknown_provider_is_rejected() -> None:
     assert "未知 provider" in str(info.value)
 
 
-def test_native_dialect_reports_not_implemented() -> None:
-    # anthropic 已随 T3-1 落地;gemini 原生方言仍待 T3-2
-    config = load_config("model:\n  provider: gemini\n  model: gemini-2.5-pro\n", env={})
-
-    with pytest.raises(UnsupportedCapability) as info:
-        build_model(config.model)
-
-    assert "原生方言" in str(info.value)
+def test_native_dialects_are_wired_into_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    # T3-1 / T3-2 之后 anthropic 与 gemini 都是可用方言,yaml 只改 provider 名即可
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k-ant")
+    monkeypatch.setenv("GOOGLE_API_KEY", "k-goog")
+    for provider, model in (("anthropic", "claude-test"), ("gemini", "gemini-test")):
+        agent = build_agent(
+            load_config(f"model:\n  provider: {provider}\n  model: {model}\n", env={})
+        )
+        assert agent.model.provider.name == provider
+        assert agent.model.profile.model == model
 
 
 def test_cloud_provider_missing_key_names_env(monkeypatch: pytest.MonkeyPatch) -> None:
