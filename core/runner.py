@@ -207,6 +207,8 @@ class Runner:
         self.store: SessionStore = store if store is not None else MemoryStore()
         # 同 run_id 的 approve / deny / resume 互斥(v1 单进程 Runner 内)
         self._locks: dict[str, asyncio.Lock] = {}
+        # in-flight run 执行态:优雅停机(§2.6 SIGTERM)时逐 run 落最后一次快照
+        self._active: dict[str, _RunState] = {}
 
     def session(self, session_id: str) -> Session:
         """用 Runner.store 创建 Session(yaml 装配标准入口,同源规则见 §2.9)。"""
@@ -376,7 +378,7 @@ class Runner:
     ) -> RunResult:
         """从最后快照重建循环继续执行(崩溃恢复);运行配置以快照内 config 为准。"""
         async with self._run_lock(run_id):
-            snapshot = await self._decision_snapshot(run_id, agent)
+            snapshot = await self._decision_snapshot(run_id, agent, statuses=("running", "pending"))
             if snapshot.pending:
                 raise AgentRunError(
                     f"run {run_id} 仍有 {len(snapshot.pending)} 个待审批调用,"
@@ -392,8 +394,18 @@ class Runner:
             self._locks[run_id] = lock
         return lock
 
-    async def _decision_snapshot(self, run_id: str, agent: Agent) -> RunSnapshot:
-        """审批 / 恢复的前置校验:快照存在、agent 一致、状态 pending、TTL 未过期。"""
+    async def _decision_snapshot(
+        self,
+        run_id: str,
+        agent: Agent,
+        *,
+        statuses: tuple[str, ...] = ("pending",),
+    ) -> RunSnapshot:
+        """审批 / 恢复的前置校验:快照存在、agent 一致、状态合法、pending 的 TTL 未过期。
+
+        statuses 默认只收 pending(审批动作);崩溃恢复(resume)额外接受 running——
+        进程被 kill 时快照停在 running,恢复正是为它准备的。
+        """
         snapshot = await self.checkpoint.load_run(run_id)
         if snapshot is None:
             raise AgentRunError(f"run {run_id} 无快照:请先执行 run 或确认挂起已落库")
@@ -401,9 +413,11 @@ class Runner:
             raise AgentRunError(
                 f"run {run_id} 属于 agent {snapshot.agent_name},与传入 agent {agent.name} 不一致"
             )
-        if snapshot.status != "pending":
-            raise AgentRunError(f"run {run_id} 状态为 {snapshot.status},不在待审批态")
-        await self._expire_pending(run_id, snapshot)
+        if snapshot.status not in statuses:
+            expected = " / ".join(statuses)
+            raise AgentRunError(f"run {run_id} 状态为 {snapshot.status},不在可处理态({expected})")
+        if snapshot.status == "pending":
+            await self._expire_pending(run_id, snapshot)
         return snapshot
 
     async def _expire_pending(self, run_id: str, snapshot: RunSnapshot) -> None:
@@ -452,6 +466,8 @@ class Runner:
         conversation = [message.model_copy(deep=True) for message in snapshot.messages]
         suspended = False
         try:
+            # 恢复也是一次 run 的开端:run_id 不变,resumed 标记让消费方区分冷启动与续跑
+            await emitter.emit("run_started", {"agent_name": agent.name, "resumed": True})
             state = await self._prepare_state(
                 agent,
                 run_id=run_id,
@@ -531,6 +547,7 @@ class Runner:
                 last_assistant=None,
                 cfg=resolved_cfg,
             )
+            self._active[run_id] = state  # 优雅停机需要逐 run 落快照
             # 输入护栏与首步模型调用并行(§2.3):此处只启动任务,_invoke 内 gather / fail-fast
             if len(state.guardrails):
                 state.input_check = asyncio.create_task(
@@ -550,6 +567,7 @@ class Runner:
             )
             raise
         finally:
+            self._active.pop(run_id, None)
             if session is not None:
                 # 终态统一 append 回 Session(幂等去重靠 Message.id,见 §2.9)
                 await session.append(conversation)
@@ -693,6 +711,8 @@ class Runner:
             await self._backfill(state, call, result)
             if decision.allowed:
                 await state.hooks.post(call, result, ctx)
+        # 步末落快照(§2.6):崩溃后 resume 从最近完成的一步继续,不必重跑已回填的工具
+        await self._checkpoint_step(state)
 
     async def _execute_call(self, state: _RunState, call: ToolCall) -> ToolResult:
         """执行工具,受墙钟预算约束(§2.4 四件套):超时干净取消在途任务并转 is_error 回填。
@@ -725,20 +745,44 @@ class Runner:
             _tool_message(result, call, state.run_id, len(state.conversation))
         )
 
-    async def _suspend(self, state: _RunState, pending: list[PendingCall]) -> NoReturn:
-        """挂起:落最后一步快照 + pending 集合,发 approval_pending,抛控制流。"""
-        snapshot = RunSnapshot(
+    def _snapshot(
+        self, state: _RunState, *, status: str, pending: list[PendingCall] | None = None
+    ) -> RunSnapshot:
+        """八要素快照(§2.6):messages / session_id / step_id / usage / pending / config /
+        no_progress / status + saved_at,另有 schema_version + agent_name 便于落库校验。"""
+        return RunSnapshot(
             agent_name=state.agent.name,
             session_id=state.session.session_id if state.session is not None else None,
             messages=[message.model_copy(deep=True) for message in state.conversation],
             step_id=state.step_count,
             usage=state.usage,
-            pending=list(pending),
+            pending=list(pending or []),
             config=state.cfg,
             no_progress=list(state.no_progress),
-            status="pending",
+            status=cast(Any, status),
             saved_at=time.time(),
         )
+
+    async def _checkpoint_step(self, state: _RunState) -> None:
+        """步末快照(status=running):崩溃恢复的续跑点,也是 SIGTERM 的最后一次 save_step。"""
+        await self.checkpoint.save_step(state.run_id, self._snapshot(state, status="running"))
+
+    async def shutdown(self) -> int:
+        """优雅停机(§2.6 SIGTERM):为所有 in-flight run 落最后一次快照并置 cancelled。
+
+        返回处理的 run 数。快照落库后各 run 在步首以 finish_reason="cancelled" 收尾;
+        进程随后退出,重启后用 `Runner.resume(run_id, agent)` 从该快照续跑。
+        """
+        count = 0
+        for state in list(self._active.values()):
+            state.stop_reason = "cancelled"
+            await self._checkpoint_step(state)
+            count += 1
+        return count
+
+    async def _suspend(self, state: _RunState, pending: list[PendingCall]) -> NoReturn:
+        """挂起:落最后一步快照 + pending 集合,发 approval_pending,抛控制流。"""
+        snapshot = self._snapshot(state, status="pending", pending=pending)
         await self.checkpoint.save_step(state.run_id, snapshot)
         for item in pending:
             await state.emitter.emit(

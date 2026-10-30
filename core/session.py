@@ -15,7 +15,7 @@ append 回 Session,Session 历史是跨 run 唯一权威。
 
 from __future__ import annotations
 
-from typing import ClassVar, Protocol
+from typing import ClassVar, Protocol, runtime_checkable
 
 from .errors import SessionBusy
 from .types import Message, RunSnapshot
@@ -29,8 +29,12 @@ __all__ = [
 ]
 
 
+@runtime_checkable
 class SessionStore(Protocol):
-    """消息存储抽象(§2.9);SQLite / Redis / Postgres 实现在 extras 外挂。"""
+    """消息存储抽象(§2.9);SQLite / Redis / Postgres 实现在 extras 外挂。
+
+    runtime_checkable:外挂替换是否合规可用 isinstance 直接断言(结构性契约,零继承)。
+    """
 
     async def load(self, session_id: str) -> list[Message]: ...
 
@@ -107,8 +111,9 @@ class Session:
         self._ACTIVE.discard(self.session_id)
 
 
+@runtime_checkable
 class RunCheckpoint(Protocol):
-    """挂起 / 崩溃恢复快照接口(§2.6)。"""
+    """挂起 / 崩溃恢复快照接口(§2.6);SQLite 外挂同此契约,替换零改代码。"""
 
     async def load_run(self, run_id: str) -> RunSnapshot | None: ...
 

@@ -30,7 +30,7 @@ from .model import ChatModel, ModelSettings, RetryPolicy
 from .providers import deepseek, glm, moonshot, ollama, openai, qwen
 from .providers.base import lazy_import
 from .runner import Runner
-from .session import MemoryStore, SessionStore
+from .session import MemoryStore, RunCheckpoint, SessionStore
 from .tool import Tool
 from .tracing import ConsoleSink, TracingSink
 from .types import RunConfig
@@ -42,6 +42,7 @@ __all__ = [
     "ModelSettingsConfig",
     "RetryPolicyConfig",
     "RunSection",
+    "SessionBackend",
     "SessionConfig",
     "TracingConfig",
     "build_agent",
@@ -162,11 +163,12 @@ class RunSection(BaseModel):
 
 
 class SessionConfig(BaseModel):
-    """会话后端段:M0 内置 memory;sqlite / redis / postgres 随 extras 落地。"""
+    """会话后端段:内置 memory;sqlite / redis / postgres 由 extras 注册工厂。"""
 
     model_config = ConfigDict(extra="forbid")
 
     backend: str = "memory"
+    path: str | None = None  # 文件型后端(sqlite)的库路径;其余后端忽略
 
 
 class TracingConfig(BaseModel):
@@ -391,13 +393,29 @@ def build_run_config(run: RunSection) -> RunConfig:
     )
 
 
-def build_store(config: SessionConfig) -> SessionStore:
-    """SessionConfig → SessionStore;M0 仅内置 memory,其余后端随 extras 装配。"""
-    if config.backend.strip().lower() == "memory":
+# Session 后端工厂:extras 把自己的实现注册进来(core 不 import 任何外挂,M-1 红线)
+SessionBackend = Callable[[SessionConfig], SessionStore]
+
+
+def build_store(
+    config: SessionConfig,
+    *,
+    backends: Mapping[str, SessionBackend] | None = None,
+) -> SessionStore:
+    """SessionConfig → SessionStore:memory 内置,其余后端由调用方注入工厂。
+
+    注入式装配是为了守住「core 不 import 外挂」的红线:sqlite / redis / postgres 实现在
+    extras/,由其自行注册,core 只认名字——换后端仍只改 yaml,依赖方向不反转。
+    """
+    name = config.backend.strip().lower()
+    if name == "memory":
         return MemoryStore()
+    factory = (backends or {}).get(name)
+    if factory is not None:
+        return factory(config)
     raise UnsupportedCapability(
-        f"session backend {config.backend} 未内置;M0 可用 memory,"
-        f"sqlite / redis / postgres 随 extras 安装后装配"
+        f"session backend {config.backend} 未装配;内置可用 memory,"
+        f"sqlite / redis / postgres 由对应 extras 提供工厂并注册进 backends"
     )
 
 
@@ -410,6 +428,19 @@ def build_sink(config: TracingConfig) -> TracingSink:
     )
 
 
-def build_runner(config: MainspringConfig) -> Runner:
-    """按 yaml 装配 Runner(store / sink),循环与预算走 build_run_config。"""
-    return Runner(store=build_store(config.session), sink=build_sink(config.tracing))
+def build_runner(
+    config: MainspringConfig,
+    *,
+    backends: Mapping[str, SessionBackend] | None = None,
+    checkpoint: RunCheckpoint | None = None,
+) -> Runner:
+    """按 yaml 装配 Runner(store / sink / checkpoint),循环与预算走 build_run_config。
+
+    checkpoint 由调用方注入(内存默认 / SQLite 跨进程),与 store 同源:两者通常来自同一个
+    外挂实例(§2.9 store 同源规则)。
+    """
+    return Runner(
+        store=build_store(config.session, backends=backends),
+        sink=build_sink(config.tracing),
+        checkpoint=checkpoint,
+    )

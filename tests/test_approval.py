@@ -110,6 +110,7 @@ async def test_approve_last_pending_resumes_and_finishes() -> None:
     assert [event.type for event in sink.events] == [
         "approval_resolved",
         "tool_call",
+        "run_started",  # 恢复即一次 run 的开端(run_id 不变,payload 带 resumed)
         "llm_call",
         "run_finished",
     ]
@@ -294,7 +295,7 @@ async def test_decision_errors_for_missing_snapshot_and_bad_state() -> None:
         await runner.resume("run_missing", agent)
 
     await runner.checkpoint.save_step("run_1", _snapshot(["c1"], status="finished"))
-    with pytest.raises(AgentRunError, match="不在待审批态"):
+    with pytest.raises(AgentRunError, match="不在可处理态"):
         await runner.approve("run_1", "c1", agent)
 
     await runner.checkpoint.save_step("run_1", _snapshot(["c1"]))

@@ -151,6 +151,7 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "ModelSettingsConfig",
         "RetryPolicyConfig",
         "RunSection",
+        "SessionBackend",
         "SessionConfig",
         "TracingConfig",
         "build_agent",
