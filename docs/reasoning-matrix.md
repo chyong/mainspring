@@ -150,6 +150,30 @@ uv run python scripts/smoke_reasoning.py --write docs/reasoning-matrix.md
 (调用跑通但可见回答为空),与「调用失败」分开,免得真机上把参数问题误判成框架问题。
 给到 4096 后两者都正常出答案(思考 2675 / 3235 字)。
 
+## 字段映射表:冻结进夹具(T3-12)
+
+「各家思考字段叫什么」这件事,写进注释里叫备忘,写进夹具里才叫契约。
+`tests/fixtures/reasoning/matrix.json` 每行 = 一条可执行断言:给定该厂商真实响应形状,
+框架必须把思考文本落到 `Message.thinking`、把思考用量落到 `Usage.reasoning_tokens`,
+并按 `inbound_replay` 决定是否回传。`tests/test_provider_matrix.py` 逐行喂响应验落点。
+
+三类形态,一个落点(10 行覆盖):
+
+| 形态 | 代表厂商 | 思考文本 | 思考用量 | 回传 |
+|---|---|---|---|---|
+| OpenAI 兼容 · `reasoning_content` | deepseek / qwen / glm / moonshot / volcengine / minimax / ollama | `choices[].message.reasoning_content` | `completion_tokens_details.reasoning_tokens` | 默认不回传 |
+| OpenAI 兼容 · 仅用量 | openai(o 系) | 无原文,只有用量 | 同上 | 不回传 |
+| 原生方言 · 块结构 | anthropic | `content[].type=thinking`(带 signature) | 无独立字段,含在 output | **恒回传** |
+| 原生方言 · 标志位 | gemini | `parts[].thought=true` | `thoughtsTokenCount` | **恒回传** |
+
+两条边界必须写清楚,否则这张表会被误用:
+
+- 表冻结的是**字段映射**,不是厂商能力的终身承诺。厂商换字段名就得改表 + 重跑用例,
+  这正是把它做成夹具的原因——不改就红,红得比散文早。
+- 请求侧的**思考开关不是框架参数**。方舟 / GLM 走顶层 `thinking.type`,Qwen 走
+  `enable_thinking`,统一由 `Provider.extra` 原样透传;框架不替厂商发明参数名,
+  也就不用为每家加一个 `ModelSettings` 字段。
+
 ## 待补(云端 key 到位后)
 
 | 目标 | 需要的环境变量 | 为什么值得单独跑 |
@@ -160,6 +184,14 @@ uv run python scripts/smoke_reasoning.py --write docs/reasoning-matrix.md
 | OpenAI · o4-mini | `OPENAI_API_KEY` | o 系 `reasoning_effort` 与「不接受入站 reasoning」的边界 |
 | Anthropic · claude-sonnet-4-5 | `ANTHROPIC_API_KEY` | 视觉 URL / base64 双路径 + 思考签名强制回传 |
 | Gemini · gemini-2.5-flash | `GOOGLE_API_KEY` | 视觉双路径 + `thoughtSignature` 回传 |
+| 火山方舟 · doubao-seed-2-1-pro | `ARK_API_KEY` | 思考开关走 `thinking.type`(非 `reasoning_effort`);接入点 id 固定版本 |
+| 腾讯混元 · hunyuan-turbos-latest | `HUNYUAN_API_KEY` | 思考款与非思考款同端点按模型名区分,能力标志必须按模型声明 |
+| MiniMax · M2 | `MINIMAX_API_KEY` | 思考字段与 OpenAI 同名为 `reasoning_content` |
+| 百川 · Baichuan4-Turbo | `BAICHUAN_API_KEY` | 保守声明:不提供独立思考开关 |
+| 阶跃星辰 · step-3 | `STEPFUN_API_KEY` | 多模态款视觉能力按模型声明 |
+
+后五家是 T3-12 新增的薄配置,脚本里已有目标行(无 key 时打「跳过」),
+拿到了 key 直接 `--only ark-doubao` 这类前缀匹配即可单跑,不用改脚本。
 
 「至少三家 thinking 模型工具调用 + 流式跑通」与「至少 2 家 vision 真机发图(url + base64)」
 这两条,本机只各凑到一半(2 个 Qwen 系 thinking 模型 / 1 个 vision 模型),

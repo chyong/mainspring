@@ -123,6 +123,51 @@ TARGETS: list[Target] = [
         vision=True,
         key_env="GOOGLE_API_KEY",
     ),
+    # T3-12 新增的五家国内厂商。模型 id 只是示例:厂商改名比框架发版快得多,
+    # 真机第一件事就是用 404 / 400 把榜单对一遍,别把示例 id 当成承诺。
+    Target(
+        "ark-doubao",
+        "volcengine",
+        "doubao-seed-2-1-pro-260915",
+        "火山方舟 · doubao-seed-2-1-pro",
+        vision=True,
+        key_env="ARK_API_KEY",
+        note="模型 id 常换,先用官方列表核对;接入点 id(ep-...)可固定版本",
+    ),
+    # 混元按模型名区分思考款与非思考款,这里取非思考款:思考款(t1)另开一行,
+    # 「同一端点两种行为」正是能力标志必须按模型而非按厂商声明的原因。
+    Target(
+        "hunyuan-turbos",
+        "hunyuan",
+        "hunyuan-turbos-latest",
+        "腾讯混元 · hunyuan-turbos-latest",
+        reasoning=False,
+        key_env="HUNYUAN_API_KEY",
+    ),
+    Target(
+        "minimax-m2",
+        "minimax",
+        "MiniMax-M2",
+        "MiniMax · M2",
+        key_env="MINIMAX_API_KEY",
+    ),
+    Target(
+        "baichuan4",
+        "baichuan",
+        "Baichuan4-Turbo",
+        "百川 · Baichuan4-Turbo",
+        reasoning=False,
+        key_env="BAICHUAN_API_KEY",
+    ),
+    Target(
+        "step-3",
+        "stepfun",
+        "step-3",
+        "阶跃星辰 · step-3",
+        reasoning=False,
+        vision=True,
+        key_env="STEPFUN_API_KEY",
+    ),
 ]
 
 ADD_TOOL = ToolSpec(

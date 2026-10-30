@@ -1,0 +1,126 @@
+{
+  "schema_version": 1,
+  "note": "reasoning 字段映射表(T3-12 冻结)。每行 = 一条可执行断言:给定该厂商真实响应形状,框架必须把思考文本落到 Message.thinking、把思考用量落到 Usage.reasoning_tokens,并按 inbound_replay 决定是否回传。改这张表必须同时跑 tests/test_provider_matrix.py。",
+  "dialects": [
+    {
+      "vendor": "deepseek",
+      "model": "deepseek-reasoner",
+      "family": "openai_compat",
+      "thinking_field": "reasoning_content",
+      "usage_reasoning_field": "completion_tokens_details.reasoning_tokens",
+      "thinking": "先看题目要求,再逐步推导。",
+      "reasoning_tokens": 41,
+      "inbound_replay": "rejected",
+      "thinking_switch": null,
+      "evidence": "官方文档:思考款固定输出 reasoning_content,不接受入站回传,也没有开关"
+    },
+    {
+      "vendor": "qwen",
+      "model": "qwen-plus-latest",
+      "family": "openai_compat",
+      "thinking_field": "reasoning_content",
+      "usage_reasoning_field": "completion_tokens_details.reasoning_tokens",
+      "thinking": "用户问的是年假,先确认城市再答。",
+      "reasoning_tokens": 28,
+      "inbound_replay": "rejected",
+      "thinking_switch": { "enable_thinking": true },
+      "evidence": "DashScope 兼容模式:思考开关走 enable_thinking,思考原文在 reasoning_content"
+    },
+    {
+      "vendor": "glm",
+      "model": "glm-z1-air",
+      "family": "openai_compat",
+      "thinking_field": "reasoning_content",
+      "usage_reasoning_field": "completion_tokens_details.reasoning_tokens",
+      "thinking": "先拆解问题再给结论。",
+      "reasoning_tokens": 33,
+      "inbound_replay": "rejected",
+      "thinking_switch": { "thinking": { "type": "enabled" } },
+      "evidence": "智谱 v4:思考开关走顶层 thinking.type,思考原文在 reasoning_content"
+    },
+    {
+      "vendor": "moonshot",
+      "model": "kimi-k2-thinking",
+      "family": "openai_compat",
+      "thinking_field": "reasoning_content",
+      "usage_reasoning_field": "completion_tokens_details.reasoning_tokens",
+      "thinking": "先看一眼上下文再回答。",
+      "reasoning_tokens": 19,
+      "inbound_replay": "rejected",
+      "thinking_switch": null,
+      "evidence": "Kimi 思考款:字段名与 OpenAI 系一致,按模型选,无独立开关"
+    },
+    {
+      "vendor": "volcengine",
+      "model": "doubao-seed-2-1-pro-260915",
+      "family": "openai_compat",
+      "thinking_field": "reasoning_content",
+      "usage_reasoning_field": "completion_tokens_details.reasoning_tokens",
+      "thinking": "深度思考默认开启,先列要点。",
+      "reasoning_tokens": 52,
+      "inbound_replay": "rejected",
+      "thinking_switch": { "thinking": { "type": "enabled" } },
+      "evidence": "火山方舟文档:extra_body.thinking.type = enabled/disabled,默认 enabled"
+    },
+    {
+      "vendor": "minimax",
+      "model": "MiniMax-M2",
+      "family": "openai_compat",
+      "thinking_field": "reasoning_content",
+      "usage_reasoning_field": "completion_tokens_details.reasoning_tokens",
+      "thinking": "先确认约束条件。",
+      "reasoning_tokens": 24,
+      "inbound_replay": "rejected",
+      "thinking_switch": null,
+      "evidence": "MiniMax OpenAI 兼容端点:思考原文 reasoning_content"
+    },
+    {
+      "vendor": "ollama",
+      "model": "qwen3:14b",
+      "family": "openai_compat",
+      "thinking_field": "thinking",
+      "usage_reasoning_field": null,
+      "thinking": "本地思考:先算再答。",
+      "reasoning_tokens": 0,
+      "inbound_replay": "rejected",
+      "thinking_switch": null,
+      "evidence": "本机 Ollama 真机实测(T0-5):思考字段名是 thinking,流式默认不带 usage"
+    },
+    {
+      "vendor": "openai",
+      "model": "o4-mini",
+      "family": "openai_compat",
+      "thinking_field": null,
+      "usage_reasoning_field": "completion_tokens_details.reasoning_tokens",
+      "thinking": null,
+      "reasoning_tokens": 96,
+      "inbound_replay": "rejected",
+      "thinking_switch": null,
+      "evidence": "o 系只回 reasoning_tokens 计数,不回思考原文;入站 reasoning 会 400"
+    },
+    {
+      "vendor": "anthropic",
+      "model": "claude-sonnet-4-5",
+      "family": "anthropic",
+      "thinking_field": "content[type=thinking].thinking",
+      "usage_reasoning_field": null,
+      "thinking": "先确认工具再调用。",
+      "reasoning_tokens": 0,
+      "inbound_replay": "required",
+      "thinking_switch": { "thinking": { "type": "enabled", "budget_tokens": 1024 } },
+      "evidence": "工具链协议强制回传带 signature 的 thinking 块,不回传后续轮必失败"
+    },
+    {
+      "vendor": "gemini",
+      "model": "gemini-2.5-flash",
+      "family": "gemini",
+      "thinking_field": "parts[].thought",
+      "usage_reasoning_field": "usageMetadata.thoughtsTokenCount",
+      "thinking": "先看图片再回答。",
+      "reasoning_tokens": 17,
+      "inbound_replay": "required",
+      "thinking_switch": { "thinkingConfig": { "thinkingBudget": 1024 } },
+      "evidence": "Gemini 2.5:思考在 parts[].thought,签名 thoughtSignature 必须原样回传"
+    }
+  ]
+}

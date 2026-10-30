@@ -28,7 +28,21 @@ from .agent import Agent
 from .context import ContextPolicy
 from .errors import ConfigError, UnsupportedCapability
 from .model import ChatModel, ModelSettings, RetryPolicy
-from .providers import anthropic, deepseek, gemini, glm, moonshot, ollama, openai, qwen
+from .providers import (
+    anthropic,
+    baichuan,
+    deepseek,
+    gemini,
+    glm,
+    hunyuan,
+    minimax,
+    moonshot,
+    ollama,
+    openai,
+    qwen,
+    stepfun,
+    volcengine,
+)
 from .providers.base import lazy_import
 from .runner import Runner
 from .session import MemoryStore, RunCheckpoint, SessionStore
@@ -368,13 +382,18 @@ def _format_validation_error(
 
 _PROVIDER_FACTORIES: dict[str, Callable[..., ChatModel]] = {
     "anthropic": anthropic.create_model,
+    "baichuan": baichuan.create_model,
     "deepseek": deepseek.create_model,
     "gemini": gemini.create_model,
     "glm": glm.create_model,
+    "hunyuan": hunyuan.create_model,
+    "minimax": minimax.create_model,
     "moonshot": moonshot.create_model,
     "ollama": ollama.create_model,
     "openai": openai.create_model,
     "qwen": qwen.create_model,
+    "stepfun": stepfun.create_model,
+    "volcengine": volcengine.create_model,
 }
 
 

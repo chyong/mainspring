@@ -113,6 +113,51 @@ PROVIDER_SPECS: dict[str, ProviderSpec] = {
         context_window=8192,
         capabilities={"supports_tools": True},
     ),
+    # 国内主流厂商(T3-12):端点均为 OpenAI 兼容,换厂商只改 yaml 的 provider 与 model
+    "volcengine": ProviderSpec(
+        base_url="https://ark.cn-beijing.volces.com/api/v3",
+        key_envs=("ARK_API_KEY",),
+        context_window=262144,
+        capabilities={
+            "supports_tools": True,
+            "supports_json": "json_object",
+            "supports_vision": True,
+            # 深度思考默认开;开关是请求字段(Provider.extra 的 thinking.type),不是档位
+            "supports_reasoning": True,
+        },
+    ),
+    "hunyuan": ProviderSpec(
+        base_url="https://api.hunyuan.cloud.tencent.com/v1",
+        key_envs=("HUNYUAN_API_KEY",),
+        context_window=32768,
+        capabilities={"supports_tools": True, "supports_json": "json_object"},
+    ),
+    "minimax": ProviderSpec(
+        base_url="https://api.minimaxi.com/v1",
+        key_envs=("MINIMAX_API_KEY",),
+        context_window=204800,
+        capabilities={
+            "supports_tools": True,
+            "supports_json": "json_object",
+            "supports_reasoning": True,
+        },
+    ),
+    "baichuan": ProviderSpec(
+        base_url="https://api.baichuan-ai.com/v1",
+        key_envs=("BAICHUAN_API_KEY",),
+        context_window=32768,
+        capabilities={"supports_tools": True, "supports_json": "json_object"},
+    ),
+    "stepfun": ProviderSpec(
+        base_url="https://api.stepfun.com/v1",
+        key_envs=("STEPFUN_API_KEY",),
+        context_window=131072,
+        capabilities={
+            "supports_tools": True,
+            "supports_json": "json_object",
+            "supports_vision": True,
+        },
+    ),
     # 原生方言(T3-1 / T3-2 落实现,此处只给端点与密钥约定)
     "anthropic": ProviderSpec(
         base_url="https://api.anthropic.com",

@@ -19,8 +19,9 @@ agent:
   #   keep_recent_turns: 2        # 最近 N 轮(user 消息 / 工具轮)保留原文
   #   tool_result_max_chars: 8000 # 超长工具结果截断为「头部 + 尾部 + 句柄」
 
-# 模型层:provider 即方言选择;OpenAI 兼容系(openai/deepseek/qwen/moonshot/glm/ollama)
-# 共享同一基类 providers/_openai_compat.py,原生方言为 anthropic / gemini。
+# 模型层:provider 即方言选择;OpenAI 兼容系(openai/deepseek/qwen/moonshot/glm/ollama/
+# volcengine=豆包/hunyuan=混元/minimax/baichuan/stepfun=阶跃)共享同一基类
+# providers/_openai_compat.py,原生方言为 anthropic / gemini——换厂商只改这两行。
 model:
   provider: ollama                # 本机 Ollama,零 API 成本(T0-5)
   model: qwen3:14b
