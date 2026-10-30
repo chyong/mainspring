@@ -1,0 +1,13 @@
+# 示例价格表(美元 / 百万 token),仅用于本地演示与成本口径验证;调价请以厂商官网为准。
+model,input_per_1m,output_per_1m,cache_read_per_1m,cache_write_per_1m
+gpt-4o,2.5,10,1.25,2.5
+gpt-4o-mini,0.15,0.6,0.075,0
+deepseek-chat,0.27,1.10,0.07,0
+deepseek-reasoner,0.55,2.19,0.14,0
+claude-sonnet-4-20250514,3,15,0.3,3.75
+claude-haiku-4-5,1,5,0.1,1.25
+gemini-2.5-flash,0.3,0.6,0.075,0
+qwen-plus,0.4,0.8,0,0
+glm-4.7,0.6,2.2,0,0
+moonshot-v1-8k,1.68,1.68,0,0
+qwen3:14b,0,0,0,0

@@ -6,7 +6,13 @@ license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
     "mainspring",
+    "opentelemetry-api>=1.27,<2",
+    "opentelemetry-sdk>=1.27,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.27,<2",
 ]
+
+[project.scripts]
+mainspring-replay = "mainspring_otel.replay:main"
 
 [tool.uv.sources]
 mainspring = { workspace = true }
