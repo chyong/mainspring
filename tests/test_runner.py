@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator
 
 import pytest
 from mainspring.agent import Agent, SkillSource, StaticSkill
-from mainspring.errors import ModelAPIError, SessionBusy
+from mainspring.errors import ModelAPIError, SessionBusy, UnsupportedCapability
 from mainspring.model import (
     ChatModel,
     ModelProfile,
@@ -19,6 +19,7 @@ from mainspring.model import (
     Provider,
     StreamEvent,
     TestModel,
+    ToolCallDelta,
 )
 from mainspring.runner import RunConfig, Runner, RunResult
 from mainspring.session import MemoryCheckpoint, MemoryStore, Session
@@ -441,3 +442,126 @@ async def test_list_input_and_parent_run_id() -> None:
     assert model.calls[0].messages[-1].text_content() == "explicit"
     assert sink.events[0].parent_run_id == "parent-run"
     assert incoming[0].id == "in-1"
+
+
+class NoFinishFrameModel(ChatModel):
+    """模拟省略 finish 帧的兼容端点:首轮下发 tool_call 分片,次轮纯文本。"""
+
+    def __init__(self) -> None:
+        super().__init__(
+            profile=ModelProfile(model="nofinish", context_window=8192, supports_tools=True),
+            provider=Provider(name="stub"),
+        )
+        self.turns = 0
+
+    async def chat(
+        self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
+    ) -> ModelResponse:  # pragma: no cover - 本类只用于流式路径
+        raise AssertionError("本用例只走 stream")
+
+    async def stream(
+        self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
+    ) -> AsyncIterator[StreamEvent]:
+        self.turns += 1
+        if self.turns == 1:
+            yield StreamEvent(
+                type="tool_call",
+                tool_call=ToolCallDelta(index=0, id="c1", name="echo", arguments='{"text":"hi"}'),
+            )
+            return
+        yield StreamEvent(type="text", text="完成")
+
+
+def _echo_tool() -> Tool:
+    @tool
+    def echo(text: str) -> str:
+        """原样返回。"""
+        return text
+
+    return echo
+
+
+async def test_stream_tool_calls_survive_missing_finish_frame() -> None:
+    """F1:末帧缺失时工具调用不得被静默丢弃(§2.4 聚合器以聚合结果为准)。"""
+    sink = ListSink()
+    runner = Runner(sink=sink)
+    model = NoFinishFrameModel()
+    agent = _agent(model, tools=[_echo_tool()])
+
+    types: list[str] = []
+    async for event in runner.stream(agent, "调用 echo"):
+        types.append(event.type)
+
+    assert model.turns == 2  # 第一轮工具 → 第二轮收尾,循环没有被提前结束
+    assert "tool_call" in types
+    tool_event = sink.of_type("tool_call")[0]
+    assert tool_event.payload["name"] == "echo"
+    assert tool_event.payload["result"]["is_error"] is False
+    assert "hi" in tool_event.payload["result"]["content"]
+    assert sink.of_type("run_finished")[0].payload["finish_reason"] == "stop"
+
+
+async def test_tool_calls_with_truncated_finish_are_backfilled_not_dropped() -> None:
+    """F1:finish_reason 非 tool_calls 时工具不执行,但必须回填 is_error,不留悬空调用。"""
+    sink = ListSink()
+    runner = Runner(sink=sink)
+    model = TestModel(
+        [_response("", tool_calls=[_tool_call("echo", {"text": "hi"})], finish="length")]
+    )
+    agent = _agent(model, tools=[_echo_tool()])
+    session = runner.session("truncated")
+
+    result = await runner.run(agent, "调用 echo", session=session)
+
+    assert result.finish_reason == "stop"
+    assert len(model.calls) == 1  # 截断后不再追问,按 §2.4 length→stop 收尾
+    tool_event = sink.of_type("tool_call")[0]
+    assert tool_event.payload["result"]["is_error"] is True
+    assert "截断" in tool_event.payload["result"]["content"]
+
+    history = await session.load()
+    assistant = history[-2]
+    tool_message = history[-1]
+    assert assistant.tool_calls[0].id == "c1"
+    assert tool_message.role == "tool"
+    assert tool_message.tool_call_id == "c1"  # 每个 tool_call 都有对应 tool result
+    assert tool_message.tool_is_error is True
+
+
+async def test_profile_without_tool_support_rejects_tools_at_run_time() -> None:
+    """F2:能力降级守卫在运行路径生效,缺工具能力时明确报错而非撞 provider 500。"""
+    model = TestModel(
+        [_response("ok")],
+        profile=ModelProfile(model="no-tools", context_window=8192, supports_tools=False),
+    )
+    agent = _agent(model, tools=[_echo_tool()])
+
+    with pytest.raises(UnsupportedCapability):
+        await Runner(sink=ListSink()).run(agent, "hi")
+
+
+async def test_profile_soft_capabilities_are_downgraded_for_the_step() -> None:
+    """F2:并行工具 / reasoning 属软需求,降级后交本步实际使用。"""
+    model = TestModel(
+        [_response("ok")],
+        profile=ModelProfile(
+            model="serial-only",
+            context_window=8192,
+            supports_tools=True,
+            supports_parallel_tool_calls=False,
+            supports_reasoning=False,
+        ),
+    )
+    agent = Agent(
+        name="demo",
+        instructions="",
+        model=model,
+        model_settings=ModelSettings(parallel_tool_calls=True, reasoning_effort="high"),
+    )
+
+    result = await Runner(sink=ListSink()).run(agent, "hi")
+
+    assert result.finish_reason == "stop"
+    used = model.calls[0].settings
+    assert used.parallel_tool_calls is False
+    assert used.reasoning_effort is None

@@ -175,6 +175,8 @@ class StreamAggregator:
     """把 provider 流式增量聚合为完整 ModelResponse(1.4 SSE 边界 / 2.4)。
 
     容忍空 choices 帧(仅 usage)、finish_reason 中间帧为 null(以末帧为准)。
+    末帧完全缺失时按聚合结果推断(§2.4「以聚合结果为准」):有工具调用即
+    tool_calls,否则 stop——否则兼容端点省略 finish 帧时工具会被静默丢弃。
     """
 
     def __init__(self) -> None:
@@ -182,7 +184,7 @@ class StreamAggregator:
         self._thinking = ""
         self._calls: dict[int, _ToolCallBuilder] = {}
         self._usage = Usage()
-        self._finish: ModelFinishReason = "stop"
+        self._finish: ModelFinishReason | None = None
 
     def feed(self, event: StreamEvent) -> None:
         if event.type == "text" and event.text:
@@ -212,7 +214,15 @@ class StreamAggregator:
             thinking=self._thinking or None,
             tool_calls=calls,
         )
-        return ModelResponse(message=message, usage=self._usage, finish_reason=self._finish)
+        return ModelResponse(
+            message=message, usage=self._usage, finish_reason=self._resolved_finish(calls)
+        )
+
+    def _resolved_finish(self, calls: list[ToolCall]) -> ModelFinishReason:
+        """末帧缺失时按聚合结果推断;收到末帧则以末帧为准。"""
+        if self._finish is not None:
+            return self._finish
+        return "tool_calls" if calls else "stop"
 
 
 async def call_with_retry(
@@ -313,11 +323,12 @@ class TestModel(ChatModel):
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> AsyncIterator[StreamEvent]:
         response = self._next(messages, tools, settings)
+        # 规范序(§2.1):thinking → text → tool_calls,与真实 provider 的推送顺序一致
+        if response.message.thinking:
+            yield StreamEvent(type="thinking", thinking=response.message.thinking)
         text = response.message.text_content()
         for chunk in _chunk_text(text):
             yield StreamEvent(type="text", text=chunk)
-        if response.message.thinking:
-            yield StreamEvent(type="thinking", thinking=response.message.thinking)
         for index, call in enumerate(response.message.tool_calls):
             yield StreamEvent(
                 type="tool_call",

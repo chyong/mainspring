@@ -406,6 +406,62 @@ async def test_stream_malformed_frame_raises_invalid_response() -> None:
 
 
 @pytest.mark.asyncio
+async def test_stream_network_and_timeout_errors_are_mapped() -> None:
+    """流式首字节前失败与非流式同口径映射(ADR-003 降级判定依赖 error_type)。"""
+
+    def broken(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connect failed", request=request)
+
+    with pytest.raises(ModelAPIError) as excinfo:
+        async for _ in _model(broken).stream(
+            [Message(role="user", content="x")], [], ModelSettings()
+        ):
+            pass
+    assert excinfo.value.error_type == "server_error"
+    assert excinfo.value.retryable is True
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("read timed out", request=request)
+
+    with pytest.raises(ModelAPIError) as excinfo:
+        async for _ in _model(slow).stream(
+            [Message(role="user", content="x")], [], ModelSettings()
+        ):
+            pass
+    assert excinfo.value.error_type == "timeout"
+    assert excinfo.value.retryable is True
+
+
+@pytest.mark.asyncio
+async def test_max_tokens_falls_back_to_profile() -> None:
+    """§2.3 三层优先级:settings > Profile.max_output_tokens > 端默认。"""
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.clear()
+        captured.update(json.loads(request.content))
+        return _response(
+            {
+                "choices": [
+                    {"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+                ]
+            }
+        )
+
+    profile = ModelProfile(model="test-model", context_window=8192, max_output_tokens=512)
+    model = _model(handler, profile=profile)
+    await model.chat([Message(role="user", content="x")], [], ModelSettings())
+    assert captured["max_tokens"] == 512  # settings 未设置 → 用 profile
+
+    await model.chat([Message(role="user", content="x")], [], ModelSettings(max_output_tokens=64))
+    assert captured["max_tokens"] == 64  # settings 显式值优先
+
+    no_profile_cap = _model(handler)
+    await no_profile_cap.chat([Message(role="user", content="x")], [], ModelSettings())
+    assert "max_tokens" not in captured  # 两层都未设置 → 不下发,交 provider 默认
+
+
+@pytest.mark.asyncio
 async def test_stream_http_error_before_first_byte() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, json={"error": {"message": "rate limited"}})

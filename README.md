@@ -14,15 +14,15 @@ mainspring.yaml        # 配置切换层:换模型 / 存储 / 预算只改此文
 
 ## 状态
 
-M-1 工程化准备已完成(2026-10-30 验收;执行看板见 [agent-framework-implementation-plan.md](agent-framework-implementation-plan.md)):
+M-1 工程化准备 + M0 能跑 已完成(2026-10-30;执行看板见 [agent-framework-implementation-plan.md](agent-framework-implementation-plan.md)):
 
-- [x] T0-1 monorepo 骨架(uv workspace 单仓多包,core 与 extras 独立可发版)
-- [x] T0-2 质量门禁 CI(ruff / mypy strict / pytest 覆盖率 / import-linter / pip-audit)
-- [x] T0-3 公开 API 预算守卫
-- [x] T0-4 命名定稿与 ADR 决策集
-- [x] T0-5 本地验证环境(docker compose + Ollama)
+- [x] M-1:T0-1 monorepo 骨架 / T0-2 质量门禁 CI / T0-3 公开 API 预算守卫 / T0-4 命名与 ADR / T0-5 本地验证环境
+- [x] M0:词汇表 v1 / ChatModel / Provider / OpenAI 兼容基类 / 工具系统 / Runner 循环 / Session 与 Tracing / run_sync / quickstart / 红线守卫 / 配置装载(T1-1 ~ T1-11)
 
-下一阶段 M0(能跑)待启动。
+门禁:212 用例全绿、core 覆盖率 100%、ruff + mypy strict + import-linter 零告警;quickstart 已在本机 Ollama(零 API key)真机跑通。
+待补:云端三家(DeepSeek / Qwen / GLM 或 OpenAI)真机冒烟与「换三家只改 yaml」实调用,需有 API key 的环境复跑(见看板 M0 审计记录)。
+
+下一阶段 M1(能管)待启动。
 
 ## 开发
 

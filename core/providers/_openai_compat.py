@@ -13,7 +13,8 @@
 7. reasoning 字段按厂商键名表提取到 Message.thinking,用量 reasoning_tokens 进 Usage;
    thinking 默认不回传模型(T3-9),出站消息不带 reasoning 字段;
 8. HTTP 错误统一映射 ModelAPIError(error_type 决定可重试性,见 core/errors.py);
-9. 非流式调用包 `call_with_retry`(T1-2);流式首字节前失败直接上抛,中途失败不断点续传(v1);
+9. 非流式调用包 `call_with_retry`(T1-2);流式不重试,首字节前失败直接上抛,中途失败不断点
+   续传(v1)——两条路径的网络 / 超时异常统一映射为 ModelAPIError,error_type 供降级判定;
 10. 多模态 v1 仅图像输入:base64 Part 拼 data URL,url Part 直传。
 
 厂商薄配置(openai / deepseek / qwen / moonshot / glm / ollama)只提供默认模型、
@@ -84,26 +85,32 @@ class OpenAICompatibleModel(ChatModel):
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> AsyncIterator[StreamEvent]:
         payload = self._build_payload(messages, tools, settings, stream=True)
-        async with (
-            self._client(settings) as client,
-            client.stream(
-                "POST", self._endpoint(), json=payload, headers=self._headers(settings)
-            ) as response,
-        ):
-            if response.status_code >= 400:
-                body = await response.aread()
-                raise self._http_error(response.status_code, body)
-            async for line in response.aiter_lines():
-                frame = line.strip()
-                if not frame or frame.startswith(":"):
-                    continue  # 空行 / keepalive 注释行
-                if not frame.startswith("data:"):
-                    continue  # event: / id: 等 SSE 控制行
-                data = frame[len("data:") :].strip()
-                if data == "[DONE]":
-                    break
-                for event in self._parse_stream_frame(data):
-                    yield event
+        try:
+            async with (
+                self._client(settings) as client,
+                client.stream(
+                    "POST", self._endpoint(), json=payload, headers=self._headers(settings)
+                ) as response,
+            ):
+                if response.status_code >= 400:
+                    body = await response.aread()
+                    raise self._http_error(response.status_code, body)
+                async for line in response.aiter_lines():
+                    frame = line.strip()
+                    if not frame or frame.startswith(":"):
+                        continue  # 空行 / keepalive 注释行
+                    if not frame.startswith("data:"):
+                        continue  # event: / id: 等 SSE 控制行
+                    data = frame[len("data:") :].strip()
+                    if data == "[DONE]":
+                        break
+                    for event in self._parse_stream_frame(data):
+                        yield event
+        except httpx.TimeoutException as exc:
+            # 与非流式同口径映射(§errors):ADR-003 的「首字节前失败可降级」依赖 error_type
+            raise self._timeout_error() from exc
+        except httpx.HTTPError as exc:
+            raise self._network_error(exc) from exc
 
     # -------------------------------------------------------------- 单次调用
 
@@ -175,7 +182,8 @@ class OpenAICompatibleModel(ChatModel):
         optional: dict[str, Any] = {
             "temperature": settings.temperature,
             "top_p": settings.top_p,
-            "max_tokens": settings.max_output_tokens,
+            # 三层优先级(§2.3):settings > Profile.max_output_tokens > provider 端默认
+            "max_tokens": settings.max_output_tokens or self.profile.max_output_tokens,
             "stop": settings.stop or None,
             "seed": settings.seed,
             "tool_choice": settings.tool_choice,

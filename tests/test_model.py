@@ -181,13 +181,28 @@ def test_stream_aggregator_merges_fragments() -> None:
     assert response.finish_reason == "tool_calls"
 
 
-def test_stream_aggregator_defaults_and_generated_call_id() -> None:
-    aggregator = StreamAggregator()
-    aggregator.feed(StreamEvent(type="tool_call", tool_call=ToolCallDelta(index=2, name="t")))
-    response = aggregator.result()
-    assert response.finish_reason == "stop"  # 无 finish 帧 / null 中间帧 → stop
-    assert response.message.tool_calls[0].id
+def test_stream_aggregator_infers_finish_without_final_frame() -> None:
+    # 兼容端点省略 finish 帧(§2.4「以聚合结果为准」):有工具调用 → tool_calls,否则 stop
+    with_calls = StreamAggregator()
+    with_calls.feed(StreamEvent(type="tool_call", tool_call=ToolCallDelta(index=2, name="t")))
+    response = with_calls.result()
+    assert response.finish_reason == "tool_calls"
+    assert response.message.tool_calls[0].id  # 缺 id 补生成
     assert response.message.thinking is None
+
+    text_only = StreamAggregator()
+    text_only.feed(StreamEvent(type="text", text="hi"))
+    assert text_only.result().finish_reason == "stop"
+
+
+def test_stream_aggregator_keeps_explicit_final_frame() -> None:
+    # 收到末帧则以末帧为准:显式 stop 不因存在 tool_call 分片被改写(未执行回填由 Runner 负责)
+    aggregator = StreamAggregator()
+    aggregator.feed(
+        StreamEvent(type="tool_call", tool_call=ToolCallDelta(index=0, id="c1", name="t"))
+    )
+    aggregator.feed(StreamEvent(type="finish", finish_reason="stop"))
+    assert aggregator.result().finish_reason == "stop"
 
 
 @pytest.mark.asyncio
@@ -238,9 +253,14 @@ async def test_test_model_stream_aggregates_to_same_response() -> None:
     )
     model = TestModel([scripted])
     aggregator = StreamAggregator()
+    order: list[str] = []
     async for event in model.stream([Message(role="user", content="x")], [], ModelSettings()):
+        order.append(event.type)
         aggregator.feed(event)
     assert aggregator.result() == scripted
+    # 规范序(§2.1):thinking → text → tool_calls → usage → finish
+    assert order[0] == "thinking"
+    assert order[-3:] == ["tool_call", "usage", "finish"]
 
 
 def test_chat_model_is_abstract() -> None:

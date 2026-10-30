@@ -8,6 +8,10 @@ T1-6 落地(§2.4 / §2.11;M1 红线:循环体冻结,新能力走注册与事件
           run_failed);流式与非流式走同一循环,只差模型调用入口
     max_turns 超限优雅终态:finish_reason="max_turns"、RunResult 携带部分产出、不抛异常
     工具异常由 Tool.execute 收口为 is_error ToolResult,循环只负责回填,不炸 run
+    工具回填不变量(§2.2):每个 tool_call 必有对应 tool result——执行结果 / Hook deny 回填 /
+      终态非 tool_calls 时的「未执行」回填(_skipped_result),防悬空调用落库
+    provider 能力降级(§2.8)经 providers.base.apply_profile 在本层接线:硬需求缺 → 报错,
+      软需求(并行 / reasoning)→ 降级,不撞 provider 500
     预留工具执行前检查点位置:M1 的 HITL 挂起点(§2.6),M0 不实现
 
 默认内存三件套(MemoryCheckpoint / ConsoleSink / MemoryStore)构造体内实例化,
@@ -27,11 +31,13 @@ from typing import Any, cast
 
 from .agent import Agent
 from .model import ModelSettings, StreamAggregator
+from .providers.base import apply_profile
 from .session import MemoryCheckpoint, MemoryStore, RunCheckpoint, Session, SessionStore
-from .tool import ToolRegistry
+from .tool import TOOL_RESULT_CLOSE, TOOL_RESULT_OPEN, ToolRegistry
 from .tracing import ConsoleSink, TracingSink
 from .types import (
     Message,
+    ModelFinishReason,
     ModelResponse,
     RunConfig,
     RunContext,
@@ -267,6 +273,11 @@ class Runner:
 
             registry = _build_registry(agent)
             settings = agent.model_settings or agent.model.settings
+            # 能力降级守卫(§2.8 / T1-3):硬需求(工具)缺 → UnsupportedCapability;
+            # 软需求(并行工具 / reasoning)→ 降级,交回本步实际使用的 spec 与 settings
+            specs, settings, _degradations = apply_profile(
+                agent.model.profile, tools=registry.specs, settings=settings
+            )
             system = await _build_system(
                 agent,
                 RunContext(
@@ -289,7 +300,7 @@ class Runner:
                 response = await self._invoke(
                     agent,
                     _build_prompt(system, conversation),
-                    registry.specs,
+                    specs,
                     settings,
                     emitter,
                     streaming,
@@ -299,11 +310,19 @@ class Runner:
                 conversation.append(assistant)
                 last_assistant = assistant
 
-                if response.finish_reason == "tool_calls" and assistant.tool_calls:
+                if assistant.tool_calls:
+                    # §2.2 不变量:assistant 消息内每个 tool_call 最终都有对应 tool result 消息。
+                    # 终态非 tool_calls(截断 / 内容过滤)时工具不执行,但仍回填「未执行」错误结果——
+                    # 悬空调用若随会话落库,下一轮请求会被严格端点(如 Anthropic)拒绝。
+                    executed = response.finish_reason == "tool_calls"
                     for call in assistant.tool_calls:
                         # M1 HITL 挂起点:此处将按 HookVerdict.require_approval 检查快照 /
                         # 挂起等待审批(T2-7);M0 直接执行,循环结构不变。
-                        result = await registry.execute(call)
+                        result = (
+                            await registry.execute(call)
+                            if executed
+                            else _skipped_result(call, response.finish_reason)
+                        )
                         await emitter.emit(
                             "tool_call",
                             {
@@ -313,7 +332,8 @@ class Runner:
                             },
                         )
                         conversation.append(_tool_message(result, call, run_id, len(conversation)))
-                    continue
+                    if executed:
+                        continue
 
                 finish_reason = model_to_run_finish_reason(response.finish_reason)
                 return await self._finish(emitter, run_id, usage, assistant, finish_reason)
@@ -429,6 +449,22 @@ def _tool_message(result: ToolResult, call: ToolCall, run_id: str, index: int) -
         tool_is_error=result.is_error,
         tool_untrusted=result.untrusted,
         tool_handle=result.handle,
+    )
+
+
+def _skipped_result(call: ToolCall, finish_reason: ModelFinishReason) -> ToolResult:
+    """模型终态非 tool_calls 时,给未执行的调用补一条 is_error 回填(§2.2 不变量)。"""
+    reason = (
+        "输出被 max_tokens 截断,参数可能不完整"
+        if finish_reason == "length"
+        else f"模型终态为 {finish_reason},本次调用未进入执行"
+    )
+    return ToolResult(
+        call_id=call.id,
+        content=(
+            f"{TOOL_RESULT_OPEN}\n未执行:{reason};如需该结果请重新发起调用。\n{TOOL_RESULT_CLOSE}"
+        ),
+        is_error=True,
     )
 
 

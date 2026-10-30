@@ -4,7 +4,9 @@
 core 第三方依赖仅 pydantic + httpx(T0-1 红线);provider SDK 一律懒加载;
 编排 / MCP / 会话后端 / OTel 均为 extras/ 下的独立外挂,可整体移除。
 
-当前为 T0-1 monorepo 骨架,各模块由后续卡片填充(归属为 2026-10-30 六轮终审定稿):
+M0 已落地(2026-10-30):核心模块按下述归属填充完毕,词汇表 / 模型层 / 工具 / 循环 /
+会话与追踪 / 配置装配均可用;M1 起在这些接缝上加管控能力(循环体冻结)。
+各模块归属(2026-10-30 六轮终审定稿):
 
     types.py     统一词汇表:Message / Usage / RunEvent / 工具三件套 / HookVerdict /
                  PendingCall / RunSnapshot / RunConfig / RunContext(T1-1)
