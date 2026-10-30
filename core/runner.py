@@ -10,9 +10,12 @@ T1-6 落地(§2.4 / §2.11;M1 红线:循环体冻结,新能力走注册与事件
     工具异常由 Tool.execute 收口为 is_error ToolResult,循环只负责回填,不炸 run
     工具回填不变量(§2.2):每个 tool_call 必有对应 tool result——执行结果 / Hook deny 回填 /
       终态非 tool_calls 时的「未执行」回填(_skipped_result),防悬空调用落库
+    Hook 管道(T2-1,§2.2):每条调用先过 pre_tool_use 三态裁决(deny 短路、异常按 deny、
+      require_approval 挂起),执行后交 post_tool_use 观察;新增 Hook 只改 Agent.hooks,
+      循环体不动(M1 红线);裁决审计落 hook 事件
     provider 能力降级(§2.8)经 providers.base.apply_profile 在本层接线:硬需求缺 → 报错,
       软需求(并行 / reasoning)→ 降级,不撞 provider 500
-    预留工具执行前检查点位置:M1 的 HITL 挂起点(§2.6),M0 不实现
+    挂起 = 最后一步快照 + pending 集合(§2.6):审批通过 / 崩溃恢复复用同一条快照路径
 
 默认内存三件套(MemoryCheckpoint / ConsoleSink / MemoryStore)构造体内实例化,
 避免类定义期默认实例被所有 Runner 共享(§2.11 六轮终审注)。
@@ -26,12 +29,13 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 from .agent import Agent
 from .errors import AgentRunError
+from .hooks import HookPipeline
 from .model import ModelSettings, StreamAggregator
 from .providers.base import apply_profile
 from .session import MemoryCheckpoint, MemoryStore, RunCheckpoint, Session, SessionStore
@@ -41,6 +45,7 @@ from .types import (
     Message,
     ModelFinishReason,
     ModelResponse,
+    PendingCall,
     RunConfig,
     RunContext,
     RunEvent,
@@ -111,6 +116,20 @@ class _RunState:
     system: str
     max_turns: int
     cfg: RunConfig
+    hooks: HookPipeline = field(default_factory=HookPipeline)
+    suspended: bool = False  # 挂起后 Session 保持 active(§2.9),终态才 end_run
+
+
+class _SuspendRun(BaseException):
+    """挂起控制流(不是错误):继承 BaseException,绕过 run_failed 分支。
+
+    挂起点在工具执行前(§2.2 / §2.6):保存最后一步快照后抛出,由 _run / resume 收口为
+    status="pending" 的 RunResult;与 asyncio.CancelledError 同理——控制流不占异常词表。
+    """
+
+    def __init__(self, result: RunResult) -> None:
+        super().__init__("run 已挂起,等待审批")
+        self.result = result
 
 
 def _run_in_new_loop(coro: Coroutine[Any, Any, RunResult]) -> RunResult:
@@ -281,6 +300,17 @@ class Runner:
                 "approval_resolved",
                 {"call_id": call.id, "decision": "approve", "reason": reason},
             )
+            # 批准即执行并回填:快照成为唯一权威,恢复时该调用已有 tool 结果、不再重新裁决
+            # (§2.2「verdict 是时点决策,挂起/恢复不重跑 Hook」)
+            result = await _build_registry(agent).execute(call)
+            await emitter.emit(
+                "tool_call",
+                {"call_id": call.id, "name": call.name, "result": result.model_dump()},
+            )
+            snapshot.messages.append(_tool_message(result, call, run_id, len(snapshot.messages)))
+            await HookPipeline(agent.hooks).post(
+                call, result, _snapshot_context(run_id, snapshot, deps)
+            )
             snapshot.saved_at = time.time()
             if snapshot.pending:
                 await self.checkpoint.save_step(run_id, snapshot)
@@ -306,6 +336,11 @@ class Runner:
                 {"call_id": call.id, "decision": "deny", "reason": reason},
             )
             result = _denied_result(call, reason)
+            # 审批 deny 与 Hook deny 同貌:is_error 回填 + tool_call 审计事件(§2.4)
+            await emitter.emit(
+                "tool_call",
+                {"call_id": call.id, "name": call.name, "result": result.model_dump()},
+            )
             snapshot.messages.append(_tool_message(result, call, run_id, len(snapshot.messages)))
             snapshot.saved_at = time.time()
             if snapshot.pending:
@@ -396,6 +431,7 @@ class Runner:
         if session is not None and not session.is_active:
             session.begin_run()
         conversation = [message.model_copy(deep=True) for message in snapshot.messages]
+        suspended = False
         try:
             state = await self._prepare_state(
                 agent,
@@ -410,6 +446,7 @@ class Runner:
                 cfg=snapshot.config,
             )
             if state.last_assistant is not None and state.last_assistant.tool_calls:
+                # 已批准的调用已有 tool 结果 → 跳过;未考察的调用在此恢复后继续考察(§2.2)
                 await self._execute_calls(
                     state,
                     state.last_assistant,
@@ -417,10 +454,14 @@ class Runner:
                     finish_reason=None,
                 )
             return await self._loop(state, streaming=False)
+        except _SuspendRun as signal:
+            suspended = True
+            return signal.result
         finally:
             if session is not None:
                 await session.append(conversation)
-                session.end_run()
+                if not suspended:
+                    session.end_run()
 
     # ------------------------------------------------------------------ 循环
 
@@ -444,6 +485,7 @@ class Runner:
             collector=collector,
         )
         conversation: list[Message] = []
+        suspended = False
 
         if session is not None:
             session.begin_run()  # 并发互斥:挂起视作活跃由调用方保持,见 §2.9
@@ -470,6 +512,9 @@ class Runner:
                 cfg=resolved_cfg,
             )
             return await self._loop(state, streaming)
+        except _SuspendRun as signal:
+            suspended = True
+            return signal.result
         except Exception as exc:  # run_failed 只面向真异常(AgentRunError / ModelAPIError 等)
             await emitter.emit(
                 "run_failed",
@@ -483,7 +528,8 @@ class Runner:
             if session is not None:
                 # 终态统一 append 回 Session(幂等去重靠 Message.id,见 §2.9)
                 await session.append(conversation)
-                session.end_run()
+                if not suspended:
+                    session.end_run()  # 挂起视作活跃:审批 / TTL 收口前不得释放
 
     async def _prepare_state(
         self,
@@ -533,6 +579,7 @@ class Runner:
             system=system,
             max_turns=max_turns,
             cfg=cfg,
+            hooks=HookPipeline(agent.hooks),
         )
 
     async def _loop(self, state: _RunState, streaming: bool) -> RunResult:
@@ -588,34 +635,77 @@ class Runner:
         executed: bool,
         finish_reason: ModelFinishReason | None,
     ) -> None:
-        """执行尚未回填的 tool_call;恢复路径跳过已回填(deny)的调用。
+        """执行尚未回填的 tool_call:pre Hook 裁决 → 执行 → 回填 → post 观察。
 
-        M1 HITL 挂起点在此:按 HookVerdict.require_approval 挂起(T2-7,本卡只做恢复侧)。
+        挂起点在此(§2.2 / §2.6):任一调用 require_approval 即保存快照并抛出 _SuspendRun;
+        串行模式首个 require_approval 即挂起,其后未考察的调用恢复后继续考察(其 Hook 此时才跑,
+        verdict 是时点决策不重跑)。恢复路径跳过已有 tool 结果的调用(已批准 / 已拒绝同此)。
         """
         answered = {
             message.tool_call_id
             for message in state.conversation
             if message.role == "tool" and message.tool_call_id is not None
         }
+        ctx = _tool_context(state)
         for call in assistant.tool_calls:
             if call.id in answered:
                 continue
+            if not executed:
+                # 截断 / 内容过滤:不执行也不裁决(不变量只要求每个调用有回填)
+                await self._backfill(state, call, _skipped_result(call, finish_reason or "stop"))
+                continue
+
+            decision = await state.hooks.pre(call, ctx)
+            for audit in decision.audits:
+                await state.emitter.emit("hook", audit.payload())
+            if decision.requires_approval:
+                await self._suspend(state, [PendingCall(call=call, reason=decision.reason)])
             result = (
-                await state.registry.execute(call)
-                if executed
-                else _skipped_result(call, finish_reason or "stop")
+                _denied_result(call, decision.reason)
+                if decision.denied
+                else await state.registry.execute(call)
             )
+            await self._backfill(state, call, result)
+            if decision.allowed:
+                await state.hooks.post(call, result, ctx)
+
+    async def _backfill(self, state: _RunState, call: ToolCall, result: ToolResult) -> None:
+        """统一回填:tool_call 事件 + role="tool" 消息(执行 / deny / 未执行三来源同管道)。"""
+        await state.emitter.emit(
+            "tool_call",
+            {"call_id": call.id, "name": call.name, "result": result.model_dump()},
+        )
+        state.conversation.append(
+            _tool_message(result, call, state.run_id, len(state.conversation))
+        )
+
+    async def _suspend(self, state: _RunState, pending: list[PendingCall]) -> NoReturn:
+        """挂起:落最后一步快照 + pending 集合,发 approval_pending,抛控制流。"""
+        snapshot = RunSnapshot(
+            agent_name=state.agent.name,
+            session_id=state.session.session_id if state.session is not None else None,
+            messages=[message.model_copy(deep=True) for message in state.conversation],
+            step_id=state.step_count,
+            usage=state.usage,
+            pending=list(pending),
+            config=state.cfg,
+            status="pending",
+            saved_at=time.time(),
+        )
+        await self.checkpoint.save_step(state.run_id, snapshot)
+        for item in pending:
             await state.emitter.emit(
-                "tool_call",
-                {
-                    "call_id": call.id,
-                    "name": call.name,
-                    "result": result.model_dump(),
-                },
+                "approval_pending", {"call_id": item.call.id, "reason": item.reason}
             )
-            state.conversation.append(
-                _tool_message(result, call, state.run_id, len(state.conversation))
+        state.suspended = True
+        raise _SuspendRun(
+            RunResult(
+                run_id=state.run_id,
+                status="pending",
+                usage=state.usage,
+                pending=list(pending),
             )
+        )
 
     async def _finish(
         self,
@@ -672,6 +762,28 @@ def _build_registry(agent: Agent) -> ToolRegistry:
     for instance in agent.tools:
         registry.register(instance)
     return registry
+
+
+def _tool_context(state: _RunState) -> RunContext[Any]:
+    """Hook / 工具审计上下文:step_id 与 RunEvent 的 (step_id, seq) 同源(§2.11)。"""
+    return RunContext(
+        run_id=state.run_id,
+        deps=state.deps,
+        usage=state.usage,
+        session_id=state.session.session_id if state.session is not None else None,
+        step_id=state.step_count,
+    )
+
+
+def _snapshot_context(run_id: str, snapshot: RunSnapshot, deps: Any) -> RunContext[Any]:
+    """审批路径的上下文:执行态来自快照,不重建循环。"""
+    return RunContext(
+        run_id=run_id,
+        deps=deps,
+        usage=snapshot.usage,
+        session_id=snapshot.session_id,
+        step_id=snapshot.step_id,
+    )
 
 
 def _normalize_input(value: str | list[Message]) -> list[Message]:

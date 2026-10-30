@@ -103,7 +103,12 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "Session",
         "SessionStore",
     ],
-    "hooks": [],
+    "hooks": [
+        "Hook",
+        "HookAudit",
+        "HookDecision",
+        "HookPipeline",
+    ],
     "tracing": [
         "ConsoleSink",
         "TracingSink",

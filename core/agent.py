@@ -18,6 +18,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict
 
+from .hooks import Hook
 from .model import ChatModel, ModelSettings
 from .tool import Tool
 from .types import RunContext
@@ -48,8 +49,8 @@ class StaticSkill:
 class Agent(BaseModel):
     """Agent 声明(§2.11):运行时对象,不参与 yaml 反序列化(T1-11 装配器负责构建)。
 
-    hooks / guardrails / context_policy / output_type / allowed_tools 声明位由对应
-    能力卡(M1~M3)落地时加入,避免 M0 引入未消费字段。
+    guardrails / context_policy / output_type / allowed_tools 声明位由对应能力卡
+    (M1~M3)落地时加入,避免提前引入未消费字段。
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True, protected_namespaces=())
@@ -60,4 +61,5 @@ class Agent(BaseModel):
     model_settings: ModelSettings | None = None  # temperature 等的唯一声明位
     tools: list[Tool] = []
     skills: list[SkillSource] = []
+    hooks: list[Hook] = []  # T2-1:T2 工具级策略的唯一声明位(新增 Hook 不改循环体)
     max_turns: int = 20  # RunConfig.max_turns=None(未设置)时本值生效
