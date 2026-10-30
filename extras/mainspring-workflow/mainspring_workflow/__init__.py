@@ -1,6 +1,52 @@
-"""mainspring-workflow:图编排外挂(实现由 T4-2 落地,L 级硬骨头)。
+"""mainspring-workflow:图编排 / 多 agent 按需上(T4-2)。
 
-规划:条件节点、并行 fan-out + reducer 汇聚、supervisor、agents-as-tools 与 handoff;
-复用 core 的 Session / Hook / Tracing,不自建第二套;子 agent run 带 parent_run_id,
-Usage 沿链归集到根 run(§2.4)。先做 agents-as-tools(委托取结果),再做 handoff(控制权转移)。
+只复用 core 的 Runner / Session / Hook / Tracing,不另建第二套运行时:
+
+    from mainspring_workflow import Workflow, agent_as_tool, handoff_tool, Supervisor
+
+    wf = Workflow(runner=runner)
+    wf.add_agent(planner)
+    wf.add_agent(writer)
+    wf.add_function("review", lambda state: state["output"].upper())  # 或用条件边分流
+    result = await wf.run("写一段产品文案")
+    print(result.output, result.usage)
+
+设计小节:
+- 根 run 虚拟(`wf_<hex>`),子 run 用 `RunConfig.parent_run_id` 挂回根 → OTel 父子 / 用量归集;
+- fan-out 分支各拿浅拷贝 state,reducer 按声明顺序聚合,`max_concurrency` 默认 50;
+- agents-as-tools 是委托(结果回填),handoff 是控制权转移(调用者终答作废);
+- 子 agent 独立上下文:新鲜会话、只带自己的工具面。
 """
+
+from __future__ import annotations
+
+from .context import (
+    WorkflowContext,
+    WorkflowError,
+    WorkflowResult,
+    agent_as_tool,
+    current_context,
+    handoff_tool,
+    text_of,
+    with_tools,
+)
+from .graph import AgentNode, FunctionNode, NodeOutcome, ParallelNode, Workflow
+from .supervisor import Supervisor, SupervisorResult
+
+__all__ = [
+    "AgentNode",
+    "FunctionNode",
+    "NodeOutcome",
+    "ParallelNode",
+    "Supervisor",
+    "SupervisorResult",
+    "Workflow",
+    "WorkflowContext",
+    "WorkflowError",
+    "WorkflowResult",
+    "agent_as_tool",
+    "current_context",
+    "handoff_tool",
+    "text_of",
+    "with_tools",
+]
