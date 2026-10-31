@@ -14,26 +14,32 @@ mainspring.yaml        # 配置切换层:换模型 / 存储 / 预算只改此文
 
 ## 状态
 
-M-1 工程化准备 + M0 能跑 + M1 能管 + M2 能换 + M3 能长 已完成(2026-10-30;执行看板见 [agent-framework-implementation-plan.md](agent-framework-implementation-plan.md),变更明细见 [CHANGELOG.md](CHANGELOG.md)):
+M-1 工程化准备 + M0 能跑 + M1 能管 + M2 能换 + M3 能长 + M4 打磨发版 已完成(2026-10-30 ~ 2026-10-31,`v0.1.0` 已打 tag;执行看板见 [agent-framework-implementation-plan.md](agent-framework-implementation-plan.md),变更明细见 [CHANGELOG.md](CHANGELOG.md)):
 
 - [x] M-1:T0-1 monorepo 骨架 / T0-2 质量门禁 CI / T0-3 公开 API 预算守卫 / T0-4 命名与 ADR / T0-5 本地验证环境
 - [x] M0:词汇表 v1 / ChatModel / Provider / OpenAI 兼容基类 / 工具系统 / Runner 循环 / Session 与 Tracing / run_sync / quickstart / 红线守卫 / 配置装载(T1-1 ~ T1-11)
 - [x] M1:Hook 三态与白名单 / 输入输出护栏并行 fail-fast / 预算四件套 / TokenCounter / SQLite 会话后端与断点续跑 / HITL 审批挂起恢复 / 录制回放与 CI 禁网 / 错误分类表与并发限流(T2-1 ~ T2-10)
 - [x] M2:Anthropic 与 Gemini 原生方言 / 主备降级链 / 结构化输出三策略 / 流式聚合 / 并行工具 / 上下文压缩 / prompt cache 与用量口径 / reasoning 矩阵 / 评测 harness / 国内五家薄配置(T3-1 ~ T3-12)
 - [x] M3:MCP 工具源 / workflow 编排 / SQLite + Redis + Postgres 三会话后端 / OTel 事件转 span 与回放 / 外挂隔离 CI 矩阵 / 全外挂联合演示(T4-1 ~ T4-6)
+- [x] M4:mkdocs 文档站与自动 API 参考 / 三个场景示例(回放 + 真机 + 重录) / 版本与弃用策略 + 发布 workflow / 轻量性能基准 / v0.1.0 发布验收(T5-1 ~ T5-5)
 
-门禁:726 用例全绿、core 覆盖率 100%、ruff + mypy strict + import-linter(3 契约)零告警;CI 全程无外部 API 调用(全局禁网 + 本地录制夹具回放);quickstart / M1 两个示例 / prompt cache 与长会话示例均零 API key 可跑;文档站 `mkdocs build --strict` 与 API 参考漂移检查进 CI。
+门禁:734 用例全绿、core 覆盖率 100%、ruff + mypy strict + import-linter(3 契约)零告警;CI 全程无外部 API 调用(全局禁网 + 本地录制夹具回放);quickstart / M1 两个示例 / prompt cache 与长会话示例均零 API key 可跑;文档站 `mkdocs build --strict` 与 API 参考漂移检查进 CI。
 
 M1 的红线是**循环体冻结**:Hook / 护栏 / 预算 / HITL / 限流全部经 `Agent` 声明位与事件接入,`Runner._loop` 结构未变。
 M2 的红线是**Profile 能力降级全覆盖**:每一项能力标志都有「配错了会怎样」的用例——硬需求缺
 (`supports_tools` / `supports_vision`)在发请求前抛 `UnsupportedCapability`,软需求缺
 (并行工具 / reasoning)降级并留 warning;三方言跑同一份业务代码,工具参数与回答逐字一致。
 
+M3 的红线是**外挂零反向依赖**:core 不 import 任何外挂,外挂之间也互不 import(import-linter
+3 契约),CI 逐格卸载外挂后核心套件仍全绿;MCP 只做「装了就有」,卸载即消失。
+M4 的红线是**公开 API = 文档**:顶层 20 符号与 16 个模块 `__all__` 有快照守卫,
+`docs/api` 由注解生成并逐字比对,漂移即红。
+
 已知待补:云端真机冒烟(DeepSeek / Qwen / GLM / OpenAI / Anthropic / Gemini / 豆包 / 混元 /
 MiniMax)需有 API key 的环境复跑,`docs/reasoning-matrix.md` 的待补表逐行记录了各自
 「为什么值得单独跑」;本机已把 Ollama 与零密钥目标跑通。
 
-当前阶段 M4(打磨发版):文档站 / 示例套件 / 发布工程 / 性能基准 / v0.1.0。
+v0.1.0 已于 2026-10-31 本地打 tag(未推送);剩余云端真机冒烟(需 API key 的 8 项)清单见执行看板。
 
 ## 文档
 
@@ -102,6 +108,7 @@ uv sync    # 一键装齐(Python >= 3.11;uv 自动管理虚拟环境与 Python �
 ```bash
 uv run python scripts/smoke_reasoning.py                      # thinking 矩阵(T3-9)
 uv run python scripts/smoke_reasoning.py --write docs/reasoning-matrix.md
+uv run python scripts/smoke_mcp.py                            # 社区 MCP server 端到端(filesystem / fetch,T4-1)
 uv run python scripts/smoke_otel_jaeger.py                    # OTel → Jaeger 真机验收(T4-4)
 uv run python evals/run_eval.py --mode replay                  # 评测:功能集 + 对抗集(零 API,T3-10)
 ```

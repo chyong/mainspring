@@ -146,6 +146,12 @@ modules = [
     "mainspring.providers.moonshot",
     "mainspring.providers.glm",
     "mainspring.providers.ollama",
+    "mainspring.providers.volcengine",
+    "mainspring.providers.hunyuan",
+    "mainspring.providers.minimax",
+    "mainspring.providers.baichuan",
+    "mainspring.providers.stepfun",
     "mainspring.providers.anthropic",
     "mainspring.providers.gemini",
 ]
+# 名单漂移由 tests/test_provider_matrix.py 盯着:新增方言模块没进本契约即红

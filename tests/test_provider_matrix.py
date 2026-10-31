@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,7 @@ MATRIX = json.loads(
     (Path(__file__).parent / "fixtures" / "reasoning" / "matrix.json").read_text(encoding="utf-8")
 )
 DIALECTS: list[dict[str, Any]] = MATRIX["dialects"]
+ROOT = Path(__file__).resolve().parents[1]
 DOMESTIC = ["volcengine", "hunyuan", "minimax", "baichuan", "stepfun"]
 
 BASE_URL = "https://api.example.com/v1"
@@ -330,3 +332,26 @@ def test_default_profile_stays_conservative_for_domestic_vendors() -> None:
     assert profile.supports_json == "json_object"
     assert profile.supports_vision is False  # 百川默认不开视觉
     assert profile.supports_reasoning is False
+
+
+def test_every_dialect_module_is_under_the_independence_contract() -> None:
+    """新增方言模块必须进 import-linter 的独立契约,否则守卫有盲区(T3-12 审计补)。
+
+    契约名单是手写的配置,而「手写清单」的宿命是忘更新——T3-12 一次加了 5 家薄配置,
+    名单还停在 8 家。这条用例把清单与目录对齐:加文件不登记,立刻红。
+    """
+    from mainspring.providers import __path__ as providers_path
+
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    all_contracts = config["tool"]["importlinter"]["contracts"]
+    contracts = [c for c in all_contracts if c["type"] == "independence"]
+    dialect_contract = next(c for c in contracts if "providers" in c["name"])
+    declared = {name.rsplit(".", 1)[-1] for name in dialect_contract["modules"]}
+
+    # 目录里的方言模块 = 除包自身、基类与共享兼容层之外的全部
+    excluded = {"__init__", "base", "_openai_compat"}
+    on_disk = {
+        path.stem for path in Path(providers_path[0]).glob("*.py") if path.stem not in excluded
+    }
+    missing, extra = on_disk - declared, declared - on_disk
+    assert on_disk == declared, f"契约名单与目录不一致:缺 {missing},多 {extra}"

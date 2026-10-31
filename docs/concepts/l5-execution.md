@@ -67,7 +67,10 @@ if result.status == "pending":
 - 挂起 = 最后一步快照 + `pending` 集合;审批通过从快照重建循环,不重跑已执行的工具;
 - `resume` 接受 `running` / `pending` / `cancelled` 快照,但 `pending` 例外:未裁定的审批
   不能被绕过续跑;
-- 崩溃恢复与 HITL 共用 `RunCheckpoint` 底座;`shutdown()` 落最后一次快照后结束进程;
+- 崩溃恢复与 HITL 共用 `RunCheckpoint` 底座;`shutdown()` 会为每个在途 run 落最后一次快照并把
+  终态置 `cancelled`,重启后 `resume()` 从该快照续跑。**信号处理器要宿主自己挂**:框架不装
+  SIGTERM handler(不同宿主的事件循环 / 线程模型不同,库替宿主注册信号是越界),标准做法是
+  `signal.signal(SIGTERM, lambda *_: asyncio.create_task(runner.shutdown()))` 后再退出;
 - 审批拒绝与 Hook `deny` 走同一条回填管道,对模型同貌。
 
 细节见 [HITL 与审批](../guides/hitl.md)。
