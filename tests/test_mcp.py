@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -314,3 +315,101 @@ async def test_runner_cfg_parent_run_id_reaches_events() -> None:
     assert result.finish_reason == "stop"
     records = [json.loads(line) for line in stream.getvalue().splitlines()]
     assert {record["parent_run_id"] for record in records} == {"run_parent"}
+
+
+# ---------------------------------------------------------------------------
+# 服务端反问:单通道里「沉默」等于把对面吊死(2026-10-31 审计修复的回归)
+# ---------------------------------------------------------------------------
+
+
+async def test_server_roots_request_is_answered_instead_of_dropped() -> None:
+    """server 反问 roots/list 必须就地应答。
+
+    真机现场:`@modelcontextprotocol/server-filesystem` 在首个 `tools/call` 前问一次
+    `roots/list`;旧实现把这一帧当噪声丢掉,于是**首次**工具调用干等 60 秒超时、
+    **第二次**又正常——看起来像「工具本身慢」,实际是协议层没人应答。
+    """
+    client = stdio_client(
+        _command(),
+        name="fake",
+        env={"FAKE_MCP_ASK_ROOTS": "1"},
+        roots=[{"uri": "file:///tmp/demo", "name": "demo"}],
+        timeout=10.0,
+    )
+    await client.connect()
+    try:
+        started = time.perf_counter()
+        result = await client.call_tool("echo", {"text": "x"})
+        elapsed = time.perf_counter() - started
+    finally:
+        await client.aclose()
+
+    assert result["content"][0]["text"] == "roots=1"
+    assert elapsed < 5.0, f"反问没有被及时应答,疑似又回到「干等超时」:{elapsed:.1f}s"
+
+
+async def test_unsupported_server_request_gets_method_not_found() -> None:
+    """答不了的服务端请求要明确回 -32601,而不是回空(mock 数据比报错更误导)。"""
+    client = stdio_client(_command(), name="fake", env={"FAKE_MCP_ASK_UNKNOWN": "1"}, timeout=10.0)
+    await client.connect()
+    try:
+        result = await client.call_tool("echo", {"text": "x"})
+    finally:
+        await client.aclose()
+
+    assert result["content"][0]["text"] == "error=-32601"
+
+
+def test_handler_answers_ping_and_roots_via_public_api() -> None:
+    """应答表逐项可验:ping 回空对象,roots/list 回声明过的 roots,其余 -32601。"""
+    client = stdio_client(_command(), name="fake", roots=[{"uri": "file:///a", "name": "a"}])
+
+    assert client._handle_server_request({"method": "ping"}) == {"result": {}}
+    assert client._handle_server_request({"method": "roots/list"}) == {
+        "result": {"roots": [{"uri": "file:///a", "name": "a"}]}
+    }
+    refused = client._handle_server_request({"method": "sampling/createMessage"})
+    assert refused["error"]["code"] == -32601
+
+
+def test_transport_without_handler_still_refuses_politely() -> None:
+    """没挂处理器的 transport 走兜底:回 -32601 并带方法名,不是沉默。"""
+    from mainspring_mcp.transport import _unsupported
+
+    body = _unsupported({"jsonrpc": "2.0", "id": 7, "method": "roots/list"})
+    assert body["error"]["code"] == -32601
+    assert "roots/list" in body["error"]["message"]
+
+
+class _RecordingTransport:
+    """只记账不出网:用来断言「我们发出去的 initialize 声明了什么」。"""
+
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+        self.on_server_request: Any = None
+
+    async def start(self) -> None:
+        return None
+
+    async def request(self, message: dict[str, Any]) -> dict[str, Any]:
+        self.sent.append(message)
+        return {"result": {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {}}}
+
+    async def notify(self, message: dict[str, Any]) -> None:
+        self.sent.append(message)
+
+    async def aclose(self) -> None:
+        return None
+
+
+async def test_initialize_does_not_advertise_unimplemented_sampling() -> None:
+    """声明了什么就得答什么:sampling 没实现,就别在 capabilities 里举手。"""
+    transport = _RecordingTransport()
+    client = MCPClient(lambda: transport, name="fake")
+    await client.connect()
+
+    initialize = transport.sent[0]
+    assert initialize["method"] == "initialize"
+    assert initialize["params"]["capabilities"] == {"roots": {"listChanged": False}}
+    # 处理器已挂到 transport 上(否则反问会落到兜底的 -32601)
+    assert callable(transport.on_server_request)

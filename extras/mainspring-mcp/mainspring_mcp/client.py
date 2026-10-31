@@ -6,6 +6,10 @@
     tools/list                               工具发现(支持 cursor 分页)
     tools/call                               工具调用(content / isError / structuredContent)
 
+**反方向也要答**:服务端会主动问 client(`roots/list` / `ping`,以及需要显式声明才来的
+`sampling/createMessage`)。`roots/list` 回当前声明的 roots(默认空表),`ping` 回 `{}`,
+其余一律 `-32601`——沉默会让对面等到超时(2026-10-31 审计实测,见 `transport.py` 第 5 条)。
+
 连接生命周期(设计小节的核心结论):
 
 - MCP session 与 transport 同生共死:transport 断开 = session 消失,client 下次请求时
@@ -53,11 +57,14 @@ class MCPClient:
         name: str = "mcp",
         timeout: float = 60.0,
         reconnect: bool = True,
+        roots: Sequence[Mapping[str, str]] = (),
     ) -> None:
         self._transport_factory = transport_factory
         self.name = name
         self.timeout = timeout
         self.reconnect = reconnect
+        # 上报给 server 的 roots(空表 = 「我不暴露目录」,不是「我没实现」)
+        self.roots: tuple[dict[str, str], ...] = tuple(dict(root) for root in roots)
         self._transport: Transport | None = None
         self._ids = itertools.count(1)
         self._closed = False
@@ -75,7 +82,8 @@ class MCPClient:
             "initialize",
             {
                 "protocolVersion": _PROTOCOL_VERSION,
-                "capabilities": {"roots": {"listChanged": False}, "sampling": {}},
+                # 只声明我们真会答的能力:声明 sampling 却不实现,server 一开口就撞 -32601
+                "capabilities": {"roots": {"listChanged": False}},
                 "clientInfo": {"name": self.name, "version": _CLIENT_VERSION},
             },
         )
@@ -87,12 +95,35 @@ class MCPClient:
     async def _start_transport(self) -> None:
         transport = self._transport_factory()
         self._transport = transport
+        # 把「怎么答服务端请求」交给 transport 的读循环:它才知道手里这一帧是不是反问。
+        # 自定义 transport 若不支持反问则不挂,由它自己兜底(不强制实现)。
+        if hasattr(transport, "on_server_request"):
+            transport.on_server_request = self._handle_server_request  # type: ignore[attr-defined]
         try:
             await transport.start()
         except Exception:
             self._transport = None
             await transport.aclose()
             raise
+
+    def _handle_server_request(self, frame: dict[str, Any]) -> dict[str, Any]:
+        """服务端反问的应答表:只答我们真能答的,其余明确 -32601。
+
+        为什么不像「一律回空」那样偷懒:`roots/list` 回空表是「我没有暴露目录」的**真实**
+        语义,而 `sampling/createMessage` 回空会被对面当成「模型返回了空内容」。能力没实现
+        就说没实现,别制造假数据。
+        """
+        method = frame.get("method")
+        if method == "ping":
+            return {"result": {}}
+        if method == "roots/list":
+            return {"result": {"roots": [dict(root) for root in self.roots]}}
+        return {
+            "error": {
+                "code": -32601,
+                "message": f"mainspring-mcp 不支持服务端请求:{method}",
+            }
+        }
 
     async def aclose(self) -> None:
         self._closed = True
@@ -210,7 +241,8 @@ class MCPClient:
             "initialize",
             {
                 "protocolVersion": _PROTOCOL_VERSION,
-                "capabilities": {"roots": {"listChanged": False}, "sampling": {}},
+                # 只声明我们真会答的能力:声明 sampling 却不实现,server 一开口就撞 -32601
+                "capabilities": {"roots": {"listChanged": False}},
                 "clientInfo": {"name": self.name, "version": _CLIENT_VERSION},
             },
         )
@@ -226,13 +258,14 @@ def stdio_client(
     cwd: str | None = None,
     timeout: float = 60.0,
     reconnect: bool = True,
+    roots: Sequence[Mapping[str, str]] = (),
 ) -> MCPClient:
     """stdio MCP client 便捷构造(远程 / 本地 server 同为一条命令行)。"""
 
     def factory() -> Transport:
         return StdioTransport(command, env=env, cwd=cwd)
 
-    return MCPClient(factory, name=name, timeout=timeout, reconnect=reconnect)
+    return MCPClient(factory, name=name, timeout=timeout, reconnect=reconnect, roots=roots)
 
 
 def http_client(
@@ -242,13 +275,14 @@ def http_client(
     headers: Mapping[str, str] | None = None,
     timeout: float = 60.0,
     reconnect: bool = True,
+    roots: Sequence[Mapping[str, str]] = (),
 ) -> MCPClient:
     """Streamable HTTP MCP client 便捷构造。"""
 
     def factory() -> Transport:
         return HttpTransport(url, headers=headers)
 
-    return MCPClient(factory, name=name, timeout=timeout, reconnect=reconnect)
+    return MCPClient(factory, name=name, timeout=timeout, reconnect=reconnect, roots=roots)
 
 
 class _timeout:

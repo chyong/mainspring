@@ -4,14 +4,21 @@
 
 1. **传输只负责一收一发,不持有会话状态**:`request(message)` 发一条 JSON-RPC 并返回
    `id` 匹配的那条响应;协议握手、重连、超时全部由 `client.py` 管——transport 保持
-   可替换,stdio 与 HTTP 两条路径共用同一套 client 逻辑;
+   可替换,stdio 与 HTTP 两条路径共用同一套 client 逻辑;但**服务端发起的请求必须就地问答**
+   (见 5),这一条没法上移给 client:单通道里读循环在 transport 手上;
 2. **stdio 用换行分隔 JSON**(MCP 规范),不是 LSP 的 Content-Length 头;stderr 异步
    收集尾部文本,子进程崩溃时能把原因带进异常消息;
 3. **Streamable HTTP 同时接受 JSON 与 SSE 响应**:服务端可回 `application/json`,
    也可回 `text/event-stream`(逐事件 `data:`),两种都按 JSON-RPC `id` 匹配;
 4. 连接生命周期与 session 的关系:**MCP session 绑定 transport**,transport 死了就等于
    session 没了;`client` 在传输错误时重建 transport 并重新 initialize,超时不重连
-   (超时的那次调用可能已经产生副作用,重放不安全)。
+   (超时的那次调用可能已经产生副作用,重放不安全);
+5. **服务端请求(带 `method` 且带 `id`)必须应答,不能当噪声丢掉**:MCP 不是单向管道,
+   server 会反问 client(`roots/list` / `sampling/createMessage` / `ping`)。丢掉的下场是
+   「对面在等回答,我们在等响应」——2026-10-31 审计实测:@modelcontextprotocol/server-filesystem
+   在首次 `tools/call` 前问一次 `roots/list`,旧实现直接丢帧,于是每次首个工具调用都要
+   干等 60 秒超时,而**第二个调用又正常**,看起来像「工具本身慢」而不是协议 bug。
+   没有 `id` 的帧才是通知(`notifications/*`),按规范丢弃即可。
 """
 
 from __future__ import annotations
@@ -21,12 +28,31 @@ import json
 import os
 import shutil
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 import httpx
 
-__all__ = ["HttpTransport", "MCPTransportError", "StdioTransport", "Transport"]
+__all__ = [
+    "HttpTransport",
+    "MCPTransportError",
+    "ServerRequestHandler",
+    "StdioTransport",
+    "Transport",
+]
+
+# 服务端请求处理器的返回体:直接给 {"result": ...} 或 {"error": {...}},由 transport 补 id
+ServerRequestHandler = Callable[[dict[str, Any]], dict[str, Any]]
+
+
+def _unsupported(frame: dict[str, Any]) -> dict[str, Any]:
+    """未挂处理器时的兜底:明确回 -32601,而不是沉默。"""
+    return {
+        "error": {
+            "code": -32601,
+            "message": f"未实现的服务端请求:{frame.get('method')}",
+        }
+    }
 
 
 class MCPTransportError(RuntimeError):
@@ -55,12 +81,15 @@ class StdioTransport:
         *,
         env: Mapping[str, str] | None = None,
         cwd: str | None = None,
+        on_server_request: ServerRequestHandler | None = None,
     ) -> None:
         if not command:
             raise ValueError("stdio transport 需要非空的启动命令")
         self.command = list(command)
         self.env = dict(env or {})
         self.cwd = cwd
+        # client 在 _start_transport 里挂上;未挂时兜底回 -32601,永不沉默
+        self.on_server_request: ServerRequestHandler | None = on_server_request
         self._process: asyncio.subprocess.Process | None = None
         self._stderr_task: asyncio.Task[None] | None = None
         self._stderr_tail: list[str] = []
@@ -94,11 +123,35 @@ class StdioTransport:
 
     async def request(self, message: dict[str, Any]) -> dict[str, Any] | None:
         await self._write(message)
+        expected = message.get("id")
         while True:
-            response = await self._read()
-            if response.get("id") != message.get("id"):
-                continue  # 通知 / 其它请求的响应:stdio 单通道,按 id 丢弃
-            return response
+            frame = await self._read()
+            if "method" in frame:
+                # 服务端发起的请求 / 通知:单通道,必须就地问答(通知无 id 自然丢弃)
+                await self._serve(frame)
+                continue
+            if frame.get("id") != expected:
+                continue  # 别的调用的迟到响应:按 id 丢弃
+            return frame
+
+    async def _serve(self, frame: dict[str, Any]) -> None:
+        """应答服务端请求:有 id 必须回,没有 id 是通知(按规范丢弃)。
+
+        沉默的代价是双向死等(见模块 docstring 第 5 条),所以连处理器抛异常都要回一帧
+        -32603——宁可让对面看到「这个能力不支持」,也不能让它挂在那里等超时。
+        """
+        request_id = frame.get("id")
+        if request_id is None:
+            return
+        handler = self.on_server_request
+        if handler is None:
+            body = _unsupported(frame)
+        else:
+            try:
+                body = handler(frame)
+            except Exception as exc:
+                body = {"error": {"code": -32603, "message": f"处理服务端请求失败:{exc}"}}
+        await self._write({"jsonrpc": "2.0", "id": request_id, **body})
 
     async def notify(self, message: dict[str, Any]) -> None:
         await self._write(message)
@@ -164,7 +217,13 @@ class StdioTransport:
 
 
 class HttpTransport:
-    """Streamable HTTP 传输:POST JSON-RPC,响应可为 JSON 或 SSE;支持 Mcp-Session-Id。"""
+    """Streamable HTTP 传输:POST JSON-RPC,响应可为 JSON 或 SSE;支持 Mcp-Session-Id。
+
+    已知限制(与 stdio 的差别,如实记下而不是假装对称):stdio 是**全双工长连接**,
+    服务端请求能就地回一帧;HTTP 这边一个 `request()` 只有一次 POST 的响应通道,
+    SSE 里若夹带服务端请求,只能记下来当作「未支持的能力」——所以 client 在 initialize
+    里**不再声明 `sampling`**,少一个声明就少一次被反问的机会。
+    """
 
     def __init__(
         self,
@@ -173,6 +232,7 @@ class HttpTransport:
         headers: Mapping[str, str] | None = None,
         client: httpx.AsyncClient | None = None,
         protocol_version: str = "2024-11-05",
+        on_server_request: ServerRequestHandler | None = None,
     ) -> None:
         self.url = url
         self.headers = dict(headers or {})
@@ -180,6 +240,7 @@ class HttpTransport:
         self._owns_client = client is None
         self.session_id: str | None = None
         self.protocol_version = protocol_version
+        self.on_server_request = on_server_request
 
     async def start(self) -> None:
         if self._client is None:

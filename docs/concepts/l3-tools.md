@@ -64,3 +64,29 @@ result = await registry.execute(tool_call)
 
 外挂(如 `mainspring-mcp`)向同一张注册表注册工具——这是「工具源可插拔」的唯一接口。
 写工具时的取舍与反模式见[工具设计纪律](../guides/tool-design.md)。
+
+## 外部工具源(MCP 外挂)
+
+装了 `mainspring-mcp` 就能把社区 MCP server 的工具注册进同一张表,core 对 MCP 零感知:
+
+```python
+from mainspring_mcp import register_mcp_tools, stdio_client
+
+client = stdio_client(["npx", "-y", "@modelcontextprotocol/server-filesystem", "."],
+                      name="filesystem")
+await client.connect()
+await register_mcp_tools(registry, client)   # 工具名带前缀:filesystem__read_file
+```
+
+三个容易被忽略的口径:
+
+- **前缀消歧**:多个 server 都可能叫 `read_file`,注册时统一加 `<server>__` 前缀;
+- **崩溃与超时都转 `is_error`**:server 进程退出后 client 重建 transport 并重新握手,
+  下一次调用自动恢复;超时**不重放**(慢调用可能已有副作用);
+- **服务端反问必须应答**:MCP 不是单向管道,server 会问 `roots/list` / `ping`。client 会
+  就地应答(roots 默认回空表),答不了的回 `-32601`。**沉默的代价是双向死等**——
+  文件系统 server 在首次 `tools/call` 前问一次 `roots/list`,不应答就会一直等到超时,
+  表现为「第一个工具调用特别慢、后面又正常」。
+
+真机复现:`uv run python scripts/smoke_mcp.py`(filesystem + fetch,零 API key);
+协议取舍见 [ADR-011](../adr/ADR-011-orchestration-and-mcp.md)。
