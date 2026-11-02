@@ -1,4 +1,10 @@
-"""T1-7:TracingSink / ConsoleSink / 事件脱敏。"""
+"""T1-7:TracingSink / ConsoleSink / 事件脱敏。
+
+守护的架构面:追踪是「可复盘 + 可外发」的事件通道,两条硬规则——
+① 事件面全覆盖:RunEventType 里每一种事件都要能被 sink 消费并落成标准 JSONL 行;
+② 脱敏是 sink 层的兜底责任:密钥类字段(含 SecretStr)在出口处变 ***,且脱敏
+   不得修改原 payload / event(同一事件可能被多个 sink 共享)。
+"""
 
 import io
 import json
@@ -20,6 +26,9 @@ def _event(event_type: str, payload: dict[str, object] | None = None) -> RunEven
 
 
 async def test_console_sink_covers_every_event_type() -> None:
+    """全事件类型逐个 emit:每种事件都落成带七个标准字段的 JSONL 行。
+    事件面扩张(新增 type)时这里先红,防止新事件成为追踪盲区。
+    """
     stream = io.StringIO()
     sink = ConsoleSink(stream=stream)
 
@@ -53,6 +62,9 @@ async def test_console_sink_covers_every_event_type() -> None:
 
 
 async def test_console_sink_redacts_secrets_by_default() -> None:
+    """默认脱敏:密钥字段变 ***,非敏感字段(model)原样——脱敏在出口兜底,
+    不指望每个 payload 的构造方都记得自己带了什么。
+    """
     stream = io.StringIO()
     sink = ConsoleSink(stream=stream)
     await sink.emit(_event("llm_call", {"api_key": "sk-secret", "model": "gpt-4o-mini"}))
@@ -64,6 +76,7 @@ async def test_console_sink_redacts_secrets_by_default() -> None:
 
 
 async def test_console_sink_accepts_custom_redactor() -> None:
+    """脱敏策略可替换:个别部署有自己的掩码规则,sink 不写死唯一策略。"""
     stream = io.StringIO()
     sink = ConsoleSink(stream=stream, redactor=lambda payload: {"custom": True})
     await sink.emit(_event("tool_call", {"call_id": "c1"}))
@@ -73,6 +86,7 @@ async def test_console_sink_accepts_custom_redactor() -> None:
 
 
 async def test_console_sink_serializes_non_json_values() -> None:
+    """非 JSON 值(如异常对象)转字符串落盘:trace 行不能因序列化失败而整条丢失。"""
     stream = io.StringIO()
     sink = ConsoleSink(stream=stream)
     marker = object()
@@ -83,6 +97,9 @@ async def test_console_sink_serializes_non_json_values() -> None:
 
 
 def test_redact_payload_recurses_and_spares_usage_tokens() -> None:
+    """递归脱敏穿透 dict / list / tuple(元组退化为 list);usage 类 token 字段
+    是用量不是密钥,必须放过;原 payload 原样不动。
+    """
     payload = {
         "api-key": "sk-1",
         "Authorization": "Bearer token",
@@ -111,6 +128,9 @@ def test_redact_payload_recurses_and_spares_usage_tokens() -> None:
 
 
 def test_redact_event_returns_new_event() -> None:
+    """redact_event 返回新事件、原事件不动:脱敏必须无副作用,
+    否则多 sink 共享同一事件时,先消费的会把后消费的也改掉。
+    """
     event = _event("llm_call", {"api_key": "sk-1", "attempts": 1})
     safe = redact_event(event)
 
@@ -122,5 +142,6 @@ def test_redact_event_returns_new_event() -> None:
 
 
 def test_tracing_sink_protocol_shape() -> None:
+    """TracingSink 是结构 Protocol:任何带 emit 的对象都能充当 sink,无需继承。"""
     sink: TracingSink = ConsoleSink(stream=io.StringIO())
     assert hasattr(sink, "emit")

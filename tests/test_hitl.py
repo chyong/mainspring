@@ -284,6 +284,7 @@ async def test_serial_calls_are_decided_one_by_one() -> None:
 
 
 async def test_reason_falls_back_when_hook_omits_it() -> None:
+    """Hook 不给 reason 时兜底文案带工具名:审批人不能面对一句没有上下文的「待审批」。"""
     runner = Runner(sink=ListSink())
     agent = _agent(
         TestModel([_calls(("c1", "echo"))]), hooks=[RequireApproval({"echo"}, reason=None)]

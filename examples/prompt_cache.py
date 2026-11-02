@@ -121,6 +121,7 @@ class StepLogger:
 def build_agent(
     handler: Callable[[httpx.Request], httpx.Response], *, name: str, instructions: str
 ) -> Agent:
+    # 假端点通过 transport 注入:请求不出网,「前缀一致才命中」的判定全在本进程内
     model = OpenAICompatibleModel(
         profile=ModelProfile(
             model="demo-model",

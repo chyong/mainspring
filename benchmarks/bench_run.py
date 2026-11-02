@@ -83,6 +83,8 @@ class TimedModel(ChatModel):
     async def stream(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> AsyncIterator[StreamEvent]:
+        # 简化口径:复用 chat 的计时与结果,只发 usage / finish 两个事件,不逐片发 text
+        # (基准只关心耗时与终态,不消费流式文本)
         aggregator_response = await self.chat(messages, tools, settings)
         yield StreamEvent(type="usage", usage=aggregator_response.usage)
         yield StreamEvent(type="finish", finish_reason=aggregator_response.finish_reason)
@@ -128,6 +130,11 @@ class ScriptedModel(ChatModel):
 
 
 def _stats(samples: list[float], *, scale: float = 1.0) -> dict[str, float]:
+    """样本统计(p50 / p95 / mean / min / max),scale 做单位换算(秒 → 毫秒传 1000)。
+
+    p95 取最近邻下标(floor(0.95 * N))而非插值——基准要的是跨版本可复现的口径,
+    不是统计学意义的精确分位数。
+    """
     sorted_samples = sorted(samples)
     p95_index = min(len(sorted_samples) - 1, int(len(sorted_samples) * 0.95))
     return {
@@ -288,6 +295,11 @@ def _print_report(result: dict[str, Any]) -> None:
 
 
 async def run(mode: str, *, json_output: bool) -> int:
+    """按模式跑基准并输出(replay = 三组合成 + 内存;live = 真机),机器可读结果走 --json。
+
+    前置条件:回放夹具 examples/fixtures/support_triage.json 已提交,缺失返回 2——
+    夹具属于仓库资产,不存在说明仓库状态不完整,而不是基准该跳过。
+    """
     if not (FIXTURES / "support_triage.json").exists():
         print(f"缺少回放夹具: {FIXTURES / 'support_triage.json'}", file=sys.stderr)
         return 2
@@ -309,6 +321,7 @@ async def run(mode: str, *, json_output: bool) -> int:
 
 
 def main() -> int:
+    """CLI 入口;透传 run() 的退出码(0 正常 / 2 缺夹具)。"""
     parser = argparse.ArgumentParser(description="mainspring 轻量性能基准(T5-5)")
     parser.add_argument(
         "--mode",

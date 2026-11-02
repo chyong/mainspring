@@ -153,10 +153,12 @@ def _public_modules() -> list[types.ModuleType]:
 
 
 def test_public_api_has_no_provider_type_leaks() -> None:
+    """全量扫描:主包与全部公开模块的每个 __all__ 符号,泄漏项逐一列进报告。"""
     assert_no_provider_leaks(_public_modules())
 
 
 def test_guard_catches_deliberate_provider_class_leak() -> None:
+    """守卫必须是「能红的那支枪」:注入真泄漏的假模块,守卫必须报警而不是恒绿。"""
     fake = types.ModuleType("fake_public_api")
 
     def leaky(model: OpenAICompatibleModel) -> None:

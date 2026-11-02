@@ -50,6 +50,8 @@ class Server:
 
 @dataclass
 class Result:
+    """单个 server 的探针结论。status 三态:通过 / 失败 / 跳过;detail 给可复现的失败现场。"""
+
     server: Server
     status: str  # 通过 / 失败 / 跳过
     tools: int = 0
@@ -59,6 +61,9 @@ class Result:
 
 
 def _targets(workdir: Path) -> list[Server]:
+    """探针目标定义。expect 是锚点断言:filesystem 读我们预写进 workdir 的 hello.txt,
+    fetch 抓 example.com(正文恒为 Example Domain)——锚点都强绑定返回内容,而非仅握手成功。
+    """
     return [
         Server(
             key="filesystem",
@@ -82,6 +87,11 @@ def _targets(workdir: Path) -> list[Server]:
 
 
 async def _run_one(server: Server) -> Result:
+    """跑一个 server 的端到端:握手 → 注册工具 → 探针调用 → 断言锚点。
+
+    任何失败都转成 Result 返回而不抛出——单点失败不拖垮其余目标;失败现场写入 detail,
+    让表格里每一行都能独立解释自己为什么不是「通过」。
+    """
     if shutil.which(server.command) is None:
         return Result(server=server, status="跳过", detail=f"缺 {server.command}")
 
@@ -133,6 +143,7 @@ def _short(args: dict[str, str]) -> str:
 
 
 def _render(results: list[Result]) -> list[str]:
+    """结果压成 Markdown 表行;单元格内的换行与竖线做转义,防止把表格拆散。"""
     lines = [
         "| server | 传输 | 工具数 | 探针 | 结果 | 耗时 | 说明 |",
         "|---|---|---|---|---|---|---|",
@@ -152,6 +163,10 @@ def _render(results: list[Result]) -> list[str]:
 
 
 async def main(argv: list[str] | None = None) -> int:
+    """入口:建临时工作目录 → 逐个探针 → 打结果表;--write 时把表落盘成 Markdown 存档。
+
+    退出码:仅「失败」计 1,「跳过」(本机缺 npx / uvx)不算——机器缺件不是被测代码的错。
+    """
     parser = argparse.ArgumentParser(description="社区 MCP server 真机冒烟")
     parser.add_argument("--only", action="append", help="只跑指定 server(可重复)")
     parser.add_argument("--write", help="把结果表写入该 Markdown 文件")

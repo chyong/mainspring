@@ -44,7 +44,12 @@ __all__ = [
 
 @runtime_checkable
 class Hook(Protocol):
-    """工具使用前后的策略挂点(§2.11 / §2.2)。"""
+    """工具使用前后的策略挂点(§2.11 / §2.2):pre 裁决三态,post 仅观察。
+
+    契约:pre_tool_use 返回 HookVerdict(allow / deny / require_approval),是唯一
+    有裁决权的入口;post_tool_use 返回值被忽略。管道按声明序逐个 await,Hook 实现
+    应快速返回——单个 Hook 的延迟会串行累加进每一次工具调用。
+    """
 
     name: str
 
@@ -115,7 +120,11 @@ class HookPipeline:
         return self._hooks
 
     async def pre(self, call: ToolCall, ctx: RunContext[Any]) -> HookDecision:
-        """按声明序裁决:deny 短路;require_approval 记首个 reason 但继续考察(优先级)。"""
+        """按声明序裁决:deny 短路;require_approval 记首个 reason 但继续考察(优先级)。
+
+        audits 只覆盖实际考察过的 Hook:deny 短路后,后续 Hook 既不执行也不进审计,
+        所以 audits 里的 deny 至多一条(短路的那个),不存在「多条 deny 取其一」。
+        """
         audits: list[HookAudit] = []
         winner: HookVerdict | None = None
         for hook in self._hooks:
@@ -147,6 +156,7 @@ class HookPipeline:
 
 
 def _hook_name(hook: Hook) -> str:
+    """取 name 属性;缺失或非 str 时回退类名,审计记录必须有稳定名字可落。"""
     name = getattr(hook, "name", None)
     return name if isinstance(name, str) and name else type(hook).__name__
 
@@ -184,6 +194,7 @@ class PermissionHook:
         return any(fnmatchcase(name, pattern) for pattern in self.allowed)
 
     def describe(self) -> str:
+        """白名单的人读形态:进 deny reason,帮模型改道到可用工具。"""
         return ", ".join(self.allowed) if self.allowed else "(空:禁止一切工具)"
 
 

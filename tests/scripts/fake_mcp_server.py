@@ -104,6 +104,7 @@ def _handle(message: dict[str, Any]) -> dict[str, Any] | None:
     if method == "notifications/initialized":
         return None
     if method == "tools/list":
+        # 分页协议:每次只回一页,还有下一页时必须带 nextCursor
         pages = _tool_pages()
         cursor = message.get("params", {}).get("cursor")
         index = int(cursor) if isinstance(cursor, str) else 0
@@ -140,7 +141,7 @@ def _handle(message: dict[str, Any]) -> dict[str, Any] | None:
                 "isError": True,
             }
         if name == "crash":
-            os._exit(1)
+            os._exit(1)  # 立即死亡、不做任何清理,模拟真实 server 进程崩溃
         if name == "slow":
             time.sleep(float(arguments.get("seconds", 5)))
             return {"content": [{"type": "text", "text": "终于好了"}]}

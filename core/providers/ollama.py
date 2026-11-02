@@ -1,8 +1,11 @@
 """Ollama 本机薄配置(T1-4 落地实现,共用 _openai_compat)。
 
-base_url 默认 http://127.0.0.1:11434/v1(T0-5 本地验证环境),api_key 可为 None。
-本机零成本冒烟:同一基类只改 base_url 接入本地模型、不配 key 跑通。
-ModelProfile 对本地模型如实降级(function calling / JSON schema / reasoning 支持弱于云端)。
+差异点:
+    - 零密钥:build_provider 对 requires_key=False 的厂商放行无鉴权请求,本地起
+      服务即可全链路冒烟(T0-5 本地验证环境,零 token 成本);
+    - base_url 默认 http://127.0.0.1:11434/v1,可指向远端 Ollama 等同协议端点;
+    - ModelProfile 对本地模型如实降级:工具声明保留,JSON / 视觉 / reasoning 默认
+      全关——本地模型能力参差,错开能力的代价是撞 500,少开只是少一项优化。
 """
 
 from __future__ import annotations

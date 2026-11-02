@@ -1,7 +1,13 @@
 """DeepSeek 薄配置(T1-4 落地实现,共用 _openai_compat)。
 
-仅 base_url / 默认模型与能力画像差异;deepseek-reasoner 的 reasoning_content
-→ Message.thinking / Usage.reasoning_tokens 映射由基类 reasoning 键名表承接。
+协议层(payload / SSE / 重试 / 错误映射)零专属代码,只提供端点 / 默认模型 / 画像。
+差异点:
+    - deepseek-chat 与 deepseek-reasoner 同一端点同一实现,只差模型名;reasoner 的
+      reasoning_content → Message.thinking 由基类 reasoning 键名表承接,token 数进
+      Usage.reasoning_tokens;
+    - 上下文缓存自动开启,命中数在 usage.prompt_cache_hit_tokens,基类 CACHE_READ_KEYS
+      已认全,经 from_prompt_total 折减为「未命中输入」(T3-8 口径);
+    - 画像只声明 json_object(无 json_schema)、无视觉;换模型按需在配置层覆盖 Profile。
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ def create_model(
     profile: ModelProfile | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> OpenAICompatibleModel:
+    """构建 DeepSeek 方言实例(即 OpenAICompatibleModel);差异点见模块说明。"""
     return OpenAICompatibleModel(
         profile=profile or default_profile("deepseek", model),
         provider=build_provider("deepseek", api_key=api_key, base_url=base_url),

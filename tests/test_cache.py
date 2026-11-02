@@ -123,7 +123,7 @@ async def test_openai_cached_tokens_are_folded_out_of_input_tokens() -> None:
 
 @pytest.mark.parametrize("key", CACHE_READ_KEYS)
 async def test_cache_hit_key_variants_are_all_recognized(key: str) -> None:
-    """顶层键名:Mosshoit 的 `cached_tokens` 与 DeepSeek 的 `prompt_cache_hit_tokens` 都认。"""
+    """顶层键名:Moonshot 的 `cached_tokens` 与 DeepSeek 的 `prompt_cache_hit_tokens` 都认。"""
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(

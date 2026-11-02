@@ -50,6 +50,7 @@ class FakeEncoder:
 
 
 def test_empty_text_is_zero_tokens() -> None:
+    """空输入边界:两条实现都不得为空串产生虚高 token(预算会被空消息慢慢吃掉)。"""
     assert CharEstimateCounter().count("") == 0
     assert TiktokenCounter(encoder_factory=lambda _: FakeEncoder()).count("") == 0
 
@@ -65,6 +66,9 @@ def test_cjk_and_ascii_are_estimated_differently() -> None:
 
 @pytest.mark.parametrize("text", list(REFERENCE))
 def test_estimate_error_is_bounded_against_real_usage(text: str) -> None:
+    """参数化锁定 ±25% 误差界:REFERENCE 是真机实测锚点(复现步骤见模块 docstring),
+    估算实现一漂移出界即红,防止「预算永远够」的幻觉。
+    """
     reference = REFERENCE[text]
     estimated = CharEstimateCounter().count(text)
     error = abs(estimated - reference) / reference
@@ -87,6 +91,7 @@ def test_count_messages_adds_overhead_and_tool_arguments() -> None:
 
 
 def test_estimate_is_cached() -> None:
+    """缓存按文本内容取键:同文本二次 count 与跨实例 count 都命中同一结果。"""
     counter = CharEstimateCounter()
     text = "缓存命中测试" * 20
     first = counter.count(text)
@@ -106,6 +111,9 @@ def test_tiktoken_counter_uses_injected_encoder() -> None:
 
 
 def test_tiktoken_counter_reports_missing_dependency(monkeypatch: pytest.MonkeyPatch) -> None:
+    """缺可选依赖必须报带安装指引的 MainspringError,而不是裸 ImportError:
+    「pip install 什么」要写进错误文本里。
+    """
     import mainspring.tokens as tokens_module
 
     def boom(module_path: str, *, extra: str | None = None) -> Any:
@@ -119,6 +127,9 @@ def test_tiktoken_counter_reports_missing_dependency(monkeypatch: pytest.MonkeyP
 def test_default_counter_falls_back_when_tokenizer_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """降级分支:tokenizer 不可用时退字符估算——计数器彻底不可用是预算系统的死穴,
+    必须有兜底实现顶上。
+    """
     import mainspring.tokens as tokens_module
 
     def boom(encoding: str) -> Any:
@@ -131,6 +142,7 @@ def test_default_counter_falls_back_when_tokenizer_missing(
 def test_default_counter_prefers_tokenizer_when_available(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """正向分支:tokenizer 可用则优先选精度,字符估算只是下界兜底而非首选。"""
     import mainspring.tokens as tokens_module
 
     monkeypatch.setattr(tokens_module, "_load_encoder", lambda encoding: FakeEncoder())

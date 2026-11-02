@@ -133,7 +133,9 @@ GEMINI_SCHEMA_RULES: dict[str, str] = {
     "deprecated": "drop",
 }
 
-# finishReason 独立词表 → §2.1 模型级词表
+# finishReason 独立词表 → §2.1 模型级词表。MALFORMED_FUNCTION_CALL 按 stop 落终态:
+# 模型想调工具但参数烂了,没有合法调用可回放;若标成 content_filter 会触发 guardrail
+# 语义(§2.4),把「模型能力问题」误报成「内容安全问题」。
 _FINISH_REASONS: dict[str, ModelFinishReason] = {
     "STOP": "stop",
     "MAX_TOKENS": "length",
@@ -182,6 +184,7 @@ class GeminiModel(ChatModel):
     async def chat(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> ModelResponse:
+        """非流式入口:整次调用包 call_with_retry;attempts 回填进响应(T2-9 重试可见)。"""
         response, attempts = await call_with_retry(
             lambda: self._chat_once(messages, tools, settings), settings.retry
         )
@@ -199,6 +202,11 @@ class GeminiModel(ChatModel):
     async def _stream_once(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> AsyncIterator[StreamEvent]:
+        """单次流式尝试(?alt=sse,重试在 stream 层):Gemini 每帧自带 JSON,无 event 行。
+
+        saw_call 跟踪本流是否出现过 functionCall:Gemini 用 STOP 收口工具调用
+        (没有 OpenAI 的 tool_calls 档),流式末帧又不带 parts,只能据此反推终态。
+        """
         payload = self._build_payload(messages, tools, settings)
         saw_call = False  # 本次流是否见过 functionCall(末帧反推 tool_calls 用)
         try:
@@ -235,6 +243,7 @@ class GeminiModel(ChatModel):
     async def _chat_once(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> ModelResponse:
+        """非流式单次尝试(无重试;重试语义在 chat 层),HTTP >= 400 转 ModelAPIError。"""
         payload = self._build_payload(messages, tools, settings)
         try:
             async with self._client(settings) as client:
@@ -250,9 +259,11 @@ class GeminiModel(ChatModel):
         return self._parse_response(response.content)
 
     def _client(self, settings: ModelSettings) -> httpx.AsyncClient:
+        """短生命周期客户端:超时取 settings.timeout;transport 仅供测试注入。"""
         return httpx.AsyncClient(timeout=settings.timeout, transport=self._transport)
 
     def _endpoint(self) -> str:
+        """拼接 generateContent 端点;路径模板可被 Provider.extra["endpoint_path"] 覆盖。"""
         if not self.provider.base_url:
             raise MainspringError(
                 f"provider {self.provider.name} 缺少 base_url;请配置端点或已知厂商"
@@ -277,6 +288,11 @@ class GeminiModel(ChatModel):
     def _build_payload(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> dict[str, Any]:
+        """构造 generateContent 请求体;tools 需包一层 functionDeclarations 数组。
+
+        provider.extra 并入 payload 顶层但剔除 endpoint_path——它是路径模板,
+        已在 _endpoint 消费,不是请求字段。
+        """
         system, contents = _to_gemini_contents(messages)
         payload: dict[str, Any] = {"contents": contents}
         if system:
@@ -305,6 +321,7 @@ class GeminiModel(ChatModel):
     # ---------------------------------------------------------------- 响应解析
 
     def _parse_response(self, content: bytes) -> ModelResponse:
+        """非流式响应 → ModelResponse;blocked 请求(空 candidates)在 _parse_candidate 转终态。"""
         try:
             data = json.loads(content)
         except json.JSONDecodeError as exc:
@@ -314,6 +331,8 @@ class GeminiModel(ChatModel):
         return _parse_candidate(data, self._invalid_response)
 
     def _parse_stream_frame(self, data: str) -> list[StreamEvent]:
+        """单个 SSE data 帧 → StreamEvent 列表:parts 增量、usageMetadata、finishReason
+        各自独立产出,同一帧可携带多项。"""
         try:
             payload = json.loads(data)
         except json.JSONDecodeError as exc:
@@ -402,6 +421,7 @@ def _to_gemini_contents(messages: list[Message]) -> tuple[str, list[dict[str, An
 
 
 def _to_parts(message: Message, names: dict[str, str]) -> list[dict[str, Any]]:
+    """单条消息 → parts;tool 消息按函数名回填 functionResponse(names 由外层建好)。"""
     if message.role == "tool":
         call_id = message.tool_call_id or ""
         name = names.get(call_id) or call_id
@@ -426,6 +446,7 @@ def _to_parts(message: Message, names: dict[str, str]) -> list[dict[str, Any]]:
 
 
 def _content_parts(message: Message) -> list[dict[str, Any]]:
+    """content(str 或 Part 数组)→ text / image parts;空字符串不产出 part(空 parts 会被拒)。"""
     if isinstance(message.content, str):
         return [{"text": message.content}] if message.content else []
     parts: list[dict[str, Any]] = []
@@ -438,6 +459,7 @@ def _content_parts(message: Message) -> list[dict[str, Any]]:
 
 
 def _image_part(part: ImagePart) -> dict[str, Any]:
+    """图像 Part → Gemini 媒体 part:url 走 fileData,base64 走 inlineData。"""
     if part.url is not None:
         return {"fileData": {"mimeType": part.media_type or "", "fileUri": part.url}}
     return {"inlineData": {"mimeType": part.media_type or "", "data": part.data}}
@@ -476,6 +498,12 @@ def _candidate_parts(payload: dict[str, Any]) -> list[dict[str, Any]]:
 def _parse_candidate(
     payload: dict[str, Any], invalid: Callable[[str], ModelAPIError]
 ) -> ModelResponse:
+    """candidates → ModelResponse;保持模块级纯函数,错误工厂以参数注入。
+
+    空 candidates 分支:prompt 被整体拦截时 Gemini 不给 candidates 只给
+    promptFeedback.blockReason,此处转 content_filter 终态响应而非抛异常——
+    §2.4 的 guardrail 终态需要一条正常响应才进得去 run 状态机。
+    """
     thinking: list[str] = []
     texts: list[str] = []
     calls: list[ToolCall] = []
@@ -525,6 +553,7 @@ def _parse_candidate(
 
 
 def _part_events(part: dict[str, Any], index: int) -> list[StreamEvent]:
+    """单个 part → StreamEvent 列表;functionCall 每次补生成新 call id(Gemini 不提供 id)。"""
     events: list[StreamEvent] = []
     if part.get("thought") is True and isinstance(part.get("text"), str):
         events.append(StreamEvent(type="thinking", thinking=part["text"]))
@@ -584,6 +613,11 @@ def _map_finish_reason(raw: Any, has_tool_calls: bool) -> ModelFinishReason:
 
 
 def _generation_config(settings: ModelSettings, profile: ModelProfile) -> dict[str, Any]:
+    """ModelSettings → generationConfig(camelCase 逐字段映射),None 值不下发。
+
+    thinkingConfig 仅在 reasoning_effort 已设置且 Profile 声明 supports_reasoning 时
+    出现;minimal 档映射 thinkingBudget=0(Gemini 的显式关闭值),其余档位给正预算。
+    """
     config: dict[str, Any] = {
         "temperature": settings.temperature,
         "topP": settings.top_p,
@@ -612,6 +646,7 @@ def clean_schema_for_gemini(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 def _local_defs(schema: dict[str, Any]) -> dict[str, Any]:
+    """收集本地 $defs / definitions 作为 $ref 内联表;远端引用不在取材范围。"""
     defs: dict[str, Any] = {}
     for key in ("$defs", "definitions"):
         block = schema.get(key)
@@ -621,6 +656,11 @@ def _local_defs(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 def _clean_node(node: Any, defs: dict[str, Any], *, depth: int) -> Any:
+    """递归清洗单个 schema 节点:先内联 $ref,再按 GEMINI_SCHEMA_RULES 过滤关键字。
+
+    depth 上限防循环引用炸栈;JSON Schema 的类型数组折成单类型 + nullable
+    (Gemini 不认 "type": ["x", "null"] 的多类型写法)。
+    """
     if depth > 16:  # 递归引用保护:超出深度按空对象处理
         return {}
     if isinstance(node, list):

@@ -118,6 +118,7 @@ class AnthropicModel(ChatModel):
     async def chat(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> ModelResponse:
+        """非流式入口:整次调用包 call_with_retry;attempts 回填进响应(T2-9 重试可见)。"""
         response, attempts = await call_with_retry(
             lambda: self._chat_once(messages, tools, settings), settings.retry
         )
@@ -135,6 +136,11 @@ class AnthropicModel(ChatModel):
     async def _stream_once(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> AsyncIterator[StreamEvent]:
+        """单次流式尝试(重试在 stream 层):Anthropic SSE 以 event: + data: 成对出现。
+
+        event_name 每消费一个 data 帧即清空;事件名缺帧时 _parse_stream_event 会
+        回退到 payload["type"] 判定,两种来源同权。
+        """
         payload = self._build_payload(messages, tools, settings, stream=True)
         try:
             async with (
@@ -171,6 +177,7 @@ class AnthropicModel(ChatModel):
     async def _chat_once(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> ModelResponse:
+        """非流式单次尝试(无重试;重试语义在 chat 层),HTTP >= 400 转 ModelAPIError。"""
         payload = self._build_payload(messages, tools, settings, stream=False)
         try:
             async with self._client(settings) as client:
@@ -186,9 +193,11 @@ class AnthropicModel(ChatModel):
         return self._parse_response(response.content)
 
     def _client(self, settings: ModelSettings) -> httpx.AsyncClient:
+        """短生命周期客户端:超时取 settings.timeout;transport 仅供测试注入。"""
         return httpx.AsyncClient(timeout=settings.timeout, transport=self._transport)
 
     def _endpoint(self) -> str:
+        """拼接 {base_url}/v1/messages;base_url 缺失报配置错误,不拼出坏 URL。"""
         if not self.provider.base_url:
             raise MainspringError(
                 f"provider {self.provider.name} 缺少 base_url;请配置端点或已知厂商"
@@ -196,13 +205,18 @@ class AnthropicModel(ChatModel):
         return f"{self.provider.base_url.rstrip('/')}/v1/messages"
 
     def _headers(self, settings: ModelSettings) -> dict[str, str]:
+        """x-api-key + anthropic-version;版本取 Provider.api_version,缺省用内置值。
+
+        网关 / Bedrock 前置代理的额外鉴权头经 settings.extra_headers 注入——
+        SigV4 / OAuth 签名不进 core(T3-1 边界),由网关或 extras 承担。
+        """
         headers = {
             "content-type": "application/json",
             "anthropic-version": self.provider.api_version or ANTHROPIC_VERSION,
         }
         if self.provider.api_key:
             headers["x-api-key"] = self.provider.api_key.get_secret_value()
-        headers.update(settings.extra_headers)  # 网关 / Bedrock 前置代理的鉴权头走这里
+        headers.update(settings.extra_headers)
         return headers
 
     # ------------------------------------------------------------ payload 构造
@@ -368,6 +382,8 @@ class AnthropicModel(ChatModel):
         )
 
     def _stream_error(self, payload: dict[str, Any]) -> ModelAPIError:
+        """流中途的 error 事件 → ModelAPIError:SSE 连接早已 200,错误只经事件到达,
+        不能指望 HTTP 状态码;error.type 仍查 _ERROR_TYPES 决定可重试性。"""
         error = payload.get("error")
         kind = error.get("type") if isinstance(error, dict) else None
         message = error.get("message") if isinstance(error, dict) else None
@@ -475,6 +491,7 @@ def _to_content_blocks(message: Message) -> list[dict[str, Any]]:
 
 
 def _content_parts(message: Message) -> list[dict[str, Any]]:
+    """content(str 或 Part 数组)→ text / image 块;空字符串不产出块(空块会被端点拒)。"""
     if isinstance(message.content, str):
         return [{"type": "text", "text": message.content}] if message.content else []
     parts: list[dict[str, Any]] = []
@@ -487,6 +504,7 @@ def _content_parts(message: Message) -> list[dict[str, Any]]:
 
 
 def _image_block(part: ImagePart) -> dict[str, Any]:
+    """图像 Part → Anthropic source 块:url 与 base64 是两种 source 形状,不互转。"""
     if part.url is not None:
         return {"type": "image", "source": {"type": "url", "url": part.url}}
     return {
@@ -544,6 +562,7 @@ def _tool_choice(raw: Any) -> dict[str, Any] | None:
 
 
 def _delta_events(index: int, delta: dict[str, Any]) -> list[StreamEvent]:
+    """content_block_delta 的 delta → StreamEvent;四种 delta 各对应一种事件,未知类型忽略。"""
     kind = delta.get("type")
     if kind == "text_delta" and isinstance(delta.get("text"), str):
         return [StreamEvent(type="text", text=delta["text"])]
@@ -562,6 +581,9 @@ def _delta_events(index: int, delta: dict[str, Any]) -> list[StreamEvent]:
 
 
 def _parse_usage(raw: Any) -> Usage:
+    """usage → Usage;Anthropic 的 input_tokens 不含缓存读 / 写(独立字段分列),
+    四字段直接平移——不走 _openai_compat 的 from_prompt_total 折减(那是 OpenAI 口径:
+    prompt_tokens 含命中部分)。T3-8 的命中率直接从这里读。"""
     if not isinstance(raw, dict):
         return Usage()
     return Usage(

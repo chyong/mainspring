@@ -1,5 +1,16 @@
 """T1-6:Agent 声明 + Runner 循环 v1。
 
+守护的架构面:运行循环是把「模型输出」翻译成「带副作用的步进」的唯一场所,
+本文件钉住它的四条不变量——
+① 工具回填不变量(§2.4):每个 tool_call 都必须有对应 tool 消息,成功、抛错、
+   未注册、截断四种路径都不得留悬空调用,且单条失败不炸 run;
+② 终态语义:max_turns / 截断都是优雅终态(finished),错误只来自真正的失败,
+   finish_reason 映射单点在 types.RUN_FINISH_REASON_BY_MODEL;
+③ 事件定序:RunEvent 按 (step_id, seq) 单调,流式与非流式是同一条循环的两个投影,
+   文本 / 思考 / usage / finish_reason 两者必须一致;
+④ 会话契约:历史 append-only 累积、session 内 run 互斥(SessionBusy)、
+   run 失败后释放 session 并保留失败前的消息。
+
 覆盖:循环组装(instructions / skills / session 历史 / 工具 spec)、RunEvent 全链、
 工具回填不炸 run、max_turns 优雅终态、流式与非流式结果一致、SessionBusy、
 run_failed 与 Session 释放、MemoryCheckpoint 默认装配。
@@ -95,6 +106,11 @@ def _tool_call(name: str, arguments: dict[str, object], call_id: str = "c1") -> 
 
 
 async def test_run_simple_emits_events_and_returns_result() -> None:
+    """冒烟基线:一次最小 run 的事件链、payload、(step_id, seq) 定序与结果字段全貌。
+
+    后续所有复杂行为(工具循环 / 流式 / 失败)都建立在这条骨架上;这里红,
+    先修骨架再看别的。
+    """
     sink = ListSink()
     runner = Runner(sink=sink)
     model = TestModel([_response("hello", input_tokens=3, output_tokens=2)])
@@ -127,6 +143,11 @@ async def test_run_simple_emits_events_and_returns_result() -> None:
 
 
 async def test_run_assembles_system_history_and_tools() -> None:
+    """循环的输入组装:动态 instructions + skill 片段 + session 历史 + 新输入 + 工具 spec。
+
+    动态指令经 RunContext 拿到 session_id 与 deps(多租户场景的注入点);
+    system 消息必须每轮重组,历史顺序不得重排。
+    """
     def echo(text: str) -> str:
         return text
 
@@ -165,6 +186,7 @@ async def test_run_assembles_system_history_and_tools() -> None:
 
 
 async def test_second_run_reuses_session_history() -> None:
+    """同一 session 跨 run:历史 append-only 累积,第二轮 prompt 必须含第一轮全部产出。"""
     runner = Runner(sink=ListSink())
     model = TestModel([_response("first"), _response("second")])
     agent = _agent(model)
@@ -184,6 +206,11 @@ async def test_second_run_reuses_session_history() -> None:
 
 
 async def test_tool_loop_backfills_results() -> None:
+    """工具回填不变量的正向路径:tool_calls 之后必须紧跟 (assistant, tool) 消息对。
+
+    tool 结果包上 <tool_result> 标签回传;tool_call 事件要带 call_id / name / result,
+    让追踪侧不读会话也能复盘这一步。
+    """
     def add(a: int, b: int) -> int:
         return a + b
 
@@ -220,6 +247,11 @@ async def test_tool_loop_backfills_results() -> None:
 
 
 async def test_tool_failure_and_unknown_tool_do_not_break_run() -> None:
+    """回填不变量的异常分支:工具抛错、未注册工具都以 is_error=True 回填,run 照常走完。
+
+    错误交还给模型自愈而不是上抛——工具失败是模型可恢复的环境噪声,
+    与模型调用失败(见 run_failed 用例)的处置层级不同。
+    """
     def boom() -> str:
         raise ValueError("bad tool")
 
@@ -250,6 +282,11 @@ async def test_tool_failure_and_unknown_tool_do_not_break_run() -> None:
 
 
 async def test_max_turns_is_graceful_with_partial_output() -> None:
+    """max_turns 触发是优雅终态(finished + finish_reason=max_turns),不是失败。
+
+    边界:预算恰好在「工具已回填、文本未产出」时耗尽——部分产出(带 tool_calls
+    的消息)必须照常可见,不允许整轮作废。
+    """
     def add(a: int, b: int) -> int:
         return a + b
 
@@ -274,6 +311,7 @@ async def test_max_turns_is_graceful_with_partial_output() -> None:
 
 
 async def test_zero_max_turns_returns_empty_result() -> None:
+    """预算下限:max_turns=0 时一次调用都不发起,返回空结果而非报错。"""
     runner = Runner(sink=ListSink())
     model = TestModel([_response("unused")])
     agent = _agent(model, max_turns=0)
@@ -290,6 +328,10 @@ async def test_zero_max_turns_returns_empty_result() -> None:
     [("length", "stop"), ("content_filter", "guardrail")],
 )
 async def test_finish_reason_mapping(model_finish: str, run_finish: str) -> None:
+    """参数化两个分支的语义差异:length→stop(截断视作正常收尾,留 §2.4 的回填口径),
+    content_filter→guardrail(护栏接管而非透传厂商字面值);映射表单点收口在
+    types.RUN_FINISH_REASON_BY_MODEL,runner 内不得出现第二个映射点。
+    """
     runner = Runner(sink=ListSink())
     model = TestModel([_response("partial", finish=model_finish)])
     result = await runner.run(_agent(model), "go")
@@ -297,6 +339,12 @@ async def test_finish_reason_mapping(model_finish: str, run_finish: str) -> None
 
 
 async def test_stream_matches_non_stream_result() -> None:
+    """流式与非流式是同一条循环的两个投影:文本、思考、finish_reason、usage、
+    事件覆盖面(run_started/llm_delta/llm_call/tool_call/run_finished)全一致。
+
+    这是「流式只是展示形态」的契约——若两者语义漂移,消费方就得为两种入口
+    各写一套下游逻辑。
+    """
     def echo(text: str) -> str:
         return text
 
@@ -343,6 +391,11 @@ async def test_stream_matches_non_stream_result() -> None:
 
 
 async def test_run_failed_emits_event_and_releases_session() -> None:
+    """run 失败的三件事:发 run_failed 事件(脱敏后的消息)、释放 session 活跃标记、
+    失败前已产生的消息照常落库(source of truth:终态统一回写)。
+
+    脱敏是硬要求:异常文本里夹带的 key 必须在事件里变成 ***,否则追踪日志泄密。
+    """
     sink = ListSink()
     runner = Runner(sink=sink)
     model = TestModel([ModelAPIError("bad sk-test-123", error_type="invalid_request")])
@@ -362,6 +415,9 @@ async def test_run_failed_emits_event_and_releases_session() -> None:
 
 
 async def test_session_busy_when_run_already_active() -> None:
+    """session 内 run 互斥:并发请求在入口即被 SessionBusy 拒绝,模型零调用
+    ——错误必须发生在任何副作用(消息落库、预算扣减)之前。
+    """
     runner = Runner(sink=ListSink())
     model = TestModel([_response("unused")])
     session = runner.session("s1")
@@ -375,6 +431,9 @@ async def test_session_busy_when_run_already_active() -> None:
 
 
 def test_run_result_supports_pending_view() -> None:
+    """pending 是 RunResult 的合法终态之一:挂起调用(待审批)挂在 result 上,
+    与 finished 互斥——此时 message 必须为 None,防消费方误读双状态。
+    """
     call = ToolCall(id="c1", name="delete", arguments="{}")
     result = RunResult(
         run_id="run_x",
@@ -389,6 +448,9 @@ def test_run_result_supports_pending_view() -> None:
 
 
 def test_runner_defaults_are_memory_implementations() -> None:
+    """零配置可用是硬要求:默认装配全内存实现,且 session 共享 runner 同一 store
+    (否则默认路径下的历史会各自为政)。
+    """
     runner = Runner()
     assert isinstance(runner.checkpoint, MemoryCheckpoint)
     assert isinstance(runner.sink, ConsoleSink)
@@ -420,6 +482,10 @@ class SlowStreamModel(ChatModel):
 
 
 async def test_stream_early_exit_cancels_run() -> None:
+    """消费方提前 aclose 必须 cascade 取消内部 run 任务:不留后台僵尸循环。
+
+    若取消缺失,本用例会以悬挂任务告警或事件泄漏的形式间接暴露。
+    """
     runner = Runner(sink=ListSink())
     stream = runner.stream(_agent(SlowStreamModel()), "go")
 
@@ -430,6 +496,7 @@ async def test_stream_early_exit_cancels_run() -> None:
 
 
 async def test_list_input_and_parent_run_id() -> None:
+    """消息列表输入直传(显式 id 不重排);parent_run_id 贯穿事件链,子 run 血缘可追溯。"""
     sink = ListSink()
     runner = Runner(sink=sink)
     model = TestModel([_response("ok")])

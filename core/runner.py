@@ -16,9 +16,13 @@ T1-6 落地(§2.4 / §2.11;M1 红线:循环体冻结,新能力走注册与事件
     provider 能力降级(§2.8)经 providers.base.apply_profile 在本层接线:硬需求缺 → 报错,
       软需求(并行 / reasoning)→ 降级,不撞 provider 500
     挂起 = 最后一步快照 + pending 集合(§2.6):审批通过 / 崩溃恢复复用同一条快照路径
+    事件定序:消费方以 (step_id, seq) 排序;seq 在事件构造的同步段分配,无重复无空洞
+    失败脱敏:run_failed 的异常消息经 _redact 抹掉 sk- / Bearer 形态的密钥片段
 
 默认内存三件套(MemoryCheckpoint / ConsoleSink / MemoryStore)构造体内实例化,
 避免类定义期默认实例被所有 Runner 共享(§2.11 六轮终审注)。
+公开面收敛在 __all__(Runner / RunConfig / RunResult);其余符号是内部装配件,
+名字与形状都可能随循环调整,外部不要 import。
 """
 
 from __future__ import annotations
@@ -74,12 +78,18 @@ __all__ = ["RunConfig", "RunResult", "Runner"]
 _logger = logging.getLogger("mainspring.runner")
 
 # 失败事件里的密钥脱敏(模型 API 错误 / 工具异常消息可能携带 key 片段)
+# 只认 sk- 前缀与 Bearer 头两种形态;边界与定位见 _redact
 _SECRET_PATTERN = re.compile(r"sk-[A-Za-z0-9_.-]+|Bearer\s+[A-Za-z0-9_.-]+")
 
 
 @dataclass
 class _EventEmitter:
-    """单次 run 的事件发射器:seq 由构造事件的同步段分配,(step_id, seq) 定序。"""
+    """单次 run 的事件发射器:消费方以 (step_id, seq) 定序。
+
+    并发语义:seq 的分配(RunEvent 构造与自增)位于 emit 首个 await 之前的同步段,
+    即使出现并发 emit 也不会重复或跳号;循环内各发射点都是顺序 await,seq 序即
+    实际发生序。start_step 归零 seq:跨步排序必须带 step_id,单独 seq 不保证唯一。
+    """
 
     run_id: str
     parent_run_id: str | None
@@ -110,7 +120,12 @@ class _EventEmitter:
 
 @dataclass
 class _RunState:
-    """循环执行态:run 与 approve/deny/resume 恢复路径共用,循环体只此一份。"""
+    """循环执行态:run 与 approve/deny/resume 恢复路径共用,循环体只此一份。
+
+    由 _prepare_state 统一装配;快照、优雅停机、取消收口都从同一份 state 取数。
+    M1 红线的落点:新能力要么进 _prepare_state 注册(Hook / 护栏 / 模型包装),
+    要么作为事件流出,不许在 _loop 里加分支。
+    """
 
     run_id: str
     emitter: _EventEmitter
@@ -166,7 +181,13 @@ class _ModelStep:
 
 
 def _run_in_new_loop(coro: Coroutine[Any, Any, RunResult]) -> RunResult:
-    """在独立线程的独立事件循环里跑协程(已有运行中循环时的 run_sync 路径)。"""
+    """在独立线程的独立事件循环里跑协程(run_sync 检测到已有运行中循环时的路径)。
+
+    为什么不直接 asyncio.run:当前线程的循环正在跑(Jupyter / 上层 async 框架),
+    再起循环会撞 RuntimeError,也无法阻塞等待结果。线程用 daemon:主线程退出时
+    不必等 run 收尾。结果与异常经 box 原样带回主线程重抛(含 CancelledError),
+    调用方拿到的语义与 run() 一致。
+    """
     loop = asyncio.new_event_loop()
     box: dict[str, Any] = {}
 
@@ -205,7 +226,13 @@ def _cancel_all(loop: asyncio.AbstractEventLoop) -> None:
 
 
 class Runner:
-    """运行循环(无状态调度器,run 状态全部在 RunEvent / RunSnapshot 中)。"""
+    """agent 运行循环:无状态调度器,run 状态全部在 RunEvent / RunSnapshot 中。
+
+    Runner 实例可复用、可并发跑多个 run;构造时注入三个可替换件,缺省用进程内实现
+    (见模块尾注):checkpoint 决定挂起 / 恢复能力,sink 决定事件去向,store 决定
+    会话历史存放。同 run_id 的 approve / deny / resume 以 asyncio.Lock 互斥;
+    多进程部署不在 v1 保证范围(§2.11)。
+    """
 
     def __init__(
         self,
@@ -214,6 +241,7 @@ class Runner:
         sink: TracingSink | None = None,
         store: SessionStore | None = None,
     ) -> None:
+        """注入 checkpoint / sink / store;缺省进程内实现,构造体内实例化(见模块尾注)。"""
         self.checkpoint: RunCheckpoint = (
             checkpoint if checkpoint is not None else MemoryCheckpoint()
         )
@@ -237,7 +265,15 @@ class Runner:
         deps: Any = None,
         cfg: RunConfig | None = None,
     ) -> RunResult:
-        """非流式执行一次 run;工具异常回填、max_turns 优雅终态。"""
+        """非流式执行一次 run,返回终态 RunResult。
+
+        参数:session 传入则先载入历史、终态统一回写(幂等去重靠 Message.id);deps
+        透传给工具 / Hook / 护栏;cfg 覆盖 Agent 级 max_turns 等运行配置。
+
+        返回与异常:正常终态(含 max_turns / 预算 / no_progress)返回 RunResult 不抛;
+        审批挂起返回 status="pending" + pending 列表;工具异常收口为 is_error 回填,
+        不炸 run;其余异常发 run_failed 事件后原样抛出。
+        """
         return await self._run(
             agent,
             input,
@@ -282,7 +318,9 @@ class Runner:
         """流式执行并逐个产出 RunEvent(最终态看 run_finished 事件)。
 
         与非流式走同一循环;模型调用入口换成 ChatModel.stream + StreamAggregator,
-        全部 llm_delta 消费完后结果与 run() 一致(T1-6 验收)。
+        全部 llm_delta 消费完后结果与 run() 一致(T1-6 验收)。消费方提前 break 或
+        抛错时,finally 会取消后台 run 任务——流断了 run 不再空转;正常消费完则由
+        await task 透传循环内异常。
         """
         queue: asyncio.Queue[RunEvent | None] = asyncio.Queue()
 
@@ -326,6 +364,8 @@ class Runner:
         """批准单个待审批调用;pending 全部 resolved 后从快照恢复执行。
 
         返回 None 表示仍有待审批调用,run 保持挂起;返回 RunResult 即恢复后的终态。
+        出错面:call_id 不在 pending、无快照、agent 不一致、TTL 过期均抛 AgentRunError。
+        与 deny / resume 串行执行(_run_lock),不会与恢复路径交错写快照。
         """
         async with self._run_lock(run_id):
             snapshot = await self._decision_snapshot(run_id, agent)
@@ -361,7 +401,12 @@ class Runner:
         deps: Any | None = None,
         reason: str | None = None,
     ) -> RunResult | None:
-        """拒绝单个待审批调用:按 Hook deny 同一语义转 is_error 回填,再继续循环。"""
+        """拒绝单个待审批调用:按 Hook deny 同一语义转 is_error 回填,再继续循环。
+
+        返回 None / RunResult 的语义同 approve;被拒的 reason 进 tool 消息,模型可见
+        (教模型改走别的路径而不是卡死)。call_id 非法 / 状态不对 / TTL 过期抛
+        AgentRunError(见 _decision_snapshot)。
+        """
         async with self._run_lock(run_id):
             snapshot = await self._decision_snapshot(run_id, agent)
             call = _pop_pending(snapshot, call_id, run_id)
@@ -390,7 +435,12 @@ class Runner:
         *,
         deps: Any | None = None,
     ) -> RunResult:
-        """从最后快照重建循环继续执行(崩溃恢复);运行配置以快照内 config 为准。"""
+        """从最后快照重建循环继续执行(崩溃恢复);运行配置以快照内 config 为准。
+
+        可恢复状态:running(步末快照)/ cancelled(优雅停机落库,重启后续跑正是其
+        用途);状态为 pending 说明人还没裁定,直接恢复会绕过审批,故抛错——先
+        approve / deny 再 resume。传入的 agent 只用于校验与装配,历史与配置全取自快照。
+        """
         async with self._run_lock(run_id):
             # cancelled 也要能恢复:优雅停机(§2.6)落的就是 cancelled 快照,重启后续跑正是
             # 它的用途;只有 pending 例外——待审批未裁定,续跑会绕过人的决定
@@ -405,7 +455,11 @@ class Runner:
             return await self._resume_snapshot(run_id, snapshot, agent, deps)
 
     def _run_lock(self, run_id: str) -> asyncio.Lock:
-        """同 run_id 的 approve / deny / resume 互斥(v1 单进程,§2.11)。"""
+        """同 run_id 的 approve / deny / resume 互斥(v1 单进程,§2.11)。
+
+        锁按 run_id 惰性创建、不主动回收:终态 run 的锁留在表里,量级随 run 数增长,
+        单进程内可接受;跨进程不互斥,外层需自行加锁。
+        """
         lock = self._locks.get(run_id)
         if lock is None:
             lock = asyncio.Lock()
@@ -474,7 +528,11 @@ class Runner:
         agent: Agent,
         deps: Any,
     ) -> RunResult:
-        """从快照重建执行态:先执行已批准但仍未回填的调用,再进入同一循环。"""
+        """从快照重建执行态:先补齐已批准但仍未回填的调用,再进入同一循环。
+
+        快照消息深拷贝后作为起点,循环对它的修改在 finally 里统一 append 回 Session;
+        若本次恢复又挂起(suspended=True),Session 保持 active,等下一次审批动作收口。
+        """
         emitter = _decision_emitter(self.sink, run_id, snapshot)
         session = (
             Session(snapshot.session_id, self.store) if snapshot.session_id is not None else None
@@ -530,6 +588,13 @@ class Runner:
         streaming: bool,
         collector: Callable[[RunEvent], Awaitable[None]] | None,
     ) -> RunResult:
+        """run 主体:run() / stream() 共用的唯一入口,各终态的收口全在此。
+
+        生命周期:begin_run → 载历史 + 归一输入 → 装配执行态 → 输入护栏与首步并行
+        → _loop。三条退出分支互斥:_SuspendRun(吞掉转 pending 结果)、CancelledError
+        (先 _cancel 落快照 + 发终态,再原样抛)、Exception(发 run_failed 后抛)。
+        finally 统一回写 Session;挂起时保持 active(§2.9)。
+        """
         resolved_cfg = cfg or RunConfig()
         run_id = f"run_{uuid.uuid4().hex}"
         emitter = _EventEmitter(
@@ -663,6 +728,13 @@ class Runner:
         )
 
     async def _loop(self, state: _RunState, streaming: bool) -> RunResult:
+        """核心循环体(M1 红线:冻结——新能力只走注册与事件,不改本方法)。
+
+        每步固定五拍:步首预算检查(_budget_stop)→ 模型调用(_invoke)→ 用量归集 →
+        assistant 消息入列 → 有 tool_calls 则回填后续跑,否则走 _finish 终态。
+        所有终止口径(max_turns / 墙钟 / token / 无进展 / 步内触发)收敛在
+        _budget_stop 一个出口,循环体不做其它策略判断。
+        """
         while True:
             stop = _budget_stop(state)
             if stop is not None:
@@ -802,6 +874,7 @@ class Runner:
             *(self._execute_call(state, call) for call in runnable), return_exceptions=True
         )
         results: dict[int, ToolResult] = {
+            # pydantic 模型默认不可哈希,只能按对象身份 id(call) 建索引
             id(call): (
                 outcome if isinstance(outcome, ToolResult) else _failed_result(call, outcome)
             )
@@ -909,7 +982,12 @@ class Runner:
         )
 
     async def _suspend(self, state: _RunState, pending: list[PendingCall]) -> NoReturn:
-        """挂起:落最后一步快照 + pending 集合,发 approval_pending,抛控制流。"""
+        """挂起:落最后一步快照 + pending 集合,发 approval_pending,抛 _SuspendRun。
+
+        顺序有意为先落库后发事件:审批人收到 approval_pending 时,快照必须已经可
+        load_run,否则并发 approve 会撞「无快照」。抛出后由调用方(_run / _resume_snapshot)
+        收口为 status="pending" 的 RunResult,Session 保持 active。
+        """
         snapshot = self._snapshot(state, status="pending", pending=pending)
         await self.checkpoint.save_step(state.run_id, snapshot)
         for item in pending:
@@ -937,6 +1015,11 @@ class Runner:
         *,
         output_type: type[Any] | None = None,
     ) -> RunResult:
+        """统一终态出口:发 run_finished(用量 / finish_reason / 结构化 output)并返回。
+
+        预算类终止经 detail 携带具体数字(§2.4 run_finished 扩展键);output 解析失败
+        静默为 None(见 _parse_output_quietly),不让收尾路径再抛错。
+        """
         payload: dict[str, Any] = {
             "total_usage": usage.model_dump(),
             "finish_reason": finish_reason,
@@ -1024,6 +1107,7 @@ class Runner:
                 usage=finished.usage if isinstance(finished, ModelResponse) else Usage(),
             )
         response = await model_task
+        # 护栏晚于模型完成也要等:晚到的 deny 依旧拦截,放行不能早于判定完成
         outcome = check.result() if check.done() else await check
         if not outcome.allowed:
             return _ModelStep(violations=outcome.violations, usage=response.usage)
@@ -1160,6 +1244,7 @@ def _parse_output_quietly(output_type: type[Any] | None, message: Message | None
 
 
 def _build_registry(agent: Agent) -> ToolRegistry:
+    """按 agent 当前声明装配 ToolRegistry;approve / resume 路径同样从这里重建。"""
     registry = ToolRegistry()
     for instance in agent.tools:
         registry.register(instance)
@@ -1196,12 +1281,14 @@ def _input_text(value: str | list[Message]) -> str:
 
 
 def _normalize_input(value: str | list[Message]) -> list[Message]:
+    """输入归一:str 包成单条 user 消息;Message 列表浅拷贝接纳(消息对象不复制)。"""
     if isinstance(value, str):
         return [Message(role="user", content=value)]
     return list(value)
 
 
 def _build_prompt(system: str, conversation: list[Message]) -> list[Message]:
+    """拼本步请求视图:system 常量区固定插在最前,会话消息保持原序。"""
     messages = list(conversation)
     if system:
         messages.insert(0, Message(role="system", content=system))
@@ -1227,6 +1314,7 @@ def _assign_id(message: Message, run_id: str, index: int) -> Message:
 
 
 def _tool_message(result: ToolResult, call: ToolCall, run_id: str, index: int) -> Message:
+    """把 ToolResult 落成 role="tool" 消息;id 同 _assign_id 规则(f"{run_id}-{index}")。"""
     return Message(
         id=f"{run_id}-{index}",
         role="tool",
@@ -1360,11 +1448,20 @@ def _skipped_result(call: ToolCall, finish_reason: ModelFinishReason) -> ToolRes
 
 
 def _redact(message: str) -> str:
+    """展示层脱敏:抹掉 sk- / Bearer 形态的密钥片段(run_failed 事件用)。
+
+    是兜底不是承诺:其它形态的凭据不在正则覆盖内,密钥本就不该进异常消息
+    (源头治理优先);这里的职责是最后一条防线,不是合规保证。
+    """
     return _SECRET_PATTERN.sub("***", message)
 
 
 def _decision_emitter(sink: TracingSink, run_id: str, snapshot: RunSnapshot) -> _EventEmitter:
-    """审批 / 恢复事件的发射器:step_id 接续快照,seq 从 0 重排。"""
+    """审批 / 恢复事件的发射器:step_id 接续快照,seq 从 0 重排。
+
+    注意边界:挂起前同一步可能已发出若干事件,恢复后 seq 重新从 0 计——同一
+    step_id 内 seq 会重复,消费方不要假设 (step_id, seq) 跨挂起全局唯一。
+    """
     emitter = _EventEmitter(
         run_id=run_id,
         parent_run_id=snapshot.config.parent_run_id,
@@ -1388,6 +1485,7 @@ def _default_approval_reason(call: ToolCall) -> str:
 
 
 def _last_assistant(messages: list[Message]) -> Message | None:
+    """取消息列表中最后一条 assistant;恢复路径据此判断哪些 tool_call 尚未回填。"""
     for message in reversed(messages):
         if message.role == "assistant":
             return message

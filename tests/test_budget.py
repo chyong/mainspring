@@ -151,6 +151,7 @@ def _agent(model: ChatModel, tools: list[Tool]) -> Agent:
 
 
 async def test_token_budget_stops_at_step_boundary_with_exhausted_event() -> None:
+    """步首判定:预算在步边界生效,不拦腰打断在途步——已产出的部分结果仍随终态返回。"""
     executed.clear()
     sink = ListSink()
     model = ScriptModel(
@@ -220,6 +221,7 @@ async def test_wall_clock_cancels_inflight_tool_and_backfills_error() -> None:
 
 
 async def test_wall_clock_within_budget_finishes_normally() -> None:
+    """墙钟内完成则与无预算无异:计时机制不得给正常路径引入行为差异。"""
     completed.clear()
     model = ScriptModel([_call_response(["add"])])
 
@@ -276,6 +278,7 @@ async def test_no_progress_triggers_and_escalates_to_human() -> None:
 
 
 async def test_alternating_tool_sequence_is_progress_not_no_progress() -> None:
+    """add → echo 交替是指纹变化:检测针对「重复」,不惩罚正常的交替调用。"""
     executed.clear()
     model = ScriptModel([_call_response(["add"]), _call_response(["echo"])])
 
@@ -287,6 +290,7 @@ async def test_alternating_tool_sequence_is_progress_not_no_progress() -> None:
 
 
 async def test_no_progress_window_of_one() -> None:
+    """窗口为 1 的下限边界:一步重复即判,极小配置下检测器仍然成立。"""
     executed.clear()
     model = ScriptModel([_call_response(["add"])])
 

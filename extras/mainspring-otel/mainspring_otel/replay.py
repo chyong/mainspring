@@ -41,6 +41,7 @@ def parse_events(lines: Iterable[str], *, source: str = "<stream>") -> list[RunE
 
 
 def load_events(path: str | Path) -> list[RunEvent]:
+    """读 JSONL 文件并解析;文件不存在抛 OSError,坏行抛 ValueError(带路径与行号)。"""
     file_path = Path(path)
     with file_path.open(encoding="utf-8") as handle:
         return parse_events(handle, source=str(file_path))
@@ -80,6 +81,7 @@ def _read(path: str) -> list[RunEvent]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """CLI 入口:退出码 0 = 重放完成,2 = 读入失败;统计信息走 stderr 不污染 stdout。"""
     parser = argparse.ArgumentParser(
         prog="mainspring-replay", description="按 run_id 重放 mainspring 事件流(JSONL)"
     )

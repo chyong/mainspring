@@ -163,6 +163,9 @@ def test_network_block_allows_loopback_only() -> None:
 
 
 def test_replay_detects_prompt_drift() -> None:
+    """严格模式下请求指纹(含 prompt)不匹配即报漂移:黄金样本不是模糊参考,
+    回放请求必须与录制逐字节对齐,否则「回放通过」就退化成「碰巧能跑」。
+    """
     fixture = load_fixture(OLLAMA_CASE)
     model = ReplayModel(fixture)
     agent = _agent(fixture, model)
@@ -172,6 +175,9 @@ def test_replay_detects_prompt_drift() -> None:
 
 
 def test_replay_non_strict_tolerates_drift() -> None:
+    """非严格模式按顺序消费交互、不做指纹比对:用于「形状一致、内容允许漂移」
+    的近似回放,以及刻意构造的漂移输入(见 test_replay_detects_prompt_drift)。
+    """
     fixture = load_fixture(OLLAMA_CASE)
     model = ReplayModel(fixture, strict=False)
 
@@ -182,6 +188,7 @@ def test_replay_non_strict_tolerates_drift() -> None:
 
 
 def test_replay_exhausted_raises() -> None:
+    """脚本条目耗尽仍来请求必须报错:静默返回会让测试假绿,断言撞上空值才炸。"""
     fixture = new_fixture(provider="test", model="test-model", case="empty")
     agent = Agent(name="demo", instructions="", model=ReplayModel(fixture), tools=[add])
 
@@ -227,6 +234,9 @@ async def test_recording_model_wraps_and_records() -> None:
 
 
 async def test_recording_model_records_streamed_response() -> None:
+    """流式响应要被聚合落盘:回放侧拿到的是完整响应而非分片,
+    否则录制与回放走的就是两套数据形状。
+    """
     inner = TestModel(["流式回答"])
     fixture = new_fixture(provider="test", model="test-model", case="stream")
     recorder = RecordingModel(inner, fixture)
@@ -244,6 +254,11 @@ async def test_recording_model_records_streamed_response() -> None:
 
 
 def test_fixture_roundtrip_and_version_guard(tmp_path: Path) -> None:
+    """两件事:序列化往返无损;schema_version 不认识就拒载。
+
+    版本闸门挡住的是「旧样本被新代码按新结构误读」——宁可显式报错,
+    也不能让字段错位悄悄变成错误的断言。
+    """
     fixture = new_fixture(provider="ollama", model="qwen3:14b", case="roundtrip")
     path = fixture_path(tmp_path, fixture.provider, fixture.model, fixture.case)
 

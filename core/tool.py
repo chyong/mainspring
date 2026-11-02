@@ -1,5 +1,10 @@
 """工具系统 v1(T1-5):签名即 schema、注册即收编、执行管道统一收口。
 
+定位:工具是 Agent 与外部世界的边界,稳定性(任何失败都转 is_error 回填,不炸 run)与
+安全(结果包裹转义、untrusted 标记)两条边界都在本层收口。数据流:模型产出 ToolCall
+(arguments 为原文 JSON 字符串)→ Tool.execute 管道 → ToolResult(分隔标记包裹)→
+Runner 以 role="tool" Message 回填上下文。
+
 设计说明:
 
 1. `@tool` 从函数签名 + 类型注解生成 JSON Schema(参数模型由 pydantic create_model
@@ -48,7 +53,11 @@ TOOL_RESULT_CLOSE = "</tool_result>"
 
 @dataclass(frozen=True)
 class Tool:
-    """可调用工具本体:ToolSpec 是可执行实现与 JSON Schema 的合体。"""
+    """可调用工具本体:ToolSpec(schema 元数据)+ func(实现)+ params_model(校验)三合一。
+
+    Registry 与执行管道只认 Tool,不裸调 func;执行管道把失败统一收口为 is_error 回填,
+    而不是向 run 传播异常。
+    """
 
     spec: ToolSpec
     func: Callable[..., Any]
@@ -61,7 +70,13 @@ class Tool:
         return inspect.iscoroutinefunction(self.func)
 
     async def execute(self, call: ToolCall) -> ToolResult:
-        """执行管道:JSON 解析 → 参数校验 → 调用(超时 / 幂等重试)→ 结果包裹。"""
+        """执行管道:JSON 解析 → 参数校验 → 调用(超时 / 幂等重试)→ 结果包裹。
+
+        任何一步失败都收口为 is_error=True 的 ToolResult,错误文本面向模型、可自愈。
+        重试只认 ToolRetryError(工具自己声明「这次值得重来」)且仅当 spec.idempotent;
+        TimeoutError 与其余异常一律不重试,直接回填——工具层没有模型层那样的错误分类表,
+        重试资格只能显式声明,不能靠错误形状猜。
+        """
         args = self._parse_arguments(call.arguments)
         if isinstance(args, str):  # 解析 / 校验失败:message 已面向模型
             return ToolResult(call_id=call.id, content=_wrap(args), is_error=True)
@@ -84,9 +99,11 @@ class Tool:
                     content=_wrap(_stringify(value)),
                     untrusted=self.untrusted,
                 )
+        # 循环内每条路径都已 return;此行仅为满足类型检查,正常不可达
         return self._error(call, "工具重试次数已用尽")
 
     async def _invoke(self, args: dict[str, Any]) -> Any:
+        """带墙钟调用实现:异步直接 await,同步丢线程池(to_thread)不阻塞事件循环。"""
         if self.is_async:
             return await asyncio.wait_for(self.func(**args), timeout=self.spec.timeout)
         return await asyncio.wait_for(
@@ -95,7 +112,7 @@ class Tool:
 
     def _parse_arguments(self, raw: str) -> dict[str, Any] | str:
         """解析并校验参数;失败返回面向模型的错误文本(str 标记与 dict 区分)。"""
-        text = raw.strip() or "{}"
+        text = raw.strip() or "{}"  # 无参工具常被模型省略 arguments,空串按空对象处理
         try:
             payload = json.loads(text)
         except json.JSONDecodeError as exc:
@@ -116,12 +133,18 @@ class Tool:
 
 
 class ToolRegistry:
-    """工具注册表:注册即收编,执行入口统一走 Tool.execute。"""
+    """工具注册表:注册即收编,执行入口统一走 Tool.execute。
+
+    同名冲突显式报错而不覆盖——静默换实现会让「哪个实现生效」取决于注册顺序,不可审计。
+    execute 对未注册的工具名回填 is_error 并附可用清单,把模型幻觉转成一次可自愈的纠错
+    而非 run 失败;specs 按注册顺序输出(dict 保持插入序)。
+    """
 
     def __init__(self) -> None:
         self._tools: dict[str, Tool] = {}
 
     def register(self, instance: Tool) -> Tool:
+        """注册 Tool 实例,返回原实例(便于 `registry.register(tool(f))` 一行写完)。"""
         if not isinstance(instance, Tool):
             raise TypeError("ToolRegistry.register 只接受 @tool 装饰后的 Tool 实例")
         name = instance.spec.name
@@ -172,6 +195,7 @@ def tool(
     """把函数变成 Tool:支持 `@tool` 与 `@tool(name=..., timeout=...)` 两种写法。
 
     - 参数必须有类型注解(注解是 schema 唯一事实源);不支持 *args / **kwargs / self;
+    - 异步生成器显式拒绝:工具结果以单个 ToolResult 收口,流式语义 v1 未定义;
     - description 缺省取 docstring;
     - strict=True 时按 OpenAI strict 规则清洗 schema;
     - idempotent=True 才允许 ToolRetryError 触发 RetryPolicy 退避重试。
@@ -207,6 +231,11 @@ def tool(
 
 
 def _build_params_model(func: Callable[..., Any]) -> type[BaseModel]:
+    """从函数签名构建 pydantic 参数模型(校验与 schema 生成的共同底座)。
+
+    变长参数 / self / 缺注解都在注册时显式报错:注解是 schema 唯一事实源,缺了宁可
+    注册即失败,不可执行时才炸。extra="forbid" 让模型多传参数也过不了校验,错误可回填自愈。
+    """
     try:
         hints = get_type_hints(func)
     except Exception:  # 局部前向引用无法解析时退回签名注解
@@ -240,6 +269,7 @@ def _build_params_model(func: Callable[..., Any]) -> type[BaseModel]:
 
 
 def _parameters_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """参数模型转 JSON Schema:去掉 pydantic 按类名生成的 title 噪音;补 type:object 兜底。"""
     schema = model.model_json_schema()
     schema.pop("title", None)
     schema.setdefault("type", "object")
@@ -257,6 +287,11 @@ def clean_schema_for_strict(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 def _strict_node(node: Any) -> Any:
+    """递归清洗 schema 树,落实 OpenAI strict 的两条硬规则。
+
+    对象节点一律 additionalProperties=False 且 required=全部属性(可选语义用 nullable
+    表达,见 clean_schema_for_strict);list 逐项下钻,标量原样返回。
+    """
     if isinstance(node, list):
         return [_strict_node(item) for item in node]
     if not isinstance(node, dict):
@@ -274,11 +309,15 @@ def _strict_node(node: Any) -> Any:
 
 
 def _wrap(content: str) -> str:
+    """用分隔标记包裹内容;正文里的闭合标记先转义,防模型伪造结果提前闭合(防注入)。"""
     safe = content.replace(TOOL_RESULT_CLOSE, r"<\/tool_result>")
     return f"{TOOL_RESULT_OPEN}\n{safe}\n{TOOL_RESULT_CLOSE}"
 
 
 def _stringify(value: Any) -> str:
+    """返回值统一转文本:str 原样、BaseModel 走 model_dump_json、其余 json.dumps(不可
+    序列化对象由 default=str 兜底);None 转空串——「空输出」不是错误,区分交给 is_error。
+    """
     if value is None:
         return ""
     if isinstance(value, str):
@@ -289,6 +328,10 @@ def _stringify(value: Any) -> str:
 
 
 def _format_validation_error(exc: ValidationError) -> str:
+    """把 pydantic 校验错误转成面向模型的多行文本:字段路径 + 原因 + 修正提示。
+
+    「教模型自愈」的一环——模型读到结构化错误即可修正参数重新调用,而不是 run 失败。
+    """
     lines = ["参数校验失败:"]
     for error in exc.errors():
         location = ".".join(str(item) for item in error["loc"]) or "<root>"
@@ -298,6 +341,11 @@ def _format_validation_error(exc: ValidationError) -> str:
 
 
 def _backoff(policy: RetryPolicy, attempt: int) -> float:
+    """退避公式与 model.call_with_retry 完全一致:指数增长 * 抖动(0.5~1.5)再夹上限。
+
+    模型调用与工具重试共用 RetryPolicy 数据模型,退避行为也保持同一手感——运维调参时,
+    一处的经验可以直接迁移到另一处。
+    """
     raw = policy.initial_backoff * (2 ** (attempt - 1))
     delay: float = min(policy.max_backoff, raw * random.uniform(0.5, 1.5))
     return delay

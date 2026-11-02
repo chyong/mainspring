@@ -1,8 +1,9 @@
 """T2-2:内置权限白名单(Agent.allowed_tools + PermissionHook)。
 
-覆盖:精确名命中 / 未命中、通配符与精确名混合、大小写确定性、空列表禁止一切、
-None 零行为变化(不注入 Hook、无 hook 事件)、Runner 自动前置(越权先于业务 Hook 被拒)、
-yaml 装配路径与手工构造一致(两条路径同源 build_pipeline)。
+allowed_tools 的两档语义相反,各有专测钉住:None = 不启用(零行为变化,不注入 Hook、
+无 hook 事件),[] = 全禁(最小权限默认)。其余覆盖:精确名命中 / 未命中、通配符与
+精确名混用、大小写确定性、Runner 自动前置(越权先于业务 Hook 被拒,deny 即短路)、
+审计事件口径,以及 yaml 装配路径与手工构造一致(两条路径同源 build_pipeline)。
 """
 
 from __future__ import annotations
@@ -109,6 +110,7 @@ async def test_exact_name_allows_and_denies() -> None:
 
 
 async def test_wildcard_and_exact_mix() -> None:
+    """通配与精确名混用:read_* 盖一族,delete_file 只盖一个,互不干扰。"""
     hook = PermissionHook(["read_*", "delete_file"])
 
     assert hook.permits("read_file")
@@ -118,11 +120,13 @@ async def test_wildcard_and_exact_mix() -> None:
 
 
 async def test_matching_is_case_sensitive_and_deterministic() -> None:
+    """大小写折叠即绕过口子:Read_File 不得命中 read_file,匹配用 fnmatchcase。"""
     hook = PermissionHook(["read_file"])
     assert not hook.permits("Read_File")  # fnmatchcase:不做大小写折叠
 
 
 async def test_empty_whitelist_denies_everything() -> None:
+    """[] 是最小权限默认:全禁而不是全放,describe() 也如实说明。"""
     hook = PermissionHook([])
     verdict = await hook.pre_tool_use(_call("read_file"), _ctx())
     assert verdict.action == "deny"
@@ -131,6 +135,7 @@ async def test_empty_whitelist_denies_everything() -> None:
 
 
 async def test_post_is_noop_for_permission_hook() -> None:
+    """权限只管准入:post 阶段无事可做,返回 None 不产生副作用。"""
     assert (
         await PermissionHook(["read_file"]).post_tool_use(
             _call("read_file"),
@@ -142,6 +147,7 @@ async def test_post_is_noop_for_permission_hook() -> None:
 
 
 def test_build_pipeline_prepends_permission_only_when_enabled() -> None:
+    """前置条件化:给了白名单才注入 PermissionHook 且排最前,没给就是原管道。"""
     biz = CountingHook()
 
     plain = build_pipeline([biz])  # type: ignore[list-item]
@@ -175,6 +181,7 @@ async def _run_with(
 
 
 async def test_runner_denies_out_of_whitelist_call_with_audit_event() -> None:
+    """越权在 Runner 层被拒:工具结果标 is_error,审计留 deny 事件,run 仍正常收尾。"""
     sink, result = await _run_with(["read_*"], [_call("delete_file")], [])
 
     assert result.status == "finished"
@@ -190,6 +197,7 @@ async def test_runner_denies_out_of_whitelist_call_with_audit_event() -> None:
 
 
 async def test_allowed_call_executes_normally() -> None:
+    """放行路径零损耗:白名单命中照常执行,结果不受权限层影响。"""
     sink, _ = await _run_with(["read_*"], [_call("read_meta")], [])
 
     tool_event = sink.of_type("tool_call")[0]
@@ -198,6 +206,7 @@ async def test_allowed_call_executes_normally() -> None:
 
 
 async def test_none_whitelist_is_zero_behaviour_change() -> None:
+    """None = 未启用:不注入 Hook、无审计事件、危险调用照常执行——与 [] 语义相反。"""
     sink, result = await _run_with(None, [_call("delete_file")], [])
 
     assert result.status == "finished"
@@ -215,6 +224,7 @@ async def test_permission_runs_before_business_hooks() -> None:
 
 
 async def test_business_hook_still_runs_for_allowed_call() -> None:
+    """放行不短路:权限 allow 后业务 Hook 照常被考察,审计序为 permission → biz。"""
     biz = CountingHook("biz")
     sink, _ = await _run_with(["read_*"], [_call("read_file")], [biz])
 
@@ -226,6 +236,7 @@ async def test_business_hook_still_runs_for_allowed_call() -> None:
 
 
 async def test_yaml_assembly_path_matches_manual_construction() -> None:
+    """装配同源:yaml 声明的 allowed_tools 直达运行时 Agent,deny 行为与手工构造一致。"""
     config = load_config(
         """
 model:

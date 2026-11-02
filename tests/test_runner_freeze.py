@@ -21,7 +21,9 @@ import textwrap
 from mainspring.runner import Runner
 
 # 2026-10-31 T5-4 红线复检时冻结;此前最后一次结构性改动是 T1-6 预留挂起点。
-LOOP_AST_DIGEST = "0e05ca1810722db9"
+# 2026-11-02 摘要更新:全库注释优化重写了 _loop 的 docstring(代码零改动,AST 中
+# docstring 是表达式节点故摘要随之变化);结构本身未动。
+LOOP_AST_DIGEST = "245bd3153e8df5a1"
 MAX_LOOP_LINES = 100
 
 

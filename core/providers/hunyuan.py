@@ -30,6 +30,7 @@ def create_model(
     profile: ModelProfile | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> OpenAICompatibleModel:
+    """构建腾讯混元方言实例;密钥 / 思考款差异见模块说明,协议层零专属代码。"""
     return OpenAICompatibleModel(
         profile=profile or default_profile("hunyuan", model),
         provider=build_provider("hunyuan", api_key=api_key, base_url=base_url),

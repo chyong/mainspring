@@ -71,6 +71,7 @@ class _Database:
         self._lock = asyncio.Lock()
 
     async def pool(self) -> asyncpg.Pool:
+        # 双重检查 + 锁:并发首次访问只建一次池、只跑一次建表
         if self._pool is None:
             async with self._lock:
                 if self._pool is None:
@@ -104,6 +105,7 @@ class PostgresSessionStore:
         if not messages:
             return
         pool = await self._db.pool()
+        # 整批一个事务:要么全部入库要么全部回滚,配合 ON CONFLICT 幂等,失败重试整批安全
         async with pool.acquire() as connection, connection.transaction():
             for message in messages:
                 await connection.execute(
@@ -134,6 +136,9 @@ class PostgresCheckpoint:
         return None if row is None else RunSnapshot.model_validate_json(row["payload"])
 
     async def save_step(self, run_id: str, step: RunSnapshot) -> None:
+        """整包覆盖写(INSERT ... ON CONFLICT):后写者胜;并发写同一 run 由主键串行化,
+        不会产生半截快照。跨进程竞态收口用 save_step_if 的 CAS。
+        """
         pool = await self._db.pool()
         await pool.execute(
             "INSERT INTO ms_runs (run_id, status, saved_at, payload) "

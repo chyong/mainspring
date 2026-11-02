@@ -61,7 +61,12 @@ class MCPTransportError(RuntimeError):
 
 @runtime_checkable
 class Transport(Protocol):
-    """一条 MCP 传输:启动、请求、关闭。"""
+    """一条 MCP 传输:启动、请求、关闭;不持有会话状态,可被 client 随时重建。
+
+    request 返回 None 表示本次调用无响应体(如 HTTP 202);`on_server_request` 是
+    Protocol 之外的可选扩展点——支持服务端反问的传输自己挂上,不支持的不挂
+    (见模块 docstring 第 1 / 5 条)。
+    """
 
     async def start(self) -> None: ...
 
@@ -199,6 +204,9 @@ class StdioTransport:
             return
 
     async def aclose(self) -> None:
+        """关闭顺序:停 stderr 收集 → 关 stdin(EOF 让 server 自行退出)→ terminate,
+        2 秒不退才 kill——尽量给 server 优雅退出的机会,而不是上来就杀。
+        """
         process, self._process = self._process, None
         if self._stderr_task is not None:
             self._stderr_task.cancel()
@@ -314,7 +322,11 @@ def _windows_command(command: Sequence[str]) -> list[str]:
 
 
 def _match_sse(text: str, request_id: Any) -> dict[str, Any] | None:
-    """从 SSE 文本中取 id 匹配的 JSON-RPC 响应;非 JSON 的 data 行跳过。"""
+    """从 SSE 文本中取 id 匹配的 JSON-RPC 响应;非 JSON 的 data 行跳过。
+
+    事件按空行分界(连续 `data:` 行拼接成一个事件);没有 id 匹配的响应就返回 None——
+    流里还可能是通知、进度事件或别的调用迟到的响应,一律不算本次调用的结果。
+    """
     data_lines: list[str] = []
     events: list[str] = []
     for line in text.splitlines():

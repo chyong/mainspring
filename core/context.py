@@ -1,4 +1,8 @@
-"""上下文管理器(T3-7):窗口占用触发压缩,长会话不爆窗。
+"""上下文压缩(T3-7):窗口占用触发,把「请求视图」压进模型窗口,长会话不爆窗。
+
+数据流:策略由 `Agent.context_policy` 声明 → 装配层以策略 + 模型窗口大小构建
+ContextManager(每 run 一个实例)→ 每步调模型前 `fit` 一遍,拿
+CompactResult.messages 当请求体;compacted=True 时 Runner 发 context_compact 事件。
 
 三条边界写死在实现里:
 
@@ -51,6 +55,7 @@ _MIN_SUMMARY_CLIP = 40
 # 截断工具结果时头部占比:头部留完整的「结论 / 表头」,尾部留「最后几行」
 _HEAD_RATIO = 0.7
 
+# 可注入的模型摘要器:签名与 extractive_summary 对齐,装配层换模型摘要时注入
 Summarizer = Callable[[Sequence[Message]], Awaitable[str]]
 
 
@@ -101,6 +106,8 @@ class ContextManager:
     """按 `ContextPolicy` 把请求视图压到窗口阈值以内。
 
     每步调用一次 `fit`;不超阈值时它只是算两次 token(计数带缓存),不改任何消息。
+    实例按 run 创建、不跨 run 复用:`_handles` 句柄表只增不减且随实例存活,复用会
+    泄漏内存,还会让上一 run 的句柄在本 run 意外可取——句柄语义是 run 内有效。
     """
 
     def __init__(
@@ -133,14 +140,20 @@ class ContextManager:
         return max(1, int(self.context_window * self.policy.compact_threshold))
 
     def count(self, system: str, messages: Sequence[Message]) -> int:
-        """窗口占用估算:system + 消息序列。"""
+        """窗口占用估算:system + 消息序列;keep_system=False 时不计 system 部分。"""
         base = self._counter.count(system) if self.policy.keep_system else 0
         return base + self._counter.count_messages(messages)
 
     # ------------------------------------------------------------------ 入口
 
     async def fit(self, system: str, conversation: Sequence[Message]) -> CompactResult:
-        """把消息序列压到阈值以内;不需要压缩时原样返回(compacted=False)。"""
+        """把会话压进窗口阈值,返回本次请求可用的消息视图;入参序列不被修改。
+
+        compacted = after < before,Runner 以它决定是否发 context_compact 事件:
+        未超阈值时原样返回(False);超阈值时先截断超长工具结果、仍超再摘要旧轮次,
+        两步的量数分别落在 truncated_tool_results / summarized_messages,summary
+        保留摘要原文供劣化排查。
+        """
         before = self.count(system, conversation)
         if before <= self.budget:
             return CompactResult(
@@ -209,6 +222,11 @@ class ContextManager:
     async def _summarize_old(
         self, messages: Sequence[Message], keep_turns: int
     ) -> tuple[list[Message], int, str | None]:
+        """把切点之前的旧消息替换成一条 user 摘要,其后消息原样保留。
+
+        摘要以 user 消息形态回填(它不属于任何既有角色);旧消息为空(keep_turns
+        大于全部轮次)时原样返回,不产出空摘要。
+        """
         cut = _keep_start(messages, keep_turns)
         old, recent = list(messages[:cut]), list(messages[cut:])
         if not old:

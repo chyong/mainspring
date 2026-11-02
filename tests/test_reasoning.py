@@ -91,7 +91,11 @@ def _thinking_turn() -> list[Message]:
 
 
 async def test_thinking_is_not_sent_back_by_default() -> None:
-    """默认不回传:出站消息里连字段名都不该出现。"""
+    """默认不回传:出站消息里连思考字段名都不该出现,而不只是字段值为空。
+
+    检查字段名是因为部分端点见到未知字段或空串都会拒(见下一条用例);
+    工具结果要照常回传——关掉的只是思考,不是整个历史。
+    """
     sink = ListSink()
     await _model(sink.handler).chat(_thinking_turn(), [], ModelSettings())
 
@@ -102,7 +106,11 @@ async def test_thinking_is_not_sent_back_by_default() -> None:
 
 
 async def test_replay_thinking_sends_field_when_enabled() -> None:
-    """打开开关才回传,且字段名与入站键名表同源。"""
+    """打开开关才回传,且出站字段名与入站键名表 REASONING_CONTENT_KEYS 同源。
+
+    同源是关键约束:厂商换思考字段名时只改键名表一处,出站回传自动跟着对,
+    不会出现「入站认得、出站发错名」的单边漂移。
+    """
     sink = ListSink()
     await _model(sink.handler).chat(_thinking_turn(), [], ModelSettings(replay_thinking=True))
 
@@ -201,7 +209,11 @@ def test_image_part_survives_json_round_trip(part: ImagePart) -> None:
 
 
 async def test_base64_image_serializes_to_stable_data_url() -> None:
-    """base64 路径拼出的 data URL 必须能原样复现(两次调用逐字节相同)。"""
+    """base64 路径拼出的 data URL 必须能原样复现(两次调用逐字节相同)。
+
+    逐字节相同是硬要求:base64 差一个字符,厂商端报的是「图片损坏」而非
+    「格式不支持」,链路上没有任何一层能替你发现。
+    """
     sink = ListSink()
     message = Message(role="user", content=[ImagePart(data=TINY_PNG, media_type="image/png")])
     for _ in range(2):
@@ -215,7 +227,7 @@ async def test_base64_image_serializes_to_stable_data_url() -> None:
 
 
 async def test_url_image_is_passed_through_untouched() -> None:
-    """url 路径直传,不回读、不转 base64——转一次就多一次失败机会。"""
+    """url 路径直传,不回读、不转 base64——多一道转换就多一处失败点与一条下载链路。"""
     sink = ListSink()
     message = Message(role="user", content=[ImagePart(url="https://example.com/a.png?x=1")])
     await _model(sink.handler).chat([message], [], ModelSettings())

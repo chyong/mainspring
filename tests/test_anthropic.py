@@ -1,4 +1,14 @@
-"""T3-1:Anthropic 原生方言——消息映射 / thinking 双向 / 缓存打点 / SSE / 错误分类。"""
+"""T3-1:Anthropic 原生方言——出站映射 / 入站映射 / SSE 流 / 错误分类 / thinking 参数。
+
+守护的契约:框架 Message 模型与 Messages API wire 格式互转不丢信息也不添乱——
+system 提升为独立块数组、assistant 块按 thinking → text → tool_use 规范序(§2.1)、
+tool 结果按「角色交替」硬规则合并进 user 消息。thinking_signature 是思考链的防篡改
+凭证:无签名的一律不出站,有签名的原样回传;这条与缓存打点一样没有商量余地。
+
+错误侧:HTTP 状态码与 error.type 双通道归一到统一 error_type 词表(重试 / 降级只认
+这个词表),归类不出的落 unknown 而不是乱猜;流式侧坏帧必须显式报 invalid_response,
+keepalive / 未知事件等噪声帧静默跳过——能容忍的忍,不能容忍的响。
+"""
 
 import json
 from collections.abc import Callable
@@ -120,6 +130,7 @@ async def test_system_is_lifted_to_blocks_and_cache_control_marked() -> None:
 
 
 async def test_cache_control_off_when_profile_or_setting_disables_it() -> None:
+    """两个开关 AND 语义:profile 能力位与单次 cache_hint 任一关掉就完全不打点。"""
     captured: dict[str, Any] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -201,6 +212,7 @@ async def test_assistant_blocks_follow_canonical_order_and_merge_tool_results() 
 
 
 async def test_unsigned_thinking_never_leaves_and_empty_message_is_skipped() -> None:
+    """无签名 thinking 不出站(严格端点会 400),空 content 的 assistant 整条丢弃。"""
     captured: dict[str, Any] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -223,6 +235,7 @@ async def test_unsigned_thinking_never_leaves_and_empty_message_is_skipped() -> 
 
 
 async def test_image_parts_map_to_base64_and_url_sources() -> None:
+    """ImagePart 两种来源各自映射:base64 进 source.data,URL 进 source.url。"""
     captured: dict[str, Any] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -257,6 +270,7 @@ async def test_image_parts_map_to_base64_and_url_sources() -> None:
     ],
 )
 async def test_tool_choice_mapping(raw: Any, expected: dict[str, Any]) -> None:
+    """tool_choice 词表逐值映射:auto / none 原样,required 折成 any,add 折成 tool+name。"""
     captured: dict[str, Any] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -315,6 +329,7 @@ async def test_response_maps_thinking_tool_use_usage_and_stop_reason() -> None:
 
 
 async def test_thinking_block_without_signature_and_odd_usage_values() -> None:
+    """脏数据容错:无签名块照常取 thinking;字符串 / null 的 usage 归零而不是炸。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return _json_response(
             {
@@ -345,6 +360,7 @@ async def test_thinking_block_without_signature_and_odd_usage_values() -> None:
     ],
 )
 async def test_stop_reason_maps_to_model_level_vocabulary(stop_reason: str, expected: str) -> None:
+    """厂商新增 stop_reason 兜底为 stop:失去精确分类可以接受,抛异常不可接受。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return _json_response(
             {"content": [{"type": "text", "text": "x"}], "stop_reason": stop_reason}
@@ -583,6 +599,7 @@ async def test_stream_http_error_timeout_and_network() -> None:
 
 
 async def test_chat_retries_then_reports_attempts() -> None:
+    """429 一次后成功:attempts 记录真实调用次数,供观测与成本核对。"""
     calls = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -618,6 +635,7 @@ async def test_chat_retries_then_reports_attempts() -> None:
     ],
 )
 async def test_http_error_classification(status: int, body: bytes, expected: str) -> None:
+    """分类只看状态码 + error.type:无标签的体按状态码兜底,402 / 空体落 unknown。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(status, content=body)
 
@@ -655,6 +673,7 @@ async def test_chat_timeout_network_and_bad_payload() -> None:
 
 
 async def test_missing_base_url_is_mainspring_error() -> None:
+    """缺 base_url 是装配缺陷:报 MainspringError,不进 ModelAPIError 的重试 / 降级通道。"""
     model = _model(lambda request: _text_response("x"), provider=Provider(name="anthropic"))
     with pytest.raises(MainspringError):
         await model.chat([Message(role="user", content="x")], [], ModelSettings())
@@ -695,6 +714,7 @@ async def test_thinking_budget_respects_profile_and_max_tokens_constraint() -> N
 
 
 async def test_max_tokens_falls_back_to_default_when_unset() -> None:
+    """max_output_tokens 未设时下发端点默认 4096:请求必须有界,避免厂商侧无上限计费。"""
     captured: dict[str, Any] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:

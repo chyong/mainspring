@@ -56,7 +56,12 @@ CREATE TABLE IF NOT EXISTS runs (
 
 
 class _Database:
-    """最小异步 SQLite 封装:单连接 + 串行访问,pragma / 建表在首次使用时完成。"""
+    """最小异步 SQLite 封装:单连接 + 全程串行,pragma / 建表在首次使用时完成。
+
+    单连接配 `check_same_thread=False`:连接在事件循环线程创建,实际操作经 to_thread
+    落到任意工作线程,线程归属检查必须关掉;安全完全靠 `_lock` 串行化——同一时刻至多
+    一个线程持有连接,这是下方取消不变量的前提。
+    """
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -65,15 +70,16 @@ class _Database:
         self._lock = asyncio.Lock()
 
     async def run(self, operation: Callable[[sqlite3.Connection], T]) -> T:
-        async with self._lock:  # 串行:单连接不跨线程并发写
+        async with self._lock:  # 串行不变量:单连接同一时刻只被一个线程使用
             task = asyncio.create_task(asyncio.to_thread(self._execute, operation))
             try:
                 return await asyncio.shield(task)
             except asyncio.CancelledError:
-                # 取消不提前放锁:等在途操作收尾再交出连接。否则锁已释放而工作线程仍在
-                # 写——下一个操作将并发使用同一连接且提交顺序未定义,取消收口落的
-                # cancelled 快照可能被先前 in-flight 的 running 快照覆盖(T2-6 崩溃恢复
-                # 竞态,回归用例见 tests/test_resume.py)。
+                # 快照串行写入不变量:取消打在落库途中,必须等在途写收尾再放锁。
+                # 提前放锁的后果:工作线程仍在写,下一个操作(取消收口要落的 cancelled
+                # 快照)挤上同一连接,提交顺序未定义——先前 in-flight 的 running 快照可能
+                # 反过来覆盖 cancelled 快照,恢复时「复活」一个实际已取消的 run
+                # (T2-6 崩溃恢复竞态,回归用例见 tests/test_resume.py)。
                 while not task.done():
                     with contextlib.suppress(asyncio.CancelledError):
                         await task
@@ -81,6 +87,8 @@ class _Database:
 
     def _execute(self, operation: Callable[[sqlite3.Connection], T]) -> T:
         connection = self._connect()
+        # `with connection:` 让单次操作成为独立事务:成功提交、异常回滚,整包快照写
+        # 不会留半截;配合 WAL,进程被 kill 后已提交数据仍然完整
         with connection:
             return operation(connection)
 
@@ -146,6 +154,9 @@ class SQLiteCheckpoint:
         return await self._db.run(operation)
 
     async def save_step(self, run_id: str, step: RunSnapshot) -> None:
+        """整包覆盖写,后写者胜;写入经 `_Database.run` 串行化,永不与取消收口交错
+        (不变量见 `_Database.run`)。跨进程竞态用 save_step_if 的 CAS 收口。
+        """
         payload = step.model_dump_json()
 
         def operation(connection: sqlite3.Connection) -> None:

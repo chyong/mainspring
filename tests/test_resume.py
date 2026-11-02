@@ -3,6 +3,10 @@
 覆盖:运行中被打断 → 快照停在 running、重启后 resume 从最近完成的一步继续、会话历史不留
 空洞(靠 Message.id 幂等 + 全量 append);SIGTERM 语义由 Runner.shutdown() 兑现(in-flight
 run 落最后一次快照并在步首以 cancelled 收尾);resume 拒绝已终态快照;预算用量自快照接续。
+
+另有一条真实发生过的写入乱序回归:取消落库与在途快照落库竞争同一条 SQLite 写队列,
+锁释放早于工作线程提交时,后到的 cancelled 会被先前的 running 覆盖——
+test_cancelled_save_never_lands_before_inflight_write 把这个竞态窗口钉成可复现用例。
 """
 
 from __future__ import annotations
@@ -187,6 +191,8 @@ async def test_cancelled_save_never_lands_before_inflight_write(
     竞态形态(修复前):取消命中 _Database.run 的在途 to_thread 写时,async with 锁先
     释放而工作线程仍在提交——紧随其后的 _cancel 落库先完成,先前 in-flight 的快照后
     提交,最终状态被回滚。与高负载下 test_crash_mid_run 的偶发失败同根因。
+    修复后的保证:锁持有至工作线程提交完成;取消路径的写必须排队,不能插队。
+    本用例用 gated_execute 挡住首个写,把窗口从「高负载偶发」变成确定性构造。
     """
     _, checkpoint = open_sqlite(tmp_path / "session.db")
     db = checkpoint._db
@@ -276,6 +282,11 @@ async def test_resume_fills_session_lag_without_holes(tmp_path: Path) -> None:
 
 
 async def test_shutdown_saves_snapshot_and_run_ends_cancelled(tmp_path: Path) -> None:
+    """SIGTERM 语义的完整兑现:in-flight run 落最后一次快照、在步首以 cancelled 收尾。
+
+    两个状态刻意的「不一致」是契约:终态 finish_reason=cancelled,而快照仍存 running
+    ——停机不是失败,快照必须保持可 resume 的形态。
+    """
     path = tmp_path / "session.db"
     store, checkpoint = open_sqlite(path)
     sink = ListSink()
@@ -313,6 +324,7 @@ async def test_shutdown_with_no_active_runs_is_noop(tmp_path: Path) -> None:
 
 
 async def test_resume_rejects_terminal_snapshot(tmp_path: Path) -> None:
+    """终态快照没有可续的执行点:resume 必须显式拒绝,而不是空跑一轮假装恢复。"""
     _, checkpoint = open_sqlite(tmp_path / "session.db")
     await checkpoint.save_step(
         "run_done",
@@ -331,6 +343,7 @@ async def test_resume_rejects_terminal_snapshot(tmp_path: Path) -> None:
 
 
 async def test_resume_rejects_agent_name_mismatch(tmp_path: Path) -> None:
+    """agent_name 校验挡住「把别的 agent 的半截对话喂错大脑」:快照与代码漂移时显式失败。"""
     _, checkpoint = open_sqlite(tmp_path / "session.db")
     await checkpoint.save_step(
         "run_x",

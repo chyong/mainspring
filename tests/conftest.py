@@ -15,5 +15,6 @@ from mainspring.testing import block_network
 
 @pytest.fixture(autouse=True)
 def _no_network() -> Iterator[None]:
+    # autouse:禁网是本包所有用例的默认环境,不靠用例自觉挂标记
     with block_network():
         yield

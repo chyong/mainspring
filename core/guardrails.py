@@ -8,6 +8,10 @@
     GuardrailPipeline 按阶段分组的并行执行器:全部并发、首个 deny 即取消其余(fail-fast)
     PromptInjectionGuardrail 内置提示注入护栏:命中即 deny,与工具结果 untrusted 标记联动
 
+与 hooks 的分工:护栏做内容级检查(输入文本 / 输出文本),Hook 做调用级策略
+(pre_tool_use 裁决单次工具调用);工具白名单因此归 hooks.py 的 PermissionHook,
+不在此处,审计线也随之分开(见下方「事件分流」)。
+
 三态作用域(§2.2 2026-10-30 复审补):护栏复用 HookVerdict 但**只用 allow / deny**——
 输入 / 输出侧没有挂起点,HITL 只在工具执行前(require_approval 仅 pre_tool_use 可用)。
 
@@ -79,10 +83,12 @@ class GuardrailOutcome:
 
     @property
     def reason(self) -> str:
+        """全部违规的单行拼接(分号分隔),用作拦截原因进事件与终态。"""
         return ";".join(violation.describe() for violation in self.violations)
 
     @property
     def first(self) -> GuardrailViolation | None:
+        """首个违规(并发完成序,不保证声明序),供单条摘要 / 日志取用。"""
         return self.violations[0] if self.violations else None
 
 
@@ -96,11 +102,19 @@ class Guardrail(ABC):
 
 
 class InputGuardrail(Guardrail):
-    """输入护栏标记基类:用户输入进入模型前并行校验。"""
+    """输入护栏标记基类:用户输入进入模型前校验。
+
+    标记本身不带行为,仅供管道按阶段分组(check 仍须子类实现);与首步模型调用
+    并行、命中即取消在途请求的编排由 Runner 完成——输入护栏只作用于首步。
+    """
 
 
 class OutputGuardrail(Guardrail):
-    """输出护栏标记基类:模型产出进入工具 / 会话前校验。"""
+    """输出护栏标记基类:模型产出进入工具 / 会话前校验。
+
+    校验对象是「模型即将说出口的话」;建议在 GuardrailViolation 里带上 field_name
+    与 details,让拦截原因可定位到具体字段(结构化输出场景尤其有用)。
+    """
 
 
 @dataclass
@@ -108,7 +122,8 @@ class GuardrailPipeline:
     """按阶段分组并行执行护栏:全部并发,首个 deny 立即取消其余(fail-fast)。
 
     空管道一律放行(零行为变化);护栏自身抛异常按 deny 处理——与 Hook 同纪律(§2.2),
-    护栏崩溃不得让策略静默失效。
+    护栏崩溃不得让策略静默失效。注意 fail-fast 命中的是「最先完成的那个」,并行下
+    violations 的顺序是完成序而非声明序。
     """
 
     guardrails: Sequence[Guardrail] = field(default_factory=tuple)
@@ -149,6 +164,7 @@ class GuardrailPipeline:
                 if violations:  # fail-fast:命中即取消其余在途护栏
                     break
         finally:
+            # 清场:取消在途任务并等取消落地,避免悬空任务在事件循环里留警告
             for task in pending:
                 task.cancel()
             if pending:
@@ -185,6 +201,7 @@ class PromptInjectionGuardrail(OutputGuardrail):
 
     name = "prompt_injection"
 
+    # 特征串统一 lower 后匹配;中英双语覆盖常见越权话术,扩充时保持小写即可
     DEFAULT_MARKERS: tuple[str, ...] = (
         "ignore previous instructions",
         "ignore all previous",
@@ -224,5 +241,6 @@ class PromptInjectionGuardrail(OutputGuardrail):
 
 
 def _guardrail_name(guardrail: Guardrail) -> str:
+    """取 name 属性;缺失或非 str 时回退类名,审计记录必须有稳定名字可落。"""
     name = getattr(guardrail, "name", None)
     return name if isinstance(name, str) and name else type(guardrail).__name__

@@ -40,6 +40,12 @@ from evals.harness import (  # noqa: E402 - 路径先就位才能 import
 
 
 def main() -> int:
+    """逐用例跑分并输出报告;返回退出码(0 全过 / 1 有用例失败 / 2 参数或环境错误)。
+
+    1 与 2 分开是有意的:夹具缺失、集合名拼错是「装置没就绪」,该修环境或改参数;
+    有用例失败才是「行为回归」,该查 prompt / 工具描述。CI 把两种非零都当门禁,
+    但修复动作完全不同,报告里不能混在一起。
+    """
     parser = argparse.ArgumentParser(description="T3-10 评测 harness v1")
     parser.add_argument("--mode", choices=["replay", "live"], default="replay")
     parser.add_argument("--provider", default="ollama", help="真机模式的厂商名")
@@ -75,7 +81,7 @@ def main() -> int:
                     record=args.record,
                 )
             )
-        except FileNotFoundError as exc:
+        except FileNotFoundError as exc:  # 缺夹具是环境没就绪:报错即停,不继续跑出半份报告
             print(f"{case.id}:{exc}")
             return 2
         report.cases.append(result)

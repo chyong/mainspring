@@ -136,6 +136,7 @@ class RedisCheckpoint:
         data = await self._client.hgetall(_run_key(self._prefix, run_id))
         if not data:
             return None
+        # 兼容 decode_responses=False 的外部客户端:hash 键可能是 bytes 而非 str
         payload = _text(data.get("payload", data.get(b"payload", b"")))
         return RunSnapshot.model_validate_json(payload)
 

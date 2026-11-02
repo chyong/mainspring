@@ -1,4 +1,15 @@
-"""T1-7:Session / SessionStore / MemoryStore / RunCheckpoint / MemoryCheckpoint。"""
+"""T1-7:Session / SessionStore / MemoryStore / RunCheckpoint / MemoryCheckpoint。
+
+守护的架构面:会话层是运行循环的「可恢复记忆」,本文件钉住它的四条契约——
+① Message.id 是幂等键:同 id 重复 append 保留首次,上层因此可以安全做全量 append
+   而不产生重复行或历史空洞(§2.9);id=None 是未定身份的内存态,不参与去重;
+② store 是数据所有者:append / load 出入都走隔离副本,调用方的原地修改不得泄漏进库;
+③ run 互斥按 session_id 计,跨 Session 实例同样生效;
+④ checkpoint 按 run_id 覆盖写、以最新快照为权威;load 返回 None 表示「无可恢复」。
+
+MemoryStore / MemoryCheckpoint 是这套契约的参考实现:行为在所有后端间必须同构
+(参数化契约见 test_session_backends.py)。
+"""
 
 import pytest
 from mainspring.errors import SessionBusy
@@ -16,6 +27,7 @@ def _message(role: str, content: str, *, mid: str | None = None) -> Message:
 
 
 async def test_memory_store_append_load_delete() -> None:
+    """内存实现的保底三件套:append 追加、load 按序读取、delete 清空——后端契约的基线形态。"""
     store = MemoryStore()
     await store.append("s1", [_message("user", "hi", mid="m1")])
     history = await store.load("s1")
@@ -31,6 +43,10 @@ async def test_memory_store_append_load_delete() -> None:
 
 
 async def test_memory_store_dedupes_by_message_id() -> None:
+    """Message.id 是幂等键:同 id 重放保留首次写入——「全量 append 不留空洞」的另一半。
+
+    id=None 的消息没有身份可作键,照写不去重(§2.1 / §2.9):去重只对「已定身份」生效。
+    """
     store = MemoryStore()
     await store.append("s1", [_message("user", "a", mid="m1")])
     await store.append("s1", [_message("user", "a-again", mid="m1")])
@@ -43,6 +59,9 @@ async def test_memory_store_dedupes_by_message_id() -> None:
 
 
 async def test_memory_store_returns_isolated_copies() -> None:
+    """防共享可变状态:append 后改原件、load 后改副本都不得影响库内数据
+    ——store 是所有者,不是引用透传。
+    """
     store = MemoryStore()
     original = _message("user", "hi", mid="m1")
     await store.append("s1", [original])
@@ -55,6 +74,9 @@ async def test_memory_store_returns_isolated_copies() -> None:
 
 
 async def test_session_carries_history_across_runs() -> None:
+    """会话身份 = (session_id, store):同身份的新实例自动携带全部历史,
+    append / delete 作用于共享真相,两个实例看到一致视图。
+    """
     store = MemoryStore()
     first = Session("s1", store)
     await first.append([_message("user", "first", mid="m1")])
@@ -77,6 +99,9 @@ def test_session_defaults_to_memory_store() -> None:
 
 
 def test_session_concurrent_run_raises_busy() -> None:
+    """互斥按 session_id 计:同 id 的两个 Session 实例也冲突;不同 session 与
+    end_run 后的复用不受影响。
+    """
     first = Session("s1")
     second = Session("s1")
     other = Session("s2")
@@ -100,6 +125,7 @@ def test_session_concurrent_run_raises_busy() -> None:
 
 
 def test_session_store_protocol_memory_store_shape() -> None:
+    """SessionStore 是 runtime_checkable Protocol:后端按结构匹配,无需继承任何基类。"""
     store: SessionStore = MemoryStore()
     assert hasattr(store, "load")
     assert hasattr(store, "append")
@@ -107,6 +133,9 @@ def test_session_store_protocol_memory_store_shape() -> None:
 
 
 async def test_memory_checkpoint_roundtrip_and_isolation() -> None:
+    """checkpoint 的最小契约:未存返回 None、往返保真、load 给隔离副本、
+    同 run_id 覆盖写以最新为权威。
+    """
     checkpoint = MemoryCheckpoint()
     assert await checkpoint.load_run("r1") is None
 

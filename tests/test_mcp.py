@@ -1,7 +1,12 @@
 """T4-1:MCP client 外挂(stdio 真子进程 + Streamable HTTP mock 传输)。
 
-覆盖:握手 / tools/list 分页 / tools/call 往返 / 前缀消歧 / schema 转换 /
-isError 转 is_error / 崩溃自动重连 / 超时不炸 run / HTTP(JSON + SSE + session id)。
+外挂的价值承诺:**MCP 工具注册进 registry 后与本地 @tool 无差别**——同一个 Runner 循环、
+同一套 is_error 回填、同一条审计线,不给外挂工具开旁路。覆盖:握手 / tools/list 分页 /
+tools/call 往返 / 前缀消歧 / schema 转换 / isError 转 is_error / 崩溃自动重连 / 超时不炸
+run / HTTP(JSON + SSE + session id)。
+
+末段三组用例是审计修复的回归钉:服务端反问必须就地应答(单通道里「沉默」等于把对面
+吊死)、答不了的请求回 -32601 而不是回空、initialize 的 capabilities 只声明真实现的。
 """
 
 from __future__ import annotations
@@ -56,6 +61,7 @@ async def test_stdio_handshake_and_list_tools() -> None:
 
 
 async def test_list_tools_follows_cursor() -> None:
+    """分页不是可选实现:服务端给 cursor 就得跟到底——漏页等于静默丢工具。"""
     client = stdio_client(_command(), name="fake", env={"FAKE_MCP_PAGINATE": "1"})
     await client.connect()
     try:
@@ -101,6 +107,7 @@ async def test_tool_execution_roundtrip_through_registry() -> None:
 
 
 async def test_mcp_is_error_becomes_is_error_result() -> None:
+    """MCP 的 isError 协议字段映射成 ToolResult.is_error:失败走同一条回填与改道逻辑。"""
     client = await _client()
     try:
         registry = ToolRegistry()
@@ -158,6 +165,7 @@ async def test_server_crash_reconnects_and_run_survives() -> None:
 
 
 async def test_tool_timeout_returns_is_error_without_retry() -> None:
+    """客户端超时收成 is_error:慢服务不许炸 run,也不在传输层偷偷重试放大调用。"""
     client = await _client(timeout=0.2)
     try:
         registry = ToolRegistry()
@@ -172,6 +180,7 @@ async def test_tool_timeout_returns_is_error_without_retry() -> None:
 
 
 def test_tool_spec_from_mcp_cleans_schema() -> None:
+    """入站规范化:$schema 草稿字段剔除,required 只留真实存在的属性,非法字符折下划线。"""
     spec = tool_spec_from_mcp(
         {
             "name": "read file",
@@ -199,6 +208,7 @@ def test_prefixed_name_truncates_with_hash() -> None:
 
 
 def test_format_tool_result_collects_text_and_structured() -> None:
+    """多模态结果拼成单文本:text / image / resource / structuredContent 都要有可读落点。"""
     text = format_tool_result(
         {
             "content": [
@@ -228,6 +238,7 @@ def test_windows_command_resolves_cmd_shim(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 async def test_http_transport_json_and_sse() -> None:
+    """Streamable HTTP 全流程:initialize 拿 session id,后续请求都带上,响应走 SSE 帧。"""
     seen_headers: list[dict[str, str]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:

@@ -133,7 +133,10 @@ class ModelSettingsConfig(ModelSettings):
 
 
 class ModelConfig(BaseModel):
-    """单模型配置: provider 选方言,其余字段直落 Provider / ModelSettings。"""
+    """单模型配置: provider 选方言,其余字段直落 Provider / ModelSettings。
+
+    一段配置只描述一个模型;多模型降级链不在 yaml 表达,由代码组装 FallbackModel。
+    """
 
     model_config = ConfigDict(extra="forbid", protected_namespaces=())
 
@@ -160,6 +163,7 @@ class ContextSection(BaseModel):
     summarizer_model: str | None = None  # 预留:装配层按名解析副模型(T4 接入)
 
     def to_policy(self) -> ContextPolicy | None:
+        """装配为 ContextPolicy;enabled: false 返回 None,与整段缺省同义(不压缩)。"""
         if not self.enabled:
             return None
         return ContextPolicy(
@@ -183,7 +187,7 @@ class AgentConfig(BaseModel):
 
 
 class RunSection(BaseModel):
-    """run 预算段:装配为 types.RunConfig。"""
+    """run 预算段:装配为 types.RunConfig,字段语义与 None 缺省含义见彼处,不在此复述。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -283,6 +287,10 @@ def _yaml_module() -> _YamlModule:
 
 
 def _parse_yaml(text: str, source: str) -> tuple[Any, dict[tuple[object, ...], int]]:
+    """双遍解析(compose + safe_load):数据走 safe_load,行号索引走 compose 的节点树。
+
+    PyYAML 没有单遍同时给出数据与节点树的 API,花两遍解析换「校验错误定位到行」。
+    """
     module = _yaml_module()
     try:
         node = module.compose(text)
@@ -323,6 +331,7 @@ def _interpolate(
     lines: dict[tuple[object, ...], int],
     source: str,
 ) -> Any:
+    """递归插值:只替换字符串值中的 ${VAR};dict / list 下钻重建,其余标量原样返回。"""
     if isinstance(value, str):
         return _ENV_PATTERN.sub(lambda match: _resolve_env(match, path, env, lines, source), value)
     if isinstance(value, dict):
@@ -345,6 +354,7 @@ def _resolve_env(
     lines: dict[tuple[object, ...], int],
     source: str,
 ) -> str:
+    """解析单个 ${VAR} 引用:变量缺失即 ConfigError,消息带来源与行号定位。"""
     name = match.group(1)
     if name not in env:
         line = _line_for(lines, path)
@@ -354,6 +364,7 @@ def _resolve_env(
 
 
 def _line_for(lines: dict[tuple[object, ...], int], loc: tuple[object, ...]) -> int | None:
+    """取字段路径的行号;本节点未收录(如根级)则向上回溯最近已收录的祖先,均无则 None。"""
     path = loc
     while True:
         if path in lines:
@@ -368,6 +379,7 @@ def _format_validation_error(
     lines: dict[tuple[object, ...], int],
     source: str,
 ) -> str:
+    """把 pydantic 校验错误逐条转成「行号 + 字段路径 + 原因」,合成单条错误消息。"""
     parts: list[str] = []
     for error in exc.errors():
         loc = tuple(error["loc"])

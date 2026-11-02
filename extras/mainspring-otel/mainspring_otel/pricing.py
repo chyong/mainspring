@@ -40,6 +40,7 @@ class Price:
     cache_write_per_1m: float = 0.0
 
     def cost(self, usage: Usage) -> float:
+        """usage → 美元;reasoning_tokens 是 output 的子集,不设单价、不重复计费(§2.1)。"""
         return (
             usage.input_tokens * self.input_per_1m
             + usage.cache_read_tokens * self.cache_read_per_1m
@@ -56,6 +57,11 @@ class PriceTable:
 
     @classmethod
     def from_csv(cls, path: str | Path | None = None) -> PriceTable:
+        """读价目 csv;path 缺省用随包示例价目(厂商调价后换文件即可,不改代码)。
+
+        缺 `model` / `input_per_1m` / `output_per_1m` 任一必需列抛 ValueError;
+        model 列为空的行跳过;缓存两列可省略,缺省按 0(不计缓存费)。
+        """
         file_path = Path(path) if path is not None else DEFAULT_PRICES_PATH
         prices: dict[str, Price] = {}
         with file_path.open(encoding="utf-8", newline="") as handle:
@@ -98,11 +104,18 @@ class CostEntry:
 
 @dataclass(frozen=True)
 class CostSummary:
+    """按 (run_id, model) 聚合的成本汇总。
+
+    entries 含未定价项(cost_usd=None);total_usd 只累计已定价部分,价格表未收录的
+    (run_id, model) 列入 unpriced——成本未知宁可少报,不用猜测单价凑数。
+    """
+
     entries: tuple[CostEntry, ...]
     total_usd: float
     unpriced: tuple[tuple[str, str], ...] = ()
 
     def as_rows(self) -> list[dict[str, object]]:
+        """展平成行 dict(usage 各细分字段 + cost_usd),便于落 csv 或表格展示。"""
         rows: list[dict[str, object]] = []
         for entry in self.entries:
             rows.append(
@@ -123,7 +136,9 @@ class CostSummary:
 class CostTracker:
     """TracingSink 实现:只消费 `llm_call`,按 (run_id, model) 归集用量并算钱。
 
-    作为独立 sink 可与 OTel / Console 并用(FanoutSink),也可直接喂回放日志。
+    同一 (run_id, model) 的多次调用(含重试)经 `Usage.merge` 累加;summary() 是纯
+    读取,run 进行中调用得到的就是当前累计。作为独立 sink 可与 OTel / Console 并用
+    (FanoutSink),也可直接喂回放日志。
     """
 
     def __init__(self, prices: PriceTable | None = None) -> None:
@@ -154,7 +169,11 @@ class CostTracker:
 
 
 class FanoutSink:
-    """把一个事件分发给多个 sink(Console + OTel + 成本);任一失败向上抛,不静默吞。"""
+    """把一个事件分发给多个 sink(Console + OTel + 成本);任一失败向上抛,不静默吞。
+
+    顺序 await(非并发):某个 sink 失败立即中断,排在其后的 sink 收不到该事件——
+    审计链路挂掉必须让人看见,代价是后续事件的分发随之中断。
+    """
 
     def __init__(self, sinks: Iterable[TracingSink]) -> None:
         self._sinks = tuple(sinks)

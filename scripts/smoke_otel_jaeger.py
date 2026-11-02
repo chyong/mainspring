@@ -91,6 +91,11 @@ def _find_root(trace: dict[str, Any], run_id: str) -> dict[str, Any] | None:
 
 
 def _check(trace: dict[str, Any], run_id: str) -> tuple[list[str], dict[str, Any] | None]:
+    """按模块 docstring 的断言逐条核对 trace 结构,返回(问题清单, 根 span)。
+
+    根 span 交给调用方打印树;问题全部收集完才返回而不是发现一处就停——
+    一次跑完暴露所有缺口,免得修一个冒一个。
+    """
     spans = trace["spans"]
     problems: list[str] = []
     root = _find_root(trace, run_id)
@@ -124,6 +129,11 @@ def _print_tree(root: dict[str, Any], children: list[dict[str, Any]]) -> None:
 
 
 async def main() -> int:
+    """入口:TestModel 跑一次 run 导出 OTLP → 轮询 Jaeger 查询 API → 断言逐项收口。
+
+    前置条件:Jaeger 已起(见模块 docstring 的 docker compose 命令),查询端口 16686 可达。
+    退出码:0 验收通过;1 未查到 trace 或断言有问题。
+    """
     sink = otlp_sink()
     model = TestModel([_call(), _final("完成")])
     agent = Agent(name="demo", instructions="", model=model, tools=[echo])

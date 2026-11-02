@@ -259,6 +259,11 @@ def test_module_all_registered_and_snapshot() -> None:
 
 
 def test_top_level_budget() -> None:
+    """第二层预算:顶层重导出 ≤ 20 个精选符号。
+
+    预算本身就是不变量——顶层命名空间必须一眼能读完;超限的唯一合法出路是
+    新符号退子模块重导出,而不是放宽预算。
+    """
     assert len(mainspring.__all__) <= 20, (
         f"顶层重导出预算超限:{len(mainspring.__all__)} > 20;"
         f"子模块符号退子模块重导出(如 mainspring.testing.TestModel),不占顶层预算"
@@ -266,13 +271,18 @@ def test_top_level_budget() -> None:
 
 
 def test_top_level_snapshot() -> None:
+    """顶层清单被 EXPECTED_TOP_LEVEL 逐项冻结:增删任何重导出都必须改快照并留 review 痕迹。
+
+    快照把「顺手加个重导出」变成显式决策,防止公开面在无人察觉时扩张。
+    """
     assert sorted(mainspring.__all__) == sorted(EXPECTED_TOP_LEVEL), (
         "顶层重导出快照不一致:请同步 EXPECTED_TOP_LEVEL(20 符号定稿清单见本模块 docstring)"
     )
 
 
 def test_no_undeclared_public_names() -> None:
-    # 子模块 import 后会成为包属性,属合法运行时表面,不计入未声明符号
+    # 豁免规则:子模块被 import 后会成为包属性,属合法运行时表面,不算未声明符号;
+    # 本用例抓的是「裸函数/裸类漏进顶层」这种真正的公开面泄漏
     undeclared = [
         name
         for name in dir(mainspring)

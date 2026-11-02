@@ -47,13 +47,20 @@ DEFAULT_OTLP_ENDPOINT = "http://127.0.0.1:4318/v1/traces"
 
 @dataclass
 class _RunSpan:
+    """run_id → 根 span 的登记项;synthetic=True 表示这是给未显式开始的父 run 补的占位。"""
+
     span: Span
     synthetic: bool = False
 
 
 @dataclass
 class OTelSink:
-    """TracingSink 的 OTel 实现:同一实例可服务多次 run / 多进程审批恢复。"""
+    """TracingSink 的 OTel 实现:同一实例可服务多次 run / 审批恢复后的续跑。
+
+    假设事件按发射顺序到达(core 事件面保证);即便首个到达的不是 run_started,
+    `_ensure_run` 也会补建根 span,树不会断。prices 给了就把成本顺手落 span 属性
+    (计费口径见 pricing.py);redact=True 时 payload 先过 core `redact_payload` 再上属性。
+    """
 
     tracer: Tracer
     redact: bool = True
@@ -63,6 +70,7 @@ class OTelSink:
     _models: dict[str, str] = field(default_factory=dict, init=False, repr=False)
 
     async def emit(self, event: RunEvent) -> None:
+        """事件分发入口:payload 先脱敏(可选),再按事件类型路由到对应 span 构造器。"""
         payload = redact_payload(event.payload) if self.redact else event.payload
         if event.type == "run_started":
             self._start_run(event, payload)
@@ -100,6 +108,8 @@ class OTelSink:
         if run is None:
             run = _RunSpan(self._new_run_span(event, payload))
             self._runs[event.run_id] = run
+        # 根 span 被子事件抢先建出时名字还是裸 run_id,run_started 到了就改成真实
+        # agent 名;synthetic 占位不改名(父 run 可能永远不显式开始,如 workflow 虚拟根)
         if not run.synthetic:
             run.span.update_name(f"run {payload.get('agent_name', event.run_id)}")
         run.span.set_attribute("mainspring.agent.name", str(payload.get("agent_name", "")))
@@ -112,6 +122,7 @@ class OTelSink:
         span.set_attribute("mainspring.finish_reason", str(payload.get("finish_reason", "")))
         span.set_attribute("mainspring.status", "finished")
         if self.prices is not None and usage is not None:
+            # run_finished 的 payload 不一定带 model,回退用 llm span 记下的最近模型
             model = payload.get("model") or self._models.get(event.run_id)
             if model:
                 cost = self.prices.cost(str(model), usage)
@@ -155,6 +166,7 @@ class OTelSink:
         return span
 
     def _ensure_parent(self, run_id: str, ts: float) -> Span:
+        """父 run 尚未出现时建 synthetic 占位根(自子事件 ts 起算),保 Jaeger 树完整。"""
         run = self._runs.get(run_id)
         if run is not None:
             return run.span
@@ -279,6 +291,9 @@ def _usage_attributes(span: Span, usage: Usage | None) -> None:
 
 
 def _provider(exporter: Any, *, service_name: str, batch: bool) -> TracerProvider:
+    """装配 TracerProvider:batch=True 用批量处理器(攒批导出,aclose 冲刷),
+    False 用同步处理器(测试断言立即可见)。
+    """
     provider = TracerProvider(resource=Resource.create({SERVICE_NAME: service_name}))
     processor = BatchSpanProcessor(exporter) if batch else SimpleSpanProcessor(exporter)
     provider.add_span_processor(processor)

@@ -158,6 +158,7 @@ def _table(left: Run, right: Run) -> list[str]:
 
 async def main() -> int:
     plain = await _run("A", None)
+    # B 用的两个参数就是框架默认值:演示的不是精调,而是「开 / 关压缩」本身的差别
     compact = await _run("B", ContextPolicy(compact_threshold=0.8, keep_recent_turns=2))
 
     print(f"窗口预算 {WINDOW} token;各跑 {ROUNDS} 轮,每轮读一节(约 600 字工具结果)")

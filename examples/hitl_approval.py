@@ -111,6 +111,8 @@ async def main(*, deny: bool) -> int:
         print(f"待审批调用 = {pending.call.name}({pending.call.arguments})")
         print(f"挂起理由   = {pending.reason}  <- 随快照落库,换进程也读得到")
 
+    # 挂起现场已写进 checkpoint:这里直接读回验证;生产换 SQLite 外挂后,
+    # 另一个进程也能这样读到同一条快照——审批人不必与发起 run 同进程
     snapshot = await runner.checkpoint.load_run(suspended.run_id)
     assert snapshot is not None
     print(f"快照       = status={snapshot.status} step_id={snapshot.step_id}")

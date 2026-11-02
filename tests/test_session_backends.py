@@ -117,6 +117,9 @@ def _snapshot(**overrides: Any) -> RunSnapshot:
 
 
 async def test_append_is_idempotent_by_message_id(backend: Backend) -> None:
+    """幂等键契约在三后端一致:同 id 重复 append 是 no-op 而非报错或翻倍
+    ——上层靠这一点安全做全量重放,不用维护「写到哪里了」的偏移量。
+    """
     session_id = backend.session_id()
     first = Message(id="m1", role="user", content="你好")
     second = Message(id="m2", role="assistant", content="在的")
@@ -132,6 +135,7 @@ async def test_append_is_idempotent_by_message_id(backend: Backend) -> None:
 
 
 async def test_store_keeps_messages_without_id(backend: Backend) -> None:
+    """无 id 消息照收:幂等是「有身份才去重」,后端不得拿 None 当键吞掉消息。"""
     session_id = backend.session_id()
     await backend.store.append(session_id, [Message(role="user", content="一次")])
     await backend.store.append(session_id, [Message(role="user", content="一次")])
@@ -139,6 +143,7 @@ async def test_store_keeps_messages_without_id(backend: Backend) -> None:
 
 
 async def test_sessions_are_isolated_and_deletable(backend: Backend) -> None:
+    """会话隔离与删除:delete 只清目标会话,相邻会话不受牵连;空 append 必须短路。"""
     s1, s2 = backend.session_id(), backend.session_id()
     await backend.store.append(s1, [Message(id="a", role="user", content="A")])
     await backend.store.append(s2, [Message(id="b", role="user", content="B")])
@@ -152,6 +157,10 @@ async def test_sessions_are_isolated_and_deletable(backend: Backend) -> None:
 
 
 async def test_checkpoint_roundtrip_keeps_all_eight_fields(backend: Backend) -> None:
+    """快照八要素(消息 / step / usage / config / no_progress / pending / 状态 / 时间)
+    逐项保真:任何一列被后端悄悄降级(浮点精度、嵌套 config 拍平),
+    都会在恢复路径上变成错误行为。
+    """
     run_id = backend.run_id()
     snapshot = _snapshot()
 
@@ -172,6 +181,7 @@ async def test_checkpoint_roundtrip_keeps_all_eight_fields(backend: Backend) -> 
 
 
 async def test_save_step_overwrites(backend: Backend) -> None:
+    """覆盖写语义:同 run_id 以最新快照为权威——checkpoint 是状态不是追加日志。"""
     run_id = backend.run_id()
     await backend.checkpoint.save_step(run_id, _snapshot(status="running", step_id=3, pending=[]))
     await backend.checkpoint.save_step(run_id, _snapshot(status="finished", step_id=9, pending=[]))
@@ -182,6 +192,7 @@ async def test_save_step_overwrites(backend: Backend) -> None:
 
 
 async def test_missing_run_returns_none(backend: Backend) -> None:
+    """查无此 run 返回 None 而非抛错:调用方据此区分「不可恢复」与「存储故障」。"""
     assert await backend.checkpoint.load_run(backend.run_id()) is None
 
 
@@ -191,6 +202,9 @@ async def test_implementations_satisfy_core_protocols(backend: Backend) -> None:
 
 
 async def test_concurrent_append_same_message_is_idempotent(backend: Backend) -> None:
+    """并发下的幂等:两路 gather 写同一批消息,结果仍恰好一份——唯一约束必须扛住并发重放,
+    不能只在串行时成立。
+    """
     session_id = backend.session_id()
     messages = [Message(id=f"m{index}", role="user", content=str(index)) for index in range(5)]
 
@@ -209,6 +223,9 @@ async def test_concurrent_append_same_message_is_idempotent(backend: Backend) ->
 
 
 async def test_concurrent_save_step_same_run_keeps_snapshot_intact(backend: Backend) -> None:
+    """并发覆盖写:快照必须作为原子整体落库——不允许两个 save_step 交织出
+    「A 的 status + B 的 messages」的缝合怪;谁后提交谁生效,但不存在中间态。
+    """
     run_id = backend.run_id()
     await backend.checkpoint.save_step(run_id, _snapshot(status="running", pending=[]))
 
@@ -244,6 +261,9 @@ async def test_conditional_write_has_single_winner(backend: Backend) -> None:
 
 
 def test_yaml_assembly_resolves_redis_backend() -> None:
+    """yaml session.backend 经工厂表解析;工厂必须显式装配(backends=...),
+    防止核心包硬编码依赖可选后端实现。
+    """
     config = load_config(
         """
 model:
@@ -274,6 +294,9 @@ session:
 
 
 def test_unknown_backend_without_factory_reports_hint() -> None:
+    """配置写了 backend 但工厂未装配:显式报 UnsupportedCapability,绝不静默退回内存——
+    「以为在持久化、实际在内存」是会话层最危险的静默降级。
+    """
     config = load_config(
         """
 model:

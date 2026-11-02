@@ -1,6 +1,11 @@
 """Qwen(DashScope 兼容模式)薄配置(T1-4 落地实现,共用 _openai_compat)。
 
-仅 base_url / 默认模型差异;兼容模式端点与 OpenAI 基类同一路径。
+协议层零专属代码,只提供端点 / 默认模型 / 画像。差异点:
+    - 端点是 DashScope 的 compatible-mode/v1(不是原生 dashscope SDK 路径);密钥用
+      阿里云习惯名 DASHSCOPE_API_KEY,与「qwen」无字面关系(见 base.PROVIDER_SPECS);
+    - qwen3 / thinking 款输出 reasoning_content,由基类键名表承接进 Message.thinking;
+    - 画像只声明 json_object(兼容模式无 json_schema)与自动前缀缓存,无视觉:
+      qwen-vl 系需在配置层显式打开 supports_vision 才能带图。
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ def create_model(
     profile: ModelProfile | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> OpenAICompatibleModel:
+    """构建 Qwen 方言实例;密钥变量与端点差异见模块说明,其余与 OpenAI 官方同构。"""
     return OpenAICompatibleModel(
         profile=profile or default_profile("qwen", model),
         provider=build_provider("qwen", api_key=api_key, base_url=base_url),

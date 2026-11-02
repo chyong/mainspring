@@ -24,8 +24,9 @@
     `_cache_read_tokens` 里认全。本层不打断缓存:常量(system + tools)顺序由上层保证,
     方言层只做「不改写、不重排」。
 
-厂商薄配置(openai / deepseek / qwen / moonshot / glm / ollama)只提供默认模型、
-Provider 构建与 Profile,共用本模块。
+厂商薄配置(openai / deepseek / qwen / moonshot / glm / ollama,及 T3-12 的
+volcengine / hunyuan / minimax / baichuan / stepfun)只提供默认模型、Provider 构建
+与 Profile,共用本模块。
 """
 
 from __future__ import annotations
@@ -69,6 +70,11 @@ class OpenAICompatibleModel(ChatModel):
 
     transport 仅测试注入(httpx.MockTransport);生产路径每次调用自建短生命周期
     AsyncClient,避免未关闭连接池的悬挂资源。
+
+    子类(各厂商薄配置)不覆写任何方法:厂商差异全部落在 Provider(端点 / 密钥 /
+    extra 逃逸口)与 ModelProfile(能力画像)两份数据上;键名差异(reasoning 文本、
+    缓存命中数)由本层的键名表认全。新厂商若超出该形态,应另起原生方言而不是在此
+    堆 if-else。
     """
 
     def __init__(
@@ -87,6 +93,7 @@ class OpenAICompatibleModel(ChatModel):
     async def chat(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> ModelResponse:
+        """非流式入口:整次调用包 call_with_retry,退避策略见 settings.retry(T1-2)。"""
         response, attempts = await call_with_retry(
             lambda: self._chat_once(messages, tools, settings), settings.retry
         )
@@ -105,6 +112,11 @@ class OpenAICompatibleModel(ChatModel):
     async def _stream_once(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> AsyncIterator[StreamEvent]:
+        """单次流式尝试(重试在 stream 层):逐行解析 SSE,产出 StreamEvent 增量。
+
+        只认 data: 行;空行 / `:` keepalive 与 event: / id: 等控制行跳过,`[DONE]` 终止。
+        HTTP >= 400 先读出响应体再报错,错误信息里带得上厂商返回的原始摘要。
+        """
         payload = self._build_payload(messages, tools, settings, stream=True)
         try:
             async with (
@@ -138,6 +150,7 @@ class OpenAICompatibleModel(ChatModel):
     async def _chat_once(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> ModelResponse:
+        """非流式单次尝试(无重试;重试语义在 chat 层),HTTP >= 400 转 ModelAPIError。"""
         payload = self._build_payload(messages, tools, settings, stream=False)
         try:
             async with self._client(settings) as client:
@@ -154,9 +167,11 @@ class OpenAICompatibleModel(ChatModel):
         return self._parse_response(response.content)
 
     def _client(self, settings: ModelSettings) -> httpx.AsyncClient:
+        """短生命周期客户端:超时取 settings.timeout;transport 仅供测试注入。"""
         return httpx.AsyncClient(timeout=settings.timeout, transport=self._transport)
 
     def _endpoint(self) -> str:
+        """拼接 {base_url}/chat/completions;base_url 缺失报配置错误,不拼出坏 URL。"""
         if not self.provider.base_url:
             raise MainspringError(
                 f"provider {self.provider.name} 缺少 base_url;请配置端点或使用已知厂商"
@@ -164,6 +179,7 @@ class OpenAICompatibleModel(ChatModel):
         return f"{self.provider.base_url.rstrip('/')}/chat/completions"
 
     def _headers(self, settings: ModelSettings) -> dict[str, str]:
+        """Bearer 鉴权 + settings.extra_headers;无 api_key(如 Ollama)时不带 Authorization 头。"""
         headers = {"Content-Type": "application/json"}
         if self.provider.api_key:
             headers["Authorization"] = f"Bearer {self.provider.api_key.get_secret_value()}"
@@ -180,6 +196,12 @@ class OpenAICompatibleModel(ChatModel):
         *,
         stream: bool,
     ) -> dict[str, Any]:
+        """构造请求体(流式 / 非流式共用,只差 stream 标志与 stream_options)。
+
+        不变量:可选参数仅非 None 时下发——None 与「显式 null」对厂商语义不同,
+        统一省略让厂商走自家默认;provider.extra 最后展开,作为方言逃逸口可覆盖
+        之前任何字段(top_k / thinking 等厂商私有参数由此进入)。
+        """
         payload: dict[str, Any] = {
             "model": self.profile.model,
             "messages": [
@@ -223,6 +245,11 @@ class OpenAICompatibleModel(ChatModel):
     # ---------------------------------------------------------------- 响应解析
 
     def _parse_response(self, content: bytes) -> ModelResponse:
+        """非流式响应 → ModelResponse;结构不符一律报 invalid_response,不猜字段。
+
+        tool_call 缺 id 时补生成 call_{uuid}(部分兼容端点不回 id),保证调用方拿到
+        合法 ToolCall,而不是在工具执行环节撞上空 id。
+        """
         try:
             data = json.loads(content)
         except json.JSONDecodeError as exc:
@@ -256,6 +283,11 @@ class OpenAICompatibleModel(ChatModel):
         )
 
     def _parse_stream_frame(self, data: str) -> list[StreamEvent]:
+        """单个 SSE data 帧 → StreamEvent 列表(可能为空,也可能一帧多事件)。
+
+        一帧可同时携带:usage(部分厂商只在无 choices 的独立帧给用量)、thinking /
+        文本增量、工具调用分片与 finish;逐 choice 解析,形状异常的 choice 跳过。
+        """
         try:
             payload = json.loads(data)
         except json.JSONDecodeError as exc:
@@ -310,6 +342,7 @@ class OpenAICompatibleModel(ChatModel):
     # ---------------------------------------------------------------- 错误映射
 
     def _http_error(self, status_code: int, body: bytes) -> ModelAPIError:
+        """HTTP 状态码 → ModelAPIError;error_type 决定重试 / 降级路径(core/errors.py 分类表)。"""
         error_type = {
             429: "rate_limit",
             401: "auth_error",
@@ -336,6 +369,7 @@ class OpenAICompatibleModel(ChatModel):
         )
 
     def _network_error(self, exc: httpx.HTTPError) -> ModelAPIError:
+        """连接层异常按 server_error 上报:分类表把它与 5xx 同归「可退避重试」通道。"""
         return ModelAPIError(
             f"模型接口网络错误:{type(exc).__name__}",
             provider=self.provider.name,
@@ -344,6 +378,7 @@ class OpenAICompatibleModel(ChatModel):
         )
 
     def _invalid_response(self, detail: str) -> ModelAPIError:
+        """响应解析失败:重试无意义(同样的字节再要一遍还是坏),但值得换厂商试。"""
         return ModelAPIError(
             f"模型响应格式异常:{detail}",
             provider=self.provider.name,
@@ -387,6 +422,7 @@ def _to_openai_message(message: Message, *, replay_thinking: bool = False) -> di
 
 
 def _to_openai_part(part: TextPart | ImagePart) -> dict[str, Any]:
+    """图像 Part → image_url:有 url 直传(厂商侧拉取),base64 数据拼 data URL(v1 仅图像)。"""
     if isinstance(part, TextPart):
         return {"type": "text", "text": part.text}
     url = part.url if part.url is not None else f"data:{part.media_type};base64,{part.data}"
@@ -407,6 +443,7 @@ def _flatten_content(content: Any) -> str:
 
 
 def _extract_reasoning(message: dict[str, Any]) -> str | None:
+    """按 REASONING_CONTENT_KEYS 顺序取第一个非空字段(键序即厂商命名优先级)。"""
     for key in REASONING_CONTENT_KEYS:
         value = message.get(key)
         if isinstance(value, str) and value:
@@ -415,6 +452,7 @@ def _extract_reasoning(message: dict[str, Any]) -> str | None:
 
 
 def _parse_usage(raw: Any) -> Usage:
+    """usage 原始 dict → Usage;缺字段按 0,reasoning_tokens 取 completion 细节位。"""
     if not isinstance(raw, dict):
         return Usage()
     completion_details = raw.get("completion_tokens_details")
@@ -452,9 +490,10 @@ def _cache_read_tokens(raw: dict[str, Any]) -> int:
 
 
 def _map_finish_reason(raw: Any, has_tool_calls: bool) -> Any:
+    """finish_reason → §2.1 模型级词表;白名单外的值(空 / 非标准)按 has_tool_calls
+    兜底(有调用按 tool_calls,否则 stop):部分兼容端点不回该字段,不能因此丢终态。"""
     if isinstance(raw, str) and raw in _KNOWN_FINISH_REASONS:
         return raw
-    # 部分兼容端点 finish_reason 为空 / 非标准:有工具调用按 tool_calls,否则 stop
     return "tool_calls" if has_tool_calls else "stop"
 
 

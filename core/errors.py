@@ -7,6 +7,10 @@
     UnsupportedCapability  Profile 缺能力时明确报错,不撞 500(T1-3)
     ConfigError          yaml 装载 / 装配错误,带来源、行号与字段路径(T1-11)
 
+消费链路(T2-9):provider 把 HTTP 状态 / 异常映射成 ModelAPIError(error_type 取分类表
+标签);RetryPolicy 只重试 retryable=True 且标签在其白名单内的错误;FallbackModel 只对
+DEGRADABLE_ERROR_TYPES 内的标签换模型。表外标签 fail-closed:不重试、不降级,直接上抛。
+
 MaxTurnsExceeded 已除名(五轮复审):max_turns 超限是 finish_reason="max_turns" 优雅终态。
 """
 
@@ -51,7 +55,9 @@ ERROR_CLASSIFICATION: dict[str, ErrorClass] = {
     "content_filter": ErrorClass(False, False, "内容被拦截:重试与降级都无意义"),
 }
 
-# 可重试标签(与 RetryPolicy.retry_on 白名单同源,由分类表派生,不再手工维护两份)
+# 可重试标签:由分类表派生,勿手工增删——新增标签先改表,两个派生集合自动跟上。
+# RetryPolicy.retry_on 的默认白名单即下面这三个标签(字面量另行维护);重试判定要求
+# exc.retryable 且 error_type ∈ retry_on 两者同时成立,见 model.py。
 RETRYABLE_ERROR_TYPES = frozenset(
     label for label, error_class in ERROR_CLASSIFICATION.items() if error_class.retryable
 )
@@ -63,14 +69,19 @@ DEGRADABLE_ERROR_TYPES = frozenset(
 
 
 class MainspringError(Exception):
-    """框架异常基类,便于调用方一次兜底。"""
+    """框架异常基类,便于调用方一次兜底。
+
+    框架所有「可预期异常」的唯一根:except MainspringError 即可与真正的编程 bug
+    (TypeError / KeyError 之类)划清边界——前者应处理或转终态,后者应直接崩。
+    """
 
 
 class ModelAPIError(MainspringError):
     """模型 API 调用错误。
 
-    error_type 为稳定标签(rate_limit / server_error / timeout / auth_error / invalid_request /
-    invalid_response / unknown);retryable 缺省由 error_type 推导。
+    error_type 为稳定标签,取值见上方 ERROR_CLASSIFICATION;retryable 缺省按标签查表
+    推导,provider 掌握更精确事实时可显式传参覆盖。
+    provider / model / status_code 不参与任何判定,仅供日志、指标与降级归因读取。
     """
 
     def __init__(

@@ -50,6 +50,13 @@ def word_count(text: str) -> int:
 
 
 def main() -> int:
+    """录一次 quickstart run 并落盘夹具;返回 0。
+
+    流程:读 mainspring.yaml 装配 agent → 原模型外包一层 RecordingModel → 固定温度 0
+    跑一次 → 把 run 级收尾(expected)与逐次模型调用(interactions)一并写入夹具。
+    前置条件:yaml 指向的 provider 本机真实可用(如 Ollama 已起)——本脚本就是为
+    生成 CI 回放素材而存在的,录出来的行为即黄金标准,质量取决于这一次 run。
+    """
     config = load_config_file(ROOT / "mainspring.yaml")
     base_agent = build_agent(config, tools=[add, word_count])
     fixture = new_fixture(
@@ -66,6 +73,8 @@ def main() -> int:
 
     result = runner.run_sync(agent, PROMPT, cfg=build_run_config(config.run))
 
+    # expected 与 interactions 是回放比对的两层:前者记 run 级收尾(事件序列 / 总用量 /
+    # 终态 / 终答文本),后者记逐次模型调用的请求摘要与响应原文;任一层漂移回放即红
     fixture.expected = ExpectedRun(
         prompt=PROMPT,
         instructions=config.agent.instructions,

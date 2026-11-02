@@ -29,6 +29,7 @@ def create_model(
     profile: ModelProfile | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> OpenAICompatibleModel:
+    """构建 MiniMax 方言实例;历史 GroupId 参数本层不引入,需要时走 extra,见模块说明。"""
     return OpenAICompatibleModel(
         profile=profile or default_profile("minimax", model),
         provider=build_provider("minimax", api_key=api_key, base_url=base_url),

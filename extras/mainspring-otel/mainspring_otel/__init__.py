@@ -1,5 +1,8 @@
 """mainspring-otel:OTel 导出 + 成本统计 + 会话回放器(T4-4)。
 
+接缝:本包只实现 core 的 `TracingSink` 协议(`OTelSink` / `CostTracker` / `FanoutSink`
+都可直接挂到 Runner 的 tracing 上),消费 core 事件面的 RunEvent;core 对 OTel 零依赖。
+
 - `OTelSink` / `otlp_sink` / `in_memory_sink`:RunEvent → run / llm / tool / guardrail span 树;
 - `PriceTable` + `CostTracker` + `FanoutSink`:价格表(csv)与按 run / 模型的成本汇总;
 - `replay` CLI(`mainspring-replay`):按 run_id 重放 ConsoleSink JSONL 事件流;

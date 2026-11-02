@@ -26,7 +26,9 @@ import mainspring
 ROOT = Path(__file__).resolve().parents[1]
 API_DIR = ROOT / "docs" / "api"
 
-# 每页顶部的一句话说明:只用于导航与总览,不影响符号清单
+# 每页顶部的一句话说明:只用于导航与总览,不影响符号清单。
+# 漏登记不报错,只在索引和页首留下空白摘要——新增顶层模块时三处同步:
+# __all__ 快照(tests/test_public_api.py)→ 这张表 → 重新生成文档
 MODULE_SUMMARY: dict[str, str] = {
     "types": "统一词汇表:Message / Usage / RunEvent / 工具三件套 / 检查点与运行配置",
     "errors": "异常层级与错误分类表(可重试 / 可降级)",
@@ -62,6 +64,11 @@ def module_all(module_name: str) -> list[str]:
 
 
 def render_module_page(module_name: str, names: list[str]) -> str:
+    """渲染单个模块页:mkdocstrings 的 ``:::`` 指令 + members 逐符号清单。
+
+    输出正文被 tests/test_docs.py 与 docs/api 逐字比对,所以页面结构只能在这里改;
+    _diff(校验)与 generate(写盘)复用本函数,两条口径才不会各说各话。
+    """
     summary = MODULE_SUMMARY.get(module_name, "")
     lines = [
         f"# mainspring.{module_name}",
@@ -82,6 +89,7 @@ def render_module_page(module_name: str, names: list[str]) -> str:
 
 
 def render_index(modules: list[str]) -> str:
+    """渲染索引页:模块表(内容摘要 + 公开符号数)+ 顶层重导出指引;同样被逐字比对。"""
     lines = [
         "# API 参考",
         "",
@@ -157,6 +165,10 @@ def _diff(output_dir: Path) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI 入口。默认模式写盘生成;--check 只对比不落盘,差异逐条打到 stderr 并返回 1。
+
+    CI 挂 --check,本地修文档跑默认模式——同一个渲染函数,校验通过必然等价于重新生成。
+    """
     parser = argparse.ArgumentParser(description="生成 mainspring API 参考页面")
     parser.add_argument(
         "--check",

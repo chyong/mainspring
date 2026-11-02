@@ -140,6 +140,7 @@ async def test_rate_limit_backoff_sequence_grows_exponentially() -> None:
 
 
 async def test_backoff_is_capped_by_max_backoff() -> None:
+    """指数退避必须被 max_backoff 封顶,否则连续 429 下等待时间会无界膨胀。"""
     delays: list[float] = []
 
     async def always_429() -> str:
@@ -157,6 +158,9 @@ async def test_backoff_is_capped_by_max_backoff() -> None:
 
 
 async def test_retry_exhaustion_becomes_non_retryable() -> None:
+    """重试耗尽后错误必须转成不可重试:本层手段用尽,继续抛 retryable 只会让
+    上层(FallbackModel / 降级路径)再来一轮注定失败的退避。原错误语义原样保留。
+    """
     async def always_429() -> str:
         raise ModelAPIError(
             "429", provider="openai", model="gpt-x", error_type="rate_limit", status_code=429
@@ -179,6 +183,10 @@ async def test_retry_exhaustion_becomes_non_retryable() -> None:
 
 
 async def test_non_retryable_and_whitelist_errors_pass_through_untouched() -> None:
+    """两个分支:不可重试错误不进重试循环;白名单为空时连可重试类型也直接穿透。
+
+    共同点是「重试层对错误透明」——不该重试的调用次数必须为 1,错误语义不被改写。
+    """
     attempts = {"n": 0}
 
     async def auth_failure() -> str:
@@ -222,6 +230,7 @@ async def test_llm_call_reports_attempts_after_retry() -> None:
 
 
 async def test_llm_call_reports_single_attempt_without_retry() -> None:
+    """对照组:无重试时 attempts 恒为 1,防止字段被实现写死成假数据。"""
     model = _openai_model(lambda request: _ok_response(), settings=_fast_retry())
     sink = ListSink()
     agent = Agent(name="demo", instructions="", model=model, tools=[])
@@ -232,6 +241,7 @@ async def test_llm_call_reports_single_attempt_without_retry() -> None:
 
 
 async def test_run_fails_with_non_retryable_error_after_exhaustion() -> None:
+    """端到端:重试耗尽后 run 以 run_failed 收场且错误不可重试——Runner 不再自作主张重试。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return _rate_limited()
 
@@ -338,6 +348,7 @@ def test_concurrency_limiter_passes_through_profile_and_settings() -> None:
 
 
 def test_concurrency_limiter_rejects_invalid_limit() -> None:
+    """limit=0 会让信号量形同虚设(所有调用永久阻塞),必须在构造期拒绝。"""
     with pytest.raises(ValueError, match="limit 必须"):
         ConcurrencyLimitedModel(SlowModel(), limit=0)
 

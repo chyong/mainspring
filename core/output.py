@@ -23,6 +23,10 @@ Hook 白名单——**合成工具没有副作用**,把它当真实工具审反�
 
 v1 边界(如实记录):流式下结构化校验不重试(已推出的半个答案不能撤回),失败直接上抛;
 重试过程中的临时反馈消息不进 Session 历史(只在模型层存在),历史里只有最终答案。
+
+用法:用 `StructuredOutputModel(inner, OutputModel)` 包住任意 ChatModel 再交给 Runner,
+套在模型链哪个位置都行;重试明细沿包装链由 `drain_output_retries` 收集(与 `drain_fallbacks`
+同一套遍历),由 Runner 发 output 侧 guardrail 事件。
 """
 
 from __future__ import annotations
@@ -67,7 +71,11 @@ _FENCE_OPEN = "```"
 
 
 class OutputValidationError(AgentRunError):
-    """结构化输出校验失败(重试用尽)。errors 为每次尝试的校验明细。"""
+    """结构化输出校验失败(重试用尽)。
+
+    errors 是**最后一次**失败的校验明细(历次记录走 OutputRetry / drain_retries,不堆进
+    异常);继承 AgentRunError,调用方按运行错误的同一捕获面处理,无需特判。
+    """
 
     def __init__(self, message: str, *, errors: list[str] | None = None) -> None:
         super().__init__(message)
@@ -75,7 +83,10 @@ class OutputValidationError(AgentRunError):
 
 
 class OutputRetry(BaseModel):
-    """一次「校验失败 → 反馈重试」记录(审计用:第几次、哪条策略、错在哪)。"""
+    """一次「校验失败 → 反馈重试」记录(审计用:第几次、哪条策略、错在哪)。
+
+    attempt 从 1 计,即第几次真实调用;经 drain_retries 取走后由 Runner 发 guardrail 事件。
+    """
 
     attempt: int
     strategy: str
@@ -83,7 +94,11 @@ class OutputRetry(BaseModel):
 
 
 def select_strategy(profile: ModelProfile) -> OutputStrategy:
-    """Profile 三态 → 策略(§2.8):json_schema / json_object / 不支持。"""
+    """Profile 三态 → 策略(§2.8):json_schema / json_object / 不支持。
+
+    只读 supports_json 一个字段的纯函数:同一 profile 恒定映射同一策略,是
+    StructuredOutputModel 构造期分派的唯一依据——分派错档,注入的指令/工具全会错位。
+    """
     if profile.supports_json == "json_schema":
         return "json_schema"
     if profile.supports_json == "json_object":
@@ -94,7 +109,11 @@ def select_strategy(profile: ModelProfile) -> OutputStrategy:
 def response_format_for(
     output_type: type[BaseModel], strategy: OutputStrategy
 ) -> dict[str, Any] | None:
-    """策略 A 的原生 response_format;其余策略返回 None(不下发无意义的参数)。"""
+    """策略 A 的原生 response_format;其余策略返回 None(不下发无意义的参数)。
+
+    name 取 output_type 类名,schema 由 pydantic 现场导出——与 parse_output 校验用的
+    model_validate 同源,「下发给模型的约束」和「本地校验的标尺」不会各说各话。
+    """
     if strategy != "json_schema":
         return None
     return {
@@ -108,7 +127,11 @@ def response_format_for(
 
 
 def output_tools(output_type: type[BaseModel], strategy: OutputStrategy) -> list[ToolSpec]:
-    """策略 C 的合成工具声明(仅承载 schema;不注册进 ToolRegistry)。"""
+    """策略 C 的合成工具声明(仅承载 schema;不注册进 ToolRegistry)。
+
+    非策略 C 返回空列表;调用方按 [*用户工具, *合成工具] 拼接(chat/stream 均如此),
+    合成工具排尾部,不挤占用户工具的展示位置。
+    """
     if strategy != "tool_call":
         return []
     return [
@@ -121,7 +144,12 @@ def output_tools(output_type: type[BaseModel], strategy: OutputStrategy) -> list
 
 
 def output_prompt(output_type: type[BaseModel], strategy: OutputStrategy) -> str:
-    """注入 system 尾部的结构化指令(策略 A 不需要:约束已经在原生参数里)。"""
+    """注入 system 尾部的结构化指令(策略 A 不需要:约束已经在原生参数里)。
+
+    两个变体:prompt_json 要求纯 JSON 文本;tool_call 明示「中间步骤可正常调其他工具」,
+    防止模型把中间轮也当 final_answer 提交。schema 序列化固定 sort_keys,同一 output_type
+    生成的指令文本逐字节稳定——prompt 缓存与 fixture 请求指纹不因字典序波动而漂移。
+    """
     if strategy == "json_schema":
         return ""
     schema = json.dumps(output_type.model_json_schema(), ensure_ascii=False, sort_keys=True)
@@ -139,7 +167,11 @@ def output_prompt(output_type: type[BaseModel], strategy: OutputStrategy) -> str
 
 
 def parse_output(message: Message, output_type: type[BaseModel]) -> BaseModel:
-    """从助手消息里取出 JSON 并校验;失败抛 OutputValidationError(带可读明细)。"""
+    """从助手消息里取出 JSON 并校验;失败抛 OutputValidationError(带可读明细)。
+
+    三步:剥围栏 → json.loads → model_validate,各自失败都归一为同一个异常类型,调用方
+    无需按失败形态分流;空文本同样视为失败(没有任何内容可解析)。
+    """
     text = _strip_fence(message.text_content())
     if not text:
         raise OutputValidationError("输出为空:没有任何内容可解析", errors=["空输出"])
@@ -164,6 +196,9 @@ class StructuredOutputModel(ChatModel):
 
     组合器(与 `FallbackModel` / `ConcurrencyLimitedModel` 同):profile / provider / settings
     透传,可与它们任意嵌套;降级记录仍能在最外层被 `drain_fallbacks` 取到。
+
+    max_retries 语义:额外重试上限,总调用次数 ≤ max_retries + 1(首查 + 重试);0 表示
+    不重试,校验失败当场抛——重试成本由此参数显式封顶,不会静默放大账单。
     """
 
     def __init__(
@@ -196,6 +231,11 @@ class StructuredOutputModel(ChatModel):
     async def chat(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> ModelResponse:
+        """非流式主路径:注入指令/工具 → 调用 → 校验 → 失败反馈重试。
+
+        成功返回的 message 必已通过 output_type 校验;usage 是逐次调用的合计,attempts 是
+        真实调用次数——两者都按「花掉的钱如实上报」口径,不含任何估算。
+        """
         conversation = self._with_prompt(messages)
         plan_settings = self._plan_settings(settings)
         plan_tools = [*tools, *self._tools]
@@ -261,6 +301,7 @@ class StructuredOutputModel(ChatModel):
         return [Message(role="system", content=self._prompt), *messages]
 
     def _plan_settings(self, settings: ModelSettings) -> ModelSettings:
+        """策略 A 把 response_format 并进 settings;其余策略原样返回(不改写调用参数)。"""
         updates: dict[str, Any] = {}
         response_format = response_format_for(self.output_type, self.strategy)
         if response_format is not None:
@@ -320,6 +361,7 @@ def _strip_fence(text: str) -> str:
 
 
 def _describe(error: Any) -> str:
+    """pydantic 错误 dict → 「字段路径: 消息」单行人读格式;loc 为空(<root>)指顶层字段。"""
     location = ".".join(str(item) for item in error.get("loc", ())) or "<root>"
     return f"{location}: {error.get('msg', 'invalid')}"
 

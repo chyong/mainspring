@@ -59,7 +59,11 @@ def _dialect(vendor: str) -> dict[str, Any]:
 
 @pytest.mark.parametrize("vendor", DOMESTIC)
 def test_thin_configs_share_one_shape(vendor: str) -> None:
-    """5 家的 create_model 签名与行为一致:换厂商只改名字,不学新 API。"""
+    """5 家的 create_model 签名与行为一致:换厂商只改名字,不学新 API。
+
+    失败意味着某家薄配置长出了私有形态(没走公共默认值、把端点写死在模块里、
+    或漏挂 tools 能力)——薄配置的全部承诺就是「与其他厂商零学习成本」。
+    """
     module = {
         "volcengine": volcengine,
         "hunyuan": hunyuan,
@@ -80,7 +84,10 @@ def test_thin_configs_share_one_shape(vendor: str) -> None:
 
 @pytest.mark.parametrize("vendor", DOMESTIC)
 def test_yaml_provider_field_selects_domestic_vendor(vendor: str) -> None:
-    """yaml 里 provider 写厂商名就能选到:装配器是唯一的入口,薄配置必须挂上去。"""
+    """yaml 里 provider 写厂商名就能选到:build_model 是唯一装配入口,薄配置必须挂上去。
+
+    谁要是绕开装配器另开通道,配置文件的 provider 字段就成摆设,「一处装配」失效。
+    """
     model = build_model(ModelConfig(provider=vendor, model="some-model", api_key="sk-test"))
 
     assert model.provider.name == vendor
@@ -89,7 +96,11 @@ def test_yaml_provider_field_selects_domestic_vendor(vendor: str) -> None:
 
 @pytest.mark.parametrize("vendor", DOMESTIC)
 def test_key_env_names_are_documented_per_vendor(vendor: str) -> None:
-    """密钥环境变量按厂商名约定(MAINSPRING_<NAME>_API_KEY)+ 厂商自有变量名。"""
+    """密钥环境变量按厂商名约定(MAINSPRING_<NAME>_API_KEY)+ 厂商自有变量名兜底。
+
+    这是对文档契约的守护:按文档配环境变量的用户必须拿得到 key,命名一乱,
+    错误要到第一次真实请求才炸出来。
+    """
     spec = PROVIDER_SPECS[vendor]
 
     assert f"MAINSPRING_{vendor.upper()}_API_KEY" in spec.key_envs or spec.key_envs
@@ -97,7 +108,11 @@ def test_key_env_names_are_documented_per_vendor(vendor: str) -> None:
 
 
 def test_unknown_provider_lists_known_names() -> None:
-    """写错厂商名要能一眼看出有哪些可选,而不是一个裸 KeyError。"""
+    """写错厂商名要能一眼看出有哪些可选,而不是一个裸 KeyError。
+
+    错误信息必须是可执行的(如「豆包叫 volcengine」这种别名提示),
+    否则用户要去翻源码才知道注册表里到底叫什么。
+    """
     with pytest.raises(Exception) as excinfo:
         build_model(ModelConfig(provider="doubao", model="x"))
 
@@ -142,7 +157,11 @@ def _openai_compat_model(dialect: dict[str, Any], *, settings: ModelSettings | N
     ids=[item["vendor"] for item in DIALECTS if item["family"] == "openai_compat"],
 )
 async def test_openai_compat_thinking_maps_per_matrix(dialect: dict[str, Any]) -> None:
-    """逐行验:思考文本进 Message.thinking、思考用量进 Usage.reasoning_tokens。"""
+    """逐行验映射表:思考文本进 Message.thinking、思考用量进 Usage.reasoning_tokens、正文互不串染。
+
+    哪个厂商红就说明它换了字段名或新增了方言形状——处置方式是改表重跑,
+    而不是改适配代码,这正是「映射表是数据」的意义。
+    """
     response = await _openai_compat_model(dialect).chat(
         [Message(role="user", content="年假几天?")], [], ModelSettings()
     )
@@ -156,7 +175,11 @@ async def test_openai_compat_thinking_maps_per_matrix(dialect: dict[str, Any]) -
     "vendor", [item["vendor"] for item in DIALECTS if item["inbound_replay"] == "rejected"]
 )
 async def test_thinking_is_not_replayed_for_rejecting_vendors(vendor: str) -> None:
-    """默认不回传:对表里所有「不接受入站 reasoning」的厂商,出站消息里不能出现思考字段。"""
+    """默认不回传:对表里所有「不接受入站 reasoning」的厂商,出站消息里不能出现思考字段。
+
+    构造的边界是「上一轮带思考原文 + 工具调用」的完整序列(最容易误回传的场景):
+    一旦回传,这类端点轻则静默忽略、重则 400,且这两种坏法用户都难定位。
+    """
     dialect = _dialect(vendor)
     if dialect["family"] != "openai_compat":
         pytest.skip("原生方言的回传策略由协议决定,另有专用用例")
@@ -219,7 +242,11 @@ async def test_thinking_switch_passes_through_provider_extra() -> None:
 
 
 async def test_anthropic_replays_signed_thinking_even_when_switch_is_off() -> None:
-    """Anthropic 的回传不是优化项:带 signature 的 thinking 块不回传,后续工具轮必失败。"""
+    """Anthropic 的回传不是优化项:带 signature 的 thinking 块不回传,后续工具轮必失败。
+
+    Anthropic 工具链协议强制要求回传带签名的思考块,签名对不上服务端直接拒;
+    replay_thinking=False 也拦不住——正确性前提优先于用户开关。
+    """
     captured: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -268,7 +295,11 @@ async def test_anthropic_replays_signed_thinking_even_when_switch_is_off() -> No
 
 
 async def test_gemini_maps_thought_parts_and_usage_per_matrix() -> None:
-    """Gemini:parts[].thought → thinking,thoughtsTokenCount → reasoning_tokens。"""
+    """Gemini:parts[].thought → thinking,thoughtsTokenCount → reasoning_tokens。
+
+    原生方言的字段映射走协议路径而非 openai_compat 表;同时验 thought 标记位
+    不外溢进正文(思考混进答案是国内兼容层最常见的坏法)。
+    """
     dialect = _dialect("gemini")
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -315,7 +346,11 @@ async def test_gemini_maps_thought_parts_and_usage_per_matrix() -> None:
 
 
 def test_matrix_covers_expected_vendor_count() -> None:
-    """表里至少要有三家国内 thinking 款 + 两家原生方言,少一行说明有人把行删了。"""
+    """表里至少要有三家国内 thinking 款 + 两家原生方言,inbound_replay=required 恰好两行。
+
+    守的是「表完整性」而非具体厂商:少一行说明有人删了夹具还没同步契约,
+    required 计数变了说明回传语义被误标——两者都直接动摇上层回传策略。
+    """
     vendors = {item["vendor"] for item in DIALECTS}
 
     assert len(DIALECTS) >= 10
@@ -325,7 +360,11 @@ def test_matrix_covers_expected_vendor_count() -> None:
 
 
 def test_default_profile_stays_conservative_for_domestic_vendors() -> None:
-    """厂商级默认只开「确定支持」的:多关一个能力只是少个优化,错开一个就是撞 500。"""
+    """厂商级默认只开「确定支持」的:多关一个能力只是少个优化,错开一个就是撞 500。
+
+    以百川为锚点冻结保守基线——profile 是「声明的下界」,厂商实际支持更多时
+    由用户显式打开,而不是框架替厂商乐观猜。
+    """
     profile = default_profile("baichuan", "Baichuan4-Turbo")
 
     assert profile.supports_tools is True

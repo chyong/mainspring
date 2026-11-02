@@ -86,7 +86,7 @@ async def test_adversarial_suite_needs_no_fixture() -> None:
     """对抗集靠脚本,不依赖任何夹具:删掉夹具目录也照跑(威胁模型本来就是模型会中招)。"""
     for case in load_suite("adversarial"):
         assert case.script, f"{case.id} 没有脚本"
-        assert not case.script[0].text or True  # 结构齐全即可
+        assert not case.script[0].text or True  # 恒真占位:不做语义假设,成败由 run_case 判定
         result, fixture = await run_case(
             case, mode="replay", provider="ollama", model="不存在的模型名"
         )

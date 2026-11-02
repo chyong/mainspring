@@ -28,6 +28,7 @@ def create_model(
     profile: ModelProfile | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> OpenAICompatibleModel:
+    """构建百川方言实例;能力按工具 / json_object 保守声明,差异点见模块说明。"""
     return OpenAICompatibleModel(
         profile=profile or default_profile("baichuan", model),
         provider=build_provider("baichuan", api_key=api_key, base_url=base_url),

@@ -1,5 +1,9 @@
 """T1-5:工具系统 v1 —— @tool / ToolRegistry / 执行管道。
 
+总契约:工具是「模型可控的副作用入口」,一切执行期失败(坏 JSON、校验不过、超时、
+抛错、未注册)都转 is_error 结果回传给模型自愈,而不是炸 run——炸不炸是
+Runner 的事,管道只负责把失败翻译成模型能读懂的文本。
+
 覆盖计划验收项:签名自动生成 schema、校验失败教模型自愈、统一分隔标记防注入、
 同名注册冲突、timeout 转 is_error、同步工具 to_thread 不阻塞事件循环、
 strict schema 清洗、untrusted 标记、幂等重试语义。
@@ -40,6 +44,9 @@ async def _run(instance: Tool, arguments: str = "{}", *, call_id: str = "call_1"
 
 
 def test_schema_generated_from_annotations() -> None:
+    """schema 从类型注解自动生成:默认值转 optional、required 只收无默认参数、
+    pydantic 的 title 不外泄给模型。
+    """
     @tool
     def add(a: int, b: int = 2) -> int:
         """两数相加。"""
@@ -61,6 +68,9 @@ def test_schema_generated_from_annotations() -> None:
 
 
 def test_decorator_options_override_metadata() -> None:
+    """装饰器参数覆盖推断:对外暴露的名字 / 描述 / 超时 / untrusted 都可显式指定,
+    不必为了改元数据去改函数本体。
+    """
     def lookup(city: str) -> str:
         return city
 
@@ -80,6 +90,7 @@ def test_decorator_without_docstring_falls_back_to_name() -> None:
 
 
 def test_rejects_varargs() -> None:
+    """*args 无法表达为命名参数 schema,构造期拒绝而不是运行期出错。"""
     def varargs(*args: int) -> int:
         return 0
 
@@ -88,6 +99,7 @@ def test_rejects_varargs() -> None:
 
 
 def test_rejects_kwargs() -> None:
+    """**kwargs 同理:参数表必须可枚举,模型才有东西可填。"""
     def kwargs(**kwargs: int) -> int:
         return 0
 
@@ -96,6 +108,7 @@ def test_rejects_kwargs() -> None:
 
 
 def test_rejects_self() -> None:
+    """未绑定方法注册会把 self 塞进 schema:显式拒绝,引导用户先绑定再注册。"""
     class Holder:
         def method(self, x: int) -> int:
             return x
@@ -105,6 +118,7 @@ def test_rejects_self() -> None:
 
 
 def test_rejects_missing_annotation() -> None:
+    """无注解推不出参数类型,schema 就是瞎编——拒绝优于猜测。"""
     def untyped(x) -> int:
         return x
 
@@ -113,6 +127,7 @@ def test_rejects_missing_annotation() -> None:
 
 
 def test_rejects_async_generator() -> None:
+    """工具契约是「一次调用一个结果」,流式工具不在 v1 语义内。"""
     async def agen(x: int):  # type: ignore[no-untyped-def]
         yield x
 
@@ -121,6 +136,9 @@ def test_rejects_async_generator() -> None:
 
 
 def test_type_hints_failure_falls_back_to_signature(monkeypatch: pytest.MonkeyPatch) -> None:
+    """get_type_hints 失败(常见于前向引用未导入)时退回 inspect 签名:
+    真实代码库的注解有脏数据,schema 生成必须有降级路径而不是崩溃。
+    """
     def raise_boom(func: object) -> dict[str, object]:
         raise RuntimeError("boom")
 
@@ -136,6 +154,9 @@ def test_type_hints_failure_falls_back_to_signature(monkeypatch: pytest.MonkeyPa
 
 
 def test_registry_register_lookup_and_conflict() -> None:
+    """注册表契约:get 未注册返回 None(执行层负责转 is_error)、同名冲突显式报错、
+    非 Tool 对象 TypeError——冲突静默覆盖会让两个同名工具里只有一个被调用。
+    """
     def add(a: int) -> int:
         return a
 
@@ -156,6 +177,9 @@ def test_registry_register_lookup_and_conflict() -> None:
 
 
 def test_registry_unknown_tool_is_error() -> None:
+    """未注册工具执行为 is_error,错误文本列出可用工具名——错误信息要可执行,
+    模型看到名单才能自己纠正。
+    """
     def add(a: int) -> int:
         return a
 
@@ -186,6 +210,7 @@ async def test_registry_executes_registered_tool() -> None:
 
 
 async def test_execute_success_wraps_result() -> None:
+    """成功路径:结果包 tool_result 标记、call_id 回带对账、untrusted 默认 False。"""
     @tool
     def add(a: int, b: int = 2) -> int:
         return a + b
@@ -198,6 +223,7 @@ async def test_execute_success_wraps_result() -> None:
 
 
 async def test_empty_arguments_use_defaults() -> None:
+    """空 arguments 是合法输入:模型不传参时走函数默认值,不是报错。"""
     @tool
     def ping(msg: str = "hi") -> str:
         return msg
@@ -227,6 +253,9 @@ async def test_non_object_arguments_is_error() -> None:
 
 
 async def test_validation_error_names_field_and_types() -> None:
+    """校验错误要点名道姓(字段名 + 期望类型):回传文本是给模型读的,泛泛的
+    「validation failed」教不会模型改参数。
+    """
     @tool
     def add(a: int) -> int:
         return a
@@ -248,6 +277,9 @@ async def test_validation_error_extra_field() -> None:
 
 
 async def test_wrap_escapes_closing_marker() -> None:
+    """防注入硬规则:工具产出是 untrusted 文本,内容里的闭合标记必须转义——
+    否则外部数据可提前闭合 tool_result 伪造消息边界。
+    """
     @tool
     def echo(text: str) -> str:
         return text
@@ -261,6 +293,9 @@ async def test_wrap_escapes_closing_marker() -> None:
 
 
 async def test_stringify_none_and_models() -> None:
+    """返回值序列化矩阵:None→空体、pydantic→紧凑 JSON、dict→标准 JSON——
+    三种常见返回形态都要落进同一个 tool_result 包装。
+    """
     @tool
     def none_tool() -> None:
         return None
@@ -287,6 +322,9 @@ async def test_stringify_none_and_models() -> None:
 
 
 async def test_sync_tool_runs_in_thread_without_blocking_loop() -> None:
+    """同步工具 to_thread:阻塞执行期间 ticker 持续推进(事件循环没被卡死),
+    且运行线程不是主线程——两条都断说明退化成了裸调用。
+    """
     @tool(timeout=2.0)
     def blocking(seconds: float = 0.1) -> str:
         time.sleep(seconds)
@@ -311,6 +349,7 @@ async def test_sync_tool_runs_in_thread_without_blocking_loop() -> None:
 
 
 async def test_timeout_is_error_and_does_not_raise() -> None:
+    """超时转 is_error 而非异常上抛:超时与工具失败同级,交模型决定下一步。"""
     @tool(timeout=0.05)
     def slow(seconds: float = 0.3) -> str:
         time.sleep(seconds)
@@ -322,6 +361,7 @@ async def test_timeout_is_error_and_does_not_raise() -> None:
 
 
 async def test_exception_is_error() -> None:
+    """异常类型名与消息进结果文本:模型要能看到「是什么错」才能自愈。"""
     @tool
     def boom() -> str:
         raise ValueError("bad")
@@ -333,6 +373,7 @@ async def test_exception_is_error() -> None:
 
 
 async def test_async_tool_is_awaited() -> None:
+    """异步工具直接 await,不进线程池——io 型工具的取消传播依赖这一点。"""
     @tool
     async def aadd(a: int) -> int:
         await asyncio.sleep(0)
@@ -347,6 +388,9 @@ async def test_async_tool_is_awaited() -> None:
 
 
 async def test_retry_error_not_retried_for_side_effect_tool() -> None:
+    """ToolRetryError 只对显式声明幂等的工具生效:副作用工具(扣款 / 发帖)
+    自动重试等于重复执行——默认拒绝自动重试是安全默认值。
+    """
     calls = 0
 
     def flaky() -> str:
@@ -362,6 +406,7 @@ async def test_retry_error_not_retried_for_side_effect_tool() -> None:
 
 
 async def test_retry_error_retried_for_idempotent_tool() -> None:
+    """正向分支:声明幂等才自动重试,一次失败一次成功。"""
     calls = 0
 
     def flaky() -> str:
@@ -383,6 +428,9 @@ async def test_retry_error_retried_for_idempotent_tool() -> None:
 
 
 async def test_zero_attempt_budget_is_error() -> None:
+    """max_attempts=0:预算为零连首次执行都不发起,直接 is_error——配置错误显式失败,
+    而不是「意外执行了一次」。
+    """
     calls = 0
 
     def flaky() -> str:
@@ -398,6 +446,7 @@ async def test_zero_attempt_budget_is_error() -> None:
 
 
 async def test_idempotent_retry_exhausted_is_error() -> None:
+    """幂等重试也有耗尽:耗尽转 is_error,错误形态与普通失败一致,下游无需特判。"""
     calls = 0
 
     def flaky() -> str:
@@ -420,6 +469,9 @@ async def test_idempotent_retry_exhausted_is_error() -> None:
 
 
 def test_clean_schema_for_strict_recurses() -> None:
+    """strict 清洗必须递归:每层 object 补全 required + additionalProperties=false
+    (OpenAI strict 模式的硬要求),漏掉嵌套层会被服务端拒收。
+    """
     schema = {
         "type": "object",
         "properties": {
@@ -450,6 +502,7 @@ def test_clean_schema_for_strict_recurses() -> None:
 
 
 def test_strict_tool_cleans_generated_schema() -> None:
+    """strict=True 在装饰期就清洗 schema,而不是等运行时——坏 schema 应在注册时暴露。"""
     @tool(strict=True)
     def search(query: str, limit: int = 10) -> str:
         return query
@@ -460,6 +513,7 @@ def test_strict_tool_cleans_generated_schema() -> None:
 
 
 async def test_untrusted_result_is_marked() -> None:
+    """untrusted 标记贯穿执行落到结果上:下游(注入防护、上下文策略)据此走不信任通道。"""
     @tool(untrusted=True)
     def fetch() -> str:
         return "external data"

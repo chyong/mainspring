@@ -1,4 +1,18 @@
-"""T1-7 扩展:approve / deny / resume 与挂起基础设施(快照驱动,不接 Hook 触发)。"""
+"""T1-7 扩展:approve / deny / resume 裁决语义(快照驱动,不接 Hook 触发)。
+
+与 test_hitl.py 的分工:那边走「Hook require_approval → 挂起」的真实触发链路;
+这边用手工构造的 RunSnapshot 直接落在 checkpoint 上,专钉裁决侧不变量——恢复的
+入口是快照而不是活对象,快照驱动才能覆盖「进程重启后审批」的语义。
+
+核心不变量:
+- 部分裁决(仍有 pending 剩余)返回 None,快照保持 pending;全部裁决完才恢复
+  执行并返回 RunResult,事件流以 approval_resolved 领衔;
+- deny 把理由以 is_error 工具消息回填给模型(与 Hook deny 同貌,模型可改道);
+- TTL 过期一次性 deny 全部 pending 且快照收口 finished;saved_at 未记录(0)时
+  不判过期——缺失时效数据不能成为自动拒绝审批的理由;
+- resume 只接受无可裁决 pending 的快照;无快照 / 状态不对 / agent 名不符 /
+  call 不在待审批集合,四种非法入口都明确报错。
+"""
 
 from __future__ import annotations
 
@@ -96,6 +110,7 @@ def _snapshot(
 
 
 async def test_approve_last_pending_resumes_and_finishes() -> None:
+    """最后一批 pending 批准后立即恢复执行:run_id 沿用,恢复即一次新 run 的开端。"""
     sink = ListSink()
     runner = Runner(sink=sink)
     await runner.checkpoint.save_step("run_1", _snapshot(["c1"]))
@@ -121,6 +136,7 @@ async def test_approve_last_pending_resumes_and_finishes() -> None:
 
 
 async def test_approve_partial_keeps_pending_and_returns_none() -> None:
+    """部分裁决不触发执行:返回 None,剩余 pending 留在快照里等下一次裁决。"""
     runner = Runner(sink=ListSink())
     await runner.checkpoint.save_step("run_1", _snapshot(["c1", "c2"]))
     agent = _agent(TestModel([_response("done")]))
@@ -173,6 +189,7 @@ async def test_deny_without_reason_and_partial_keeps_pending() -> None:
 
 
 async def test_ttl_expired_denies_all_and_raises() -> None:
+    """TTL 过期是「全体拒绝」而非单条:pending 清空、快照收口,模型一次都不被调。"""
     sink = ListSink()
     runner = Runner(sink=sink)
     config = RunConfig(approval_ttl=timedelta(seconds=5))
@@ -195,6 +212,7 @@ async def test_ttl_expired_denies_all_and_raises() -> None:
 
 
 async def test_ttl_without_saved_at_is_not_expired() -> None:
+    """无挂起时刻(旧快照 / 手工构造)不判过期:宁可放行,不因数据缺失误杀审批。"""
     runner = Runner(sink=ListSink())
     config = RunConfig(approval_ttl=timedelta(seconds=1))
     await runner.checkpoint.save_step("run_1", _snapshot(["c1"], config=config, saved_at=0.0))
@@ -217,6 +235,7 @@ async def test_ttl_not_yet_expired_allows_approval() -> None:
 
 
 async def test_resume_from_snapshot_executes_unanswered_calls() -> None:
+    """resume 契约:快照已无 pending 时,把未回答的 tool_call 补执行后继续 run。"""
     runner = Runner(sink=ListSink())
     snapshot = _snapshot(["c1"], status="pending")
     snapshot.pending = []
@@ -230,6 +249,7 @@ async def test_resume_from_snapshot_executes_unanswered_calls() -> None:
 
 
 async def test_resume_without_assistant_continues_from_messages() -> None:
+    """历史缺 assistant 轮(挂起前模型尚未产出)也能续:从现有消息直接继续调模型。"""
     runner = Runner(sink=ListSink())
     snapshot = _snapshot(
         [],
@@ -264,6 +284,7 @@ async def test_resume_rebuilds_session_and_appends_history() -> None:
 
 
 async def test_resume_session_not_active_begins_run() -> None:
+    """会话不活跃(如进程重启后)时 resume 自行 begin_run:恢复路径不依赖外部先开会话。"""
     store = MemoryStore()
     runner = Runner(sink=ListSink(), store=store)
     snapshot = _snapshot(["c1"], session_id="s1")
@@ -279,6 +300,7 @@ async def test_resume_session_not_active_begins_run() -> None:
 
 
 async def test_resume_rejects_unresolved_pending() -> None:
+    """resume 不是绕过审批的后门:pending 未清空时明确拒绝。"""
     runner = Runner(sink=ListSink())
     await runner.checkpoint.save_step("run_1", _snapshot(["c1"]))
     agent = _agent(TestModel([_response("unused")]))
@@ -288,6 +310,7 @@ async def test_resume_rejects_unresolved_pending() -> None:
 
 
 async def test_decision_errors_for_missing_snapshot_and_bad_state() -> None:
+    """四种非法裁决入口各自报错:无快照 / 状态不符 / agent 名与快照不一致 / call 不在集合。"""
     runner = Runner(sink=ListSink())
     agent = _agent(TestModel([_response("unused")]))
 

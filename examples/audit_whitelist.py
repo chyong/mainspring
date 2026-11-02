@@ -85,9 +85,11 @@ async def main() -> int:
     agent = build_agent(config, tools=[read_file, delete_file])
     agent.allowed_tools = ["read_*"]  # 只读 agent:写操作拿都拿不到
     audit = AuditHook()
-    agent.hooks = [audit]
+    agent.hooks = [audit]  # Hook 里只有观察者:策略在 allowed_tools,不写进 Hook
 
     print("== 策略预检(不依赖模型是否配合) ==")
+    # 用同一条 Hook 管道直接问「这两个工具能不能过」:名单策略部署前就能验证,
+    # 不用赌模型会不会乖乖只调白名单里的工具
     pipeline = build_pipeline(agent.hooks, allowed_tools=agent.allowed_tools)
     ctx = RunContext(run_id="preflight", deps=None, usage=Usage())
     for name in ("delete_file", "read_file"):

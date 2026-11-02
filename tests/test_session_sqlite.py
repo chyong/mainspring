@@ -1,7 +1,8 @@
 """T2-6:SQLite 会话后端独有装配用例。
 
 通用接口契约(SQLite / Redis / Postgres 共用)已收归 tests/test_session_backends.py;
-本文件只保留 SQLite 特有的 yaml 装配路径断言。
+SQLite 的串行写入队列与取消竞态回归见 test_resume.py;本文件只保留 SQLite 特有的
+yaml 装配路径断言。
 """
 
 from __future__ import annotations
@@ -22,6 +23,9 @@ def _db(tmp_path: Path) -> Path:
 
 
 def test_yaml_assembly_resolves_sqlite_backend(tmp_path: Path) -> None:
+    """SQLite 特有装配:yaml 只配 backend + path,store 由工厂造出、checkpoint 由
+    调用方用同一 path 注入 build_runner——同源约束保证快照与会话历史落同一个库。
+    """
     config = load_config(
         f"""
 model:

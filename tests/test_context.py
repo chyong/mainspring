@@ -86,16 +86,19 @@ async def _fit(manager: ContextManager, system: str, messages: list[Message]) ->
     ],
 )
 def test_policy_rejects_nonsense_values(field: str, value: Any) -> None:
+    """非法策略值(阈值出界、轮次/截断上限为 0)构造期即拒,不带病进入运行期。"""
     with pytest.raises(ValueError, match=field):
         ContextPolicy(**{field: value})
 
 
 def test_manager_rejects_non_positive_window() -> None:
+    """窗口 ≤ 0 会让预算失去意义,与策略校验同属构造期防线。"""
     with pytest.raises(ValueError, match="context_window"):
         ContextManager(ContextPolicy(), context_window=0)
 
 
 def test_budget_is_window_times_threshold() -> None:
+    """预算 = 窗口 * 阈值:压缩线是窗口的一部分,不是一份独立配额。"""
     manager = _manager(window=1000, compact_threshold=0.8)
     assert manager.budget == 800
     assert manager.count("", [Message(role="user", content="你好")]) > 0
@@ -105,6 +108,7 @@ def test_budget_is_window_times_threshold() -> None:
 
 
 async def test_short_context_is_left_untouched() -> None:
+    """远低于阈值时零误伤:不压缩、消息原样返回、不留句柄——空闲路径不得有副作用。"""
     manager = _manager(window=100_000)
     messages = [
         Message(role="user", content="问题"),

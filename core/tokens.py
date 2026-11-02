@@ -45,7 +45,12 @@ _CACHE_SIZE = 4096
 
 
 class TokenCounter(Protocol):
-    """token 计数抽象(§2.5 ContextPolicy 与 T2-4 预算共用)。"""
+    """token 计数抽象(§2.5 ContextPolicy 与 T2-4 预算共用)。
+
+    口径:只算「送进模型的输入侧」——每条消息正文 + 每条固定开销 + tool_calls 的名称
+    与参数;thinking 字段与图像等非文本 Part 不计入。返回值只需有界正确,不承诺与
+    provider 计费口径一致——后者以回传的 Usage 为准。
+    """
 
     def count(self, text: str) -> int: ...
 
@@ -81,7 +86,11 @@ def _estimate(text: str, cjk_tokens_per_char: float, chars_per_token: float) -> 
 
 @dataclass(frozen=True)
 class CharEstimateCounter:
-    """字符估算计数器:零依赖兜底,误差实测 ±25% 以内(见模块 docstring)。"""
+    """字符估算计数器:零依赖兜底,误差实测 ±25% 以内(见模块 docstring)。
+
+    三个参数是标定口而非随意项:不同模型 tokenizer 的 CJK / ASCII 比率不同,换目标
+    模型后若偏差超出验收线,按实测重新标定常量,而不是改算法。
+    """
 
     chars_per_token: float = _ASCII_CHARS_PER_TOKEN
     cjk_tokens_per_char: float = _CJK_TOKENS_PER_CHAR
@@ -112,7 +121,11 @@ class _Encoder(Protocol):
 
 
 class TiktokenCounter:
-    """tiktoken 精确计数器:编码器构造时一次性加载(core 依赖红线内的懒加载)。"""
+    """tiktoken 精确计数器:编码器构造时一次性加载(core 依赖红线内的懒加载)。
+
+    构造即加载是刻意的:依赖缺失在实例化时立刻暴露,而不是首次 count 时才炸——
+    default_counter 正是捕获该失败降级到字符估算。
+    """
 
     def __init__(
         self,

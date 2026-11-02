@@ -1,4 +1,15 @@
-"""T1-11:配置装载与装配(yaml → Config → 运行时对象)。"""
+"""T1-11:配置装载与装配(yaml → Config → 运行时对象)。
+
+配置是用户与框架的第一个接触面,两条底线各一组用例:
+
+① **报错必须可行动**:未知字段 / 缺必填 / 类型不符 / 时长写错 / 环境变量缺失 /
+   yaml 语法错,每类错误都带行号与字段路径——「第 4 行 model.temprature」能让用户
+   一次改对,裸异常只会让人在 yaml 里逐行找错;yaml 库不给 mark 时也要兜底报行;
+② **装配只由配置驱动**:换厂商 / 换后端 / 关上下文,全部只改 yaml 文本不动代码;
+   未知 provider、不支持的 backend 在 build_* 阶段明确拒绝,不留半装配的中间态。
+
+安全底线:环境变量插值进来的密钥入 SecretStr,任何序列化输出里只允许出现掩码。
+"""
 
 from datetime import timedelta
 from pathlib import Path
@@ -91,6 +102,7 @@ def test_missing_env_var_reports_name_and_line() -> None:
 
 
 def test_unknown_field_reports_line_and_path() -> None:
+    """拼写错的字段名必须被拒:静默忽略未知字段会让配置项失效且无从察觉。"""
     text = "model:\n  provider: ollama\n  model: qwen3\n  temprature: 0.7\n"
 
     with pytest.raises(ConfigError) as info:
@@ -125,6 +137,7 @@ def test_invalid_duration_reports_field() -> None:
 
 
 def test_missing_required_field_reports_parent_line() -> None:
+    """缺必填时报父级所在行:字段整条缺失,行号只能锚到 section 的位置。"""
     with pytest.raises(ConfigError) as info:
         load_config("model:\n  model: qwen3\n", env={})
 
@@ -151,6 +164,7 @@ def test_yaml_syntax_error_reports_line() -> None:
 
 
 def test_yaml_error_without_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """yaml 库抛不带 mark 的异常也要兜底:报错口径不能因解析器差异退化成裸异常。"""
     class FakeYaml:
         YAMLError = yaml.YAMLError
 
@@ -191,6 +205,7 @@ def test_load_config_file_error_includes_source(tmp_path: Path) -> None:
 
 
 def test_repository_yaml_loads_without_env() -> None:
+    """仓库自带的 mainspring.yaml 必须零环境变量可加载:clone 下来即可跑是文档承诺。"""
     config = load_config_file(ROOT / "mainspring.yaml", env={})
 
     assert config.agent.name == "mainspring"
@@ -210,6 +225,7 @@ def test_repository_yaml_loads_without_env() -> None:
 def test_switch_vendor_only_by_yaml(
     provider: str, model: str, env_name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """三家厂商各认各的环境变量(qwen → DASHSCOPE_API_KEY):换厂只改 yaml 两行。"""
     monkeypatch.setenv(env_name, "sk-test")
     text = f"model:\n  provider: {provider}\n  model: {model}\n"
     agent = build_agent(load_config(text, env={}))
@@ -359,10 +375,12 @@ model:
     ],
 )
 def test_parse_duration_accepts(value: object, expected: timedelta) -> None:
+    """三种记法并存:简写(可组合)、ISO 8601(P/PT 前缀)、裸数字与 timedelta 直传。"""
     assert parse_duration(value) == expected
 
 
 @pytest.mark.parametrize("value", ["", "abc", "P", "PT", "10x", "1h30", "10x5m", ["x"], True])
 def test_parse_duration_rejects(value: object) -> None:
+    """写不清的时长(「1h30」缺单位)宁可报错:猜错值在预算与超时场景都是隐患。"""
     with pytest.raises(ValueError):
         parse_duration(value)

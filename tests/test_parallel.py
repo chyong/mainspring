@@ -122,6 +122,7 @@ def _gate_tools() -> tuple[Any, dict[str, int], asyncio.Event]:
 
 
 async def test_tools_run_concurrently_when_profile_supports_it() -> None:
+    """Profile 支持并行时无须显式开:默认即并发——门闩等齐、零超时即为实证。"""
     meet, arrived, _gate = _gate_tools()
     model = TestModel(
         [
@@ -219,6 +220,8 @@ def test_failed_result_turns_unexpected_exception_into_is_error() -> None:
 
 
 async def test_single_tool_failure_does_not_affect_siblings() -> None:
+    """批内失败隔离:一个炸了收 is_error,同批其余照常成功——一损俱损的批量没人敢用。"""
+
     @tool
     async def boom() -> str:
         """必定失败。"""
@@ -263,6 +266,7 @@ async def test_hooks_decide_each_call_and_audit_in_declaration_order() -> None:
 
 
 async def test_denied_call_in_parallel_batch_is_not_executed() -> None:
+    """deny 逐调用裁决不连坐:被拒的收 is_error 并带原因,同批其余照常执行。"""
     executed: list[str] = []
 
     @tool

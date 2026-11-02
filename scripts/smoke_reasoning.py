@@ -387,6 +387,8 @@ _PNG_BASE64 = base64.b64encode(_PNG_BYTES).decode()
 
 
 class _ImageHandler(BaseHTTPRequestHandler):
+    """最小图床:GET 任意路径都回同一张双色 PNG,专供 vision(url) 探针抓取。"""
+
     def do_GET(self) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "image/png")
@@ -399,6 +401,10 @@ class _ImageHandler(BaseHTTPRequestHandler):
 
 
 def _serve_image() -> tuple[ThreadingHTTPServer, str]:
+    """在 127.0.0.1 随机端口起图床,返回 (server, 图片 url);调用方负责 shutdown。
+
+    不依赖外网图床:url 探针的结论才只取决于厂商的 url 下行链路,不被第三方可用性污染。
+    """
     server = ThreadingHTTPServer(("127.0.0.1", 0), _ImageHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     port = server.server_address[1]
@@ -409,6 +415,9 @@ def _serve_image() -> tuple[ThreadingHTTPServer, str]:
 
 
 async def run_target(target: Target, image_url: str) -> list[ProbeResult]:
+    """跑一个目标的探针组合:无 key 整行跳过(不静默);工具 / 流式 / 视觉探针按能力
+    标志裁剪,thinking 探针无论如何都跑(预算差异见 probe_thinking)。
+    """
     if target.key_env is not None and not os.environ.get(target.key_env):
         return [ProbeResult("全部探针", "跳过", f"无 {target.key_env}")]
     model = _build_model(target)
@@ -427,6 +436,10 @@ def _status_cell(status: str) -> str:
 
 
 async def main() -> int:
+    """入口:起本地图床 → 逐目标跑探针矩阵,控制台逐行打结果;--write 落盘 Markdown。
+
+    退出码:失败探针为 0 条返回 0,否则 1;--only 没匹配到目标返回 2(参数错误)。
+    """
     parser = argparse.ArgumentParser(description="T3-9 reason 模型真机矩阵")
     parser.add_argument("--only", help="只跑 key 匹配的目标(前缀匹配)")
     parser.add_argument("--write", help="把结果表写到指定 Markdown 文件")

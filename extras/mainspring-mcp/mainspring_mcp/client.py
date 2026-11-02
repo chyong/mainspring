@@ -48,7 +48,13 @@ class MCPToolCallError(MCPError):
 
 
 class MCPClient:
-    """一次 MCP 会话:transport 由工厂创建,断开后自动重建一次。"""
+    """一次 MCP 会话:transport 由工厂创建,传输断开后自动重建并重握手(仅一次)。
+
+    契约:connect() → list_tools / call_tool → aclose();未 connect 或已关闭时发请求
+    抛 MCPError。并发约束:本类不内置请求串行化——stdio 单通道按行读,并发在途请求的
+    响应帧可能被对方的读循环读走(按 id 丢弃),真正的主人干等到超时;需要并发时按顺序
+    await,或每个并发任务各建一个 client。
+    """
 
     def __init__(
         self,
@@ -74,7 +80,11 @@ class MCPClient:
     # ---------------------------------------------------------------- 生命周期
 
     async def connect(self) -> dict[str, Any]:
-        """建立会话:启动 transport + initialize 握手 + initialized 通知。"""
+        """建立会话:启动 transport + initialize 握手 + initialized 通知。
+
+        返回 server 的 initialize 结果(存入 server_info);重复调用会再建一条 transport
+        且旧的不关闭——重连是传输错误路径的职责,正常流程只调一次。
+        """
         if self._closed:
             raise MCPError("MCPClient 已关闭")
         await self._start_transport()
@@ -155,7 +165,11 @@ class MCPClient:
                 return tools
 
     async def call_tool(self, name: str, arguments: Mapping[str, Any] | None = None) -> Any:
-        """tools/call;服务端 isError=true 抛 MCPToolCallError。"""
+        """tools/call:返回 MCP result 对象原样(content / isError / structuredContent)。
+
+        本方法不解释 isError——把它转成 MCPToolCallError 是 tools.py 桥接层的职责
+        (结果统一收口);直接用 client 的调用方要自己检查 isError。
+        """
         return await self._request("tools/call", {"name": name, "arguments": dict(arguments or {})})
 
     # ---------------------------------------------------------------- 请求内核
@@ -260,7 +274,12 @@ def stdio_client(
     reconnect: bool = True,
     roots: Sequence[Mapping[str, str]] = (),
 ) -> MCPClient:
-    """stdio MCP client 便捷构造(远程 / 本地 server 同为一条命令行)。"""
+    """stdio MCP client 便捷构造:本地子进程跑 MCP server,stdin / stdout 走 JSONL。
+
+    command 是完整启动命令(Windows 上 `npx` / `uvx` 这类 `.cmd` 会被解析并经 cmd.exe
+    启动,见 transport._windows_command);env 追加覆盖到当前环境,不是整体替换;
+    其余参数透传 MCPClient。
+    """
 
     def factory() -> Transport:
         return StdioTransport(command, env=env, cwd=cwd)
@@ -277,7 +296,11 @@ def http_client(
     reconnect: bool = True,
     roots: Sequence[Mapping[str, str]] = (),
 ) -> MCPClient:
-    """Streamable HTTP MCP client 便捷构造。"""
+    """Streamable HTTP MCP client 便捷构造:POST JSON-RPC,响应可为 JSON 或 SSE。
+
+    headers 用于鉴权等自定义头;HTTP 单通道无法就地应答服务端反问(HttpTransport
+    类头有说明),所以 client 握手时不声明 sampling;其余参数透传 MCPClient。
+    """
 
     def factory() -> Transport:
         return HttpTransport(url, headers=headers)

@@ -1,4 +1,18 @@
-"""T3-3:FallbackModel 组合器——错误分类 / 冷却窗口 / 流式 ADR-003 / 降级事件。"""
+"""T3-3:FallbackModel 组合器——错误分类 / 冷却窗口 / 流式 ADR-003 / 降级事件。
+
+主模型不是永远可靠的,组合器守四条边界,每条一组用例:
+
+① **降级判定只认 error_type 词表**:invalid_request / content_filter 属于「换一家也错」,
+   原样上抛——降级绝不掩盖请求本身的 bug;可降级错误换备选重试,全链失败时报**最后
+   一次**的错误(链尾最接近真相),错误类型全程不洗白、不吞掉;
+② **冷却窗口防雪崩**:失败方冷却期内直接跳过但留 cooldown 审计记录;全体冷却时按序
+   照试(fail-open,宁可再撞一次也不谎报「无模型可用」);一次成功即解除冷却;
+③ **流式边界遵守 ADR-003**:首字节前失败可降级;已推流后失败一律上抛——半截回答
+   换模型重说会污染上下文;空流是合法终态,不算失败;
+④ **降级记录只走 drain**:记录取走即清,Runner 在步间 drain 保证一次降级只进一次 trace。
+
+冷却断言用可控时钟,不 sleep——时间相关用例不允许依赖真实流逝。
+"""
 
 from collections.abc import AsyncIterator
 from typing import Any
@@ -103,6 +117,7 @@ class _EmptyStream(TestModel):
 
 
 async def test_primary_server_error_degrades_to_backup() -> None:
+    """可降级错误换到备选:回答来自 backup,降级记录字段完整且取走即清。"""
     model = FallbackModel(_failing("primary"), _healthy("backup"))
 
     response = await model.chat([Message(role="user", content="x")], [], ModelSettings())
@@ -123,6 +138,7 @@ async def test_primary_server_error_degrades_to_backup() -> None:
 
 @pytest.mark.parametrize("error_type", ["invalid_request", "content_filter"])
 async def test_non_degradable_errors_propagate(error_type: str) -> None:
+    """invalid_request / content_filter 是「换一家也照错」的错:原样上抛,备选不试。"""
     backup = _healthy("backup")
     model = FallbackModel(_broken("primary", error_type), backup)
 
@@ -135,6 +151,7 @@ async def test_non_degradable_errors_propagate(error_type: str) -> None:
 
 
 async def test_chain_tries_every_backup_in_order() -> None:
+    """链式降级按声明序逐跳推进:每一跳留一条记录,链与失败计数如实记账。"""
     model = FallbackModel(
         _broken("p"), _broken("b1", "timeout"), _healthy("b2"), cooldown=10.0, clock=_Clock()
     )
@@ -205,6 +222,7 @@ async def test_all_cooling_down_fails_open() -> None:
 
 
 async def test_healthy_call_resets_cooldown() -> None:
+    """一次成功即解除冷却:恢复探测不等窗口自然过期。"""
     primary = _failing("primary")  # 第 1 次失败,第 2 次成功
     model = FallbackModel(primary, _healthy("backup"), cooldown=30.0, clock=_Clock())
 
@@ -246,6 +264,7 @@ async def test_stream_midway_failure_is_not_degraded() -> None:
 
 
 async def test_stream_empty_response_ends_cleanly() -> None:
+    """空流(零事件)按正常结束处理:不算失败,不触发降级。"""
     model = FallbackModel(_EmptyStream(), _healthy("backup"))
     events = [
         event
@@ -276,6 +295,7 @@ async def test_stream_non_degradable_error_propagates() -> None:
 
 
 def test_constructor_guards() -> None:
+    """构造期守卫:没有备选、冷却为负,都不许带病进入运行期。"""
     with pytest.raises(ValueError, match="至少需要一个备选"):
         FallbackModel(_healthy("only"))
     with pytest.raises(ValueError, match="cooldown"):
@@ -283,6 +303,7 @@ def test_constructor_guards() -> None:
 
 
 def test_profile_and_provider_pass_through() -> None:
+    """组合器对外呈现主模型的身份:profile / provider / settings 都取自主模型。"""
     from mainspring.model import Provider
 
     primary = _healthy("primary")
@@ -352,6 +373,7 @@ async def test_fallback_event_is_drained_between_steps() -> None:
 
 
 def test_fallback_event_default_reason() -> None:
+    """reason 不单独入参:按来源派生(报错降级 → error,冷却跳过 → cooldown)。"""
     event = FallbackEvent(from_model="a", to_model="b", error_type="timeout")
     assert event.reason == "error"
 

@@ -67,6 +67,9 @@ PROFILE = ModelProfile(
 )
 
 
+# 下面两个 helper 造 TestModel 的脚本化响应,按传入顺序逐条回放:demo 不出网、
+# 结果确定——要验证的是 MCP 注册 / workflow 编排 / 事件回放 / span 树这些联动,
+# 不是模型质量
 def _tool_call(name: str, arguments: dict[str, Any]) -> ModelResponse:
     return ModelResponse(
         message=Message(
@@ -164,6 +167,8 @@ async def main() -> int:
         print(f"MCP 注册工具: {[tool.spec.name for tool in mcp_tools]}")
 
         events_buffer = io.StringIO()
+        # FanoutSink 把同一条事件流广播给所有消费方:ConsoleSink 落 JSONL(回放用)、
+        # CostTracker 按 (run_id, model) 记账、OTelSink(可选)进 Jaeger——互不感知
         sinks: list[Any] = [ConsoleSink(stream=events_buffer), CostTracker(PriceTable.from_csv())]
         otel = None
         if not args.no_jaeger:
@@ -188,6 +193,8 @@ async def main() -> int:
         )
         workflow = Workflow(runner=runner)
         workflow.add_agent(analyst, output_key="analysis")
+        # 两步间的数据传递走 workflow 状态:output_key 存、input_fn 取;各步会话独立,
+        # writer 看不到 analyst 的工具循环,只拿到一句话结论
         workflow.add_agent(writer, input_fn=lambda state: str(state["analysis"]))
 
         result = await workflow.run("请算出 17 + 25,并写成一句简报")
@@ -214,6 +221,8 @@ async def main() -> int:
     if trace is None:
         print(f"Jaeger 未收到根 run {result.run_id} 的 trace")
         return 1
+    # 根 span = 没有 references 且带本次 run_id 的那个(workflow 的合成占位 span),
+    # 子 run 的 span 都挂在它下面
     root = next(
         span
         for span in trace["spans"]

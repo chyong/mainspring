@@ -181,6 +181,7 @@ async def test_retry_stops_at_two_attempts() -> None:
 
 
 async def test_normal_stream_reports_single_attempt_and_usage() -> None:
+    """基线:正常流恰好一次尝试;usage 帧数值原样透传、finish 帧决定 finish_reason。"""
     response = await _collect(_model(lambda request: _ok_stream()))
 
     assert response.attempts == 1

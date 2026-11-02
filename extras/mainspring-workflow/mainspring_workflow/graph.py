@@ -91,7 +91,12 @@ class FunctionNode:
 
 
 class AgentNode:
-    """Agent 节点:子 run 挂到根 run 下,结论文本写回 state。"""
+    """Agent 节点:子 run 挂到根 run 下,结论文本写回 state。
+
+    handoff_targets 非空时给 agent 附加对应的 handoff 工具(控制权转移的登记入口);
+    input_fn 缺省读 state["input"] 并 str() 化;session 缺省为新鲜会话(子 agent 上下文
+    隔离),给了就复用。
+    """
 
     def __init__(
         self,
@@ -154,6 +159,8 @@ class ParallelNode:
 
         async def run_branch(branch: Node) -> Any:
             async with semaphore:
+                # 浅拷贝隔离并发分支;分支对拷贝的写入被丢弃——只有输出经 reducer 聚合,
+                # 汇聚结果由本节点统一写回 state,分支间不会互相覆盖
                 branch_state = dict(state)
                 outcome = await branch.run(ctx, branch_state)
                 return outcome.output
@@ -261,6 +268,7 @@ class Workflow:
     # ---------------------------------------------------------------- 执行
 
     async def run(self, workflow_input: str, *, deps: Any = None) -> WorkflowResult:
+        """执行整张图:输入写入 state["input"];执行期间挂 contextvar,结束(含异常)恢复。"""
         if self._entry is None:
             raise WorkflowError("工作流没有任何节点")
         self._validate()

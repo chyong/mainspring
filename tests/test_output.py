@@ -1,4 +1,15 @@
-"""T3-4:结构化输出三策略——策略由 Profile 分派 / 校验反馈重试 / 与工具调用并存。"""
+"""T3-4:结构化输出三策略——策略由 Profile 分派 / 校验反馈重试 / 与工具调用并存。
+
+三策略由 Profile.supports_json 一档定死:json_schema → 原生 response_format(strict)、
+json_object → prompt 注入 schema、None → 合成工具承载 schema。共同的底线:
+
+① **校验反馈要喂回模型**:重试消息带错误明细 + 重来指令,不是盲重试;用量如实累计、
+   attempts 记真实调用次数——重试不能白花钱;
+② **只约束终答**:中间轮的工具调用原样透传不校验,合成工具调用折叠成普通助手消息,
+   Runner 与工具管道看不到它;
+③ **流式末帧校验**:finish 帧前完成校验,坏输出在收口前报错;tool_call 策略不支持
+   流式,构造期拒绝。
+"""
 
 import pytest
 from mainspring.agent import Agent
@@ -76,6 +87,7 @@ VALID = '{"city": "上海", "temperature": 23.5, "summary": "多云"}'
     ],
 )
 def test_strategy_is_driven_by_profile(supports_json: str | None, expected: str) -> None:
+    """三档一一对位:Profile 声明什么能力就走什么策略,不存在运行期猜测。"""
     assert select_strategy(_profile(supports_json)) == expected
 
 
@@ -112,12 +124,14 @@ def test_plan_pieces_per_strategy() -> None:
     ],
 )
 def test_parse_accepts_plain_and_fenced_json(text: str) -> None:
+    """裸 JSON 与 markdown 围栏都收:模型爱加代码围栏是常态,不因此判错。"""
     parsed = parse_output(Message(role="assistant", content=text), Weather)
     assert isinstance(parsed, Weather)
     assert parsed.city == "上海"
 
 
 def test_parse_rejects_empty_bad_json_and_schema_mismatch() -> None:
+    """三类失败各自归类:空输出、json_decode、schema 缺字段——报错能区分,反馈才有的放矢。"""
     with pytest.raises(OutputValidationError, match="输出为空"):
         parse_output(Message(role="assistant", content="   "), Weather)
 
@@ -134,6 +148,7 @@ def test_parse_rejects_empty_bad_json_and_schema_mismatch() -> None:
 
 
 async def test_json_schema_strategy_sets_response_format_and_validates() -> None:
+    """策略 A 端到端:response_format 挂上 settings,合格输出一次通过、零重试记录。"""
     inner = TestModel([_reply(VALID)], profile=_profile("json_schema"))
     model = StructuredOutputModel(inner, Weather)
 
@@ -173,6 +188,7 @@ async def test_retry_feeds_validation_errors_back_and_accumulates_usage() -> Non
 
 
 async def test_retry_exhausted_raises_with_details() -> None:
+    """重试次数是硬约束不是建议:首次 + max_retries 次即收口,每次失败都留痕。"""
     inner = TestModel(
         [_reply("不是 JSON"), _reply("还是不是"), _reply("依旧不是")],
         profile=_profile("json_object"),
@@ -187,6 +203,7 @@ async def test_retry_exhausted_raises_with_details() -> None:
 
 
 async def test_no_retry_when_max_retries_is_zero() -> None:
+    """下限边界:max_retries=0 就是只调一次,一次不行直接报。"""
     inner = TestModel([_reply("不是 JSON")], profile=_profile("json_schema"))
     model = StructuredOutputModel(inner, Weather, max_retries=0)
 
@@ -196,6 +213,7 @@ async def test_no_retry_when_max_retries_is_zero() -> None:
 
 
 async def test_constructor_rejects_negative_retries() -> None:
+    """负数重试次数构造期即拒:不带病进入运行期。"""
     with pytest.raises(ValueError, match="max_retries"):
         StructuredOutputModel(TestModel(), Weather, max_retries=-1)
 
@@ -204,6 +222,7 @@ async def test_constructor_rejects_negative_retries() -> None:
 
 
 async def test_prompt_strategy_injects_instruction_and_has_no_native_format() -> None:
+    """策略 B:schema 走 system 提示注入,不带原生 response_format——按画像声明行事。"""
     inner = TestModel([_reply(VALID)], profile=_profile("json_object"))
     model = StructuredOutputModel(inner, Weather)
 
@@ -242,6 +261,7 @@ async def test_tool_call_strategy_folds_final_answer_into_message() -> None:
 
 
 async def test_tool_call_strategy_accepts_plain_json_when_model_skips_the_tool() -> None:
+    """模型不调合成工具、直接吐文本 JSON 也要收:策略是承诺不是祈祷。"""
     inner = TestModel([_reply(VALID)], profile=_profile(None))
     model = StructuredOutputModel(inner, Weather)
 
@@ -282,6 +302,7 @@ async def test_stream_validates_at_the_end_and_forwards_finish() -> None:
 
 
 async def test_stream_invalid_output_raises_before_finish() -> None:
+    """校验失败在 finish 帧之前上抛:坏输出不能作为正常结束流出。"""
     inner = TestModel([_reply("不是 JSON")], profile=_profile("json_schema"))
     model = StructuredOutputModel(inner, Weather)
 
@@ -291,6 +312,7 @@ async def test_stream_invalid_output_raises_before_finish() -> None:
 
 
 async def test_stream_passes_through_intermediate_tool_calls() -> None:
+    """流式同样只约束终答:中间轮 tool_call 事件照发,finish 照常收口。"""
     call = ToolCall(id="c1", name="lookup", arguments="{}")
     inner = TestModel([_reply("", tools=[call])], profile=_profile("json_schema"))
     model = StructuredOutputModel(inner, Weather)
@@ -304,6 +326,7 @@ async def test_stream_passes_through_intermediate_tool_calls() -> None:
 
 
 async def test_stream_rejects_tool_call_strategy() -> None:
+    """合成工具的折叠依赖拿到完整调用,流式增量给不了——构造期拒绝,不留半支持状态。"""
     model = StructuredOutputModel(TestModel(profile=_profile(None)), Weather)
     with pytest.raises(UnsupportedCapability, match="tool-call 策略不支持流式"):
         async for _ in model.stream([Message(role="user", content="x")], [], ModelSettings()):
@@ -314,6 +337,7 @@ async def test_stream_rejects_tool_call_strategy() -> None:
 
 
 async def test_drain_reaches_through_outer_wrappers() -> None:
+    """重试记录穿透组合器:FallbackModel 包住结构化模型,drain 仍要拿到内层明细。"""
     inner = TestModel(
         [_reply("坏"), _reply(VALID)],
         profile=_profile("json_schema"),
@@ -325,6 +349,7 @@ async def test_drain_reaches_through_outer_wrappers() -> None:
 
 
 def test_output_retry_model_shape() -> None:
+    """OutputRetry 可序列化:errors 原样进 dump,进 trace / 事件 payload 不变形。"""
     retry = OutputRetry(attempt=1, strategy="json_schema", errors=["city: missing"])
     assert retry.model_dump()["errors"] == ["city: missing"]
 
@@ -358,6 +383,7 @@ async def test_runner_returns_parsed_output_and_emits_retry_events() -> None:
 
 
 async def test_runner_output_is_none_without_declaration() -> None:
+    """未声明 output_type 就是纯聊天:不解析、不注入提示,输出恒为 None。"""
     inner = TestModel([_reply("普通回答")], profile=_profile("json_schema"))
     agent = Agent(name="plain", instructions="", model=inner)
 

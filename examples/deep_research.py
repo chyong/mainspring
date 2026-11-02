@@ -209,6 +209,8 @@ def build_agents(model: ChatModel) -> tuple[Agent, Agent]:
             agent_as_tool(researcher, name="research", description="委托资料研究员查子问题"),
             read_doc,
         ],
+        # 阈值按演示窗口定:1200 x 0.8 = 960 token 触发线;附录全文远超 600 字符,
+        # tool_result_max_chars 压小是为了让「截断超长工具结果」一定演示得到
         context_policy=ContextPolicy(
             compact_threshold=0.8,
             keep_recent_turns=1,
@@ -232,6 +234,8 @@ async def run(mode: str) -> int:
     runner = Runner(sink=sink)
     lead, _researcher = build_agents(model)
     workflow = Workflow(name="deep-research", runner=runner)
+    # 只有主管直接注册进 workflow:researcher 经 agent_as_tool 变成主管的工具,
+    # 对 workflow 不可见;父子关系由框架经 parent_run_id 记录,用量归集到根
     workflow.add_agent(lead)
     result = await workflow.run(PROMPT)
 

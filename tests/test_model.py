@@ -1,4 +1,17 @@
-"""T1-2:异常层级 / ModelSettings / RetryPolicy / StreamAggregator / TestModel。"""
+"""T1-2:异常层级 / ModelSettings / RetryPolicy / StreamAggregator / TestModel。
+
+模型抽象层的四块地基,各自的不变量:
+
+① **异常层级与 retryable 口径**:框架异常同祖 MainspringError;ModelAPIError 按
+   error_type 给 retryable 默认值(rate_limit / server_error / timeout 可重试,
+   invalid_request 不重试),显式传参可覆盖——重试是消费方决策,不能由错误自己撒谎;
+② **设置不可变且序列化安全**:ModelSettings 冻结,Provider 密钥是 SecretStr,
+   任何 dump 产物都可能进日志,不许落明文;
+③ **流聚合遵循规范序(§2.1)**:thinking → text → tool_calls → usage → finish;
+   末帧缺失按聚合内容推断,末帧在场以末帧为准;
+④ **TestModel 是全框架的模型替身**:脚本回放、请求记录、脚本内异常、流式拆帧——
+   拆帧必须与 chat 出口同构,否则「chat 通过、stream 失真」的 bug 全员漏检。
+"""
 
 import json
 
@@ -28,6 +41,7 @@ from pydantic import SecretStr
 
 
 def test_error_hierarchy_and_retryable_defaults() -> None:
+    """层级与词表一次钉死:retryable 默认值决定重试口径,invalid_request 永不重试。"""
     assert issubclass(ModelAPIError, MainspringError)
     assert issubclass(AgentRunError, MainspringError)
     assert issubclass(ToolRetryError, MainspringError)
@@ -45,6 +59,7 @@ def test_error_hierarchy_and_retryable_defaults() -> None:
 
 
 def test_model_settings_defaults_and_freeze() -> None:
+    """默认值是文档承诺(120s 超时、3 次重试);冻结保证配置传递中不被中途改写。"""
     settings = ModelSettings()
     assert settings.temperature is None
     assert settings.timeout == 120.0
@@ -57,6 +72,7 @@ def test_model_settings_defaults_and_freeze() -> None:
 
 
 def test_provider_secret_never_serialized() -> None:
+    """密钥序列化成掩码:dump 产物随时可能进日志,明文出现即事故。"""
     provider = Provider(name="deepseek", api_key=SecretStr("sk-super-secret"))
     dumped = provider.model_dump_json()
     assert "sk-super-secret" not in dumped
@@ -65,6 +81,7 @@ def test_provider_secret_never_serialized() -> None:
 
 
 def test_model_profile_fields() -> None:
+    """Profile 默认从保守:不开 JSON 模式、不开并行——能力必须由 provider 侧明确声明。"""
     profile = ModelProfile(model="qwen3", context_window=32768, supports_tools=True)
     assert profile.supports_json is None
     assert profile.supports_parallel_tool_calls is False
@@ -82,6 +99,7 @@ async def test_call_with_retry_success_first_attempt() -> None:
 
 @pytest.mark.asyncio
 async def test_call_with_retry_backs_off_and_caps() -> None:
+    """退避有上限:sleep 注入记录延迟序列逐次核对,不靠真实等待。"""
     delays: list[float] = []
 
     async def pause(delay: float) -> None:
@@ -105,6 +123,7 @@ async def test_call_with_retry_backs_off_and_caps() -> None:
 
 @pytest.mark.asyncio
 async def test_call_with_retry_respects_error_type_and_retryable() -> None:
+    """两道闸都要过:词表外的 error_type 不重试,词表内但 retryable=False 也不重试。"""
     calls = {"n": 0}
 
     async def forbidden() -> str:
@@ -128,6 +147,7 @@ async def test_call_with_retry_respects_error_type_and_retryable() -> None:
 
 @pytest.mark.asyncio
 async def test_call_with_retry_exhausts_and_propagates_other_errors() -> None:
+    """重试耗尽原样上抛;非 ModelAPIError 不进重试逻辑——是谁的错就报谁的。"""
     async def always_429() -> str:
         raise ModelAPIError("429", error_type="rate_limit")
 
@@ -149,6 +169,7 @@ async def test_call_with_retry_exhausts_and_propagates_other_errors() -> None:
 
 
 def test_stream_aggregator_merges_fragments() -> None:
+    """分片拼装全类型:文本拼接、thinking、tool_call 按 index 归并、usage 覆盖、finish 收尾。"""
     request = Message(role="user", content="hi")
     assert request.role == "user"
     aggregator = StreamAggregator()
@@ -207,6 +228,7 @@ def test_stream_aggregator_keeps_explicit_final_frame() -> None:
 
 @pytest.mark.asyncio
 async def test_test_model_scripted_replay_and_recording() -> None:
+    """替身双职责:按脚本回放,同时记录每次请求——断言「模型看到了什么」靠它。"""
     scripted = ModelResponse(
         message=Message(
             role="assistant",
@@ -230,6 +252,7 @@ async def test_test_model_scripted_replay_and_recording() -> None:
 
 @pytest.mark.asyncio
 async def test_test_model_exhausted_and_scripted_exception() -> None:
+    """脚本耗尽与脚本内异常都明确报错:替身不能在测试里静默编造回答。"""
     model = TestModel([])
     with pytest.raises(AgentRunError):
         await model.chat([], [], ModelSettings())
@@ -241,6 +264,7 @@ async def test_test_model_exhausted_and_scripted_exception() -> None:
 
 @pytest.mark.asyncio
 async def test_test_model_stream_aggregates_to_same_response() -> None:
+    """同构性不变量:stream 拆帧再聚合,结果必须与 chat 出口逐字段相等。"""
     scripted = ModelResponse(
         message=Message(
             role="assistant",
@@ -264,6 +288,7 @@ async def test_test_model_stream_aggregates_to_same_response() -> None:
 
 
 def test_chat_model_is_abstract() -> None:
+    """基类不许实例化:漏实现 chat / stream 的子类构造期即报错,不拖到运行期。"""
     with pytest.raises(TypeError):
         ChatModel(  # type: ignore[abstract]
             profile=ModelProfile(model="m", context_window=1), provider=Provider(name="p")
@@ -271,6 +296,7 @@ def test_chat_model_is_abstract() -> None:
 
 
 def test_json_roundtrip_of_settings_never_leaks_key() -> None:
+    """extra_headers 原样往返:给用户留的逃生舱不能在序列化中被吞掉。"""
     settings = ModelSettings(extra_headers={"X-Trace": "1"})
     assert json.loads(settings.model_dump_json())["extra_headers"] == {"X-Trace": "1"}
 

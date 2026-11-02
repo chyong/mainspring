@@ -50,7 +50,11 @@ def tool_spec_from_mcp(
     prefix: str = "mcp",
     timeout: float = 60.0,
 ) -> ToolSpec:
-    """MCP tools/list 的一项 → core ToolSpec(名称加前缀,schema 只清洗不重建)。"""
+    """MCP tools/list 的一项 → core ToolSpec(名称加前缀,schema 只清洗不重建)。
+
+    description 缺失或为空时回退用原始工具名;timeout 原样写入 spec,由 core 的工具
+    执行管道统一执行;name 缺失 / 非字符串 / 空串抛 MCPError。
+    """
     raw_name = tool.get("name")
     if not isinstance(raw_name, str) or not raw_name:
         raise MCPError(f"MCP 工具缺少合法 name:{tool!r}")
@@ -66,7 +70,11 @@ def tool_spec_from_mcp(
 
 
 def prefixed_name(prefix: str, raw_name: str) -> str:
-    """`{prefix}__{raw_name}` + provider 安全字符清洗 + 超长截断(带哈希)。"""
+    """`{prefix}__{raw_name}` + provider 安全字符清洗 + 超长截断(带哈希)。
+
+    必须是纯函数:同一输入永远得到同一注册名,多轮对话里的重复调用才能命中同一工具。
+    超长名保留前 55 字符 + 8 位 sha1 短哈希,不同超长名之间也不会互相顶替。
+    """
     safe_prefix = _NAME_PATTERN.sub("_", prefix) or "mcp"
     safe_name = _NAME_PATTERN.sub("_", raw_name) or "tool"
     combined = f"{safe_prefix}__{safe_name}"
@@ -78,6 +86,10 @@ def prefixed_name(prefix: str, raw_name: str) -> str:
 
 
 def _clean_schema(raw: Any) -> dict[str, Any]:
+    """schema 清洗三步:去掉 `$schema` 键、补齐 `type: object`、剔除指向不存在属性的
+    required 项。输入不是 dict(缺 schema / 类型不对)时返回空 object 兜底——参数校验
+    的权威在 MCP server 侧(见模块 docstring 第 2 条)。
+    """
     if not isinstance(raw, dict):
         return {"type": "object", "properties": {}}
     schema = {key: value for key, value in raw.items() if key != "$schema"}
@@ -95,7 +107,11 @@ def _clean_schema(raw: Any) -> dict[str, Any]:
 
 
 class MCPToolBridge:
-    """把一个 MCP client 的工具注册进 core ToolRegistry(前缀 + 过滤 + 超时)。"""
+    """把一个 MCP client 的工具注册进 core ToolRegistry(前缀 + 过滤 + 超时)。
+
+    prefix 缺省取 client.name(不同 server 用不同 client 名自然消歧);timeout 缺省
+    继承 client.timeout;allow 同时匹配 MCP 原始工具名与加前缀后的注册名,任一命中即保留。
+    """
 
     def __init__(
         self,
@@ -127,6 +143,11 @@ class MCPToolBridge:
         return tools
 
     def _build_tool(self, spec: ToolSpec, raw_name: str) -> Tool:
+        """构造 Tool:闭包捕获 client 与 MCP 原始工具名——注册名带前缀,server 只认原始名。
+
+        isError=true 在 invoke 里转 MCPToolCallError,再由 core 的工具执行管道转
+        is_error 回填——server 崩溃不炸 run(模块 docstring 第 4 条)。
+        """
         client = self.client
 
         async def invoke(**arguments: Any) -> str:
@@ -161,7 +182,12 @@ async def register_mcp_tools(
 
 
 def format_tool_result(result: Mapping[str, Any]) -> str:
-    """MCP tools/call 结果 → 模型可读文本(content + structuredContent)。"""
+    """MCP tools/call 结果 → 模型可读文本(content + structuredContent)。
+
+    content 数组逐项转文本:text 原样;image / audio / resource_link 降级为占位说明
+    (v1 不解析二进制);resource 取内嵌文本或 JSON 序列化。structuredContent 非空时
+    以 JSON 追加在文本后;整体为空返回占位串,工具结果永不为空。
+    """
     parts: list[str] = []
     content = result.get("content")
     if isinstance(content, list):

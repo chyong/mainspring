@@ -4,7 +4,7 @@
 
 - 委托(agent_as_tool):worker 在调用者的 run 内部执行,结果回填成工具输出,主 run 继续;
 - handoff(本模块):调度 agent 只做决策,**worker 拿到控制权后独立执行**,调度 agent 的
-  终答不进入结果;worker 结论再交回调度 agent进行下一轮判断,直到调度 agent不再转交。
+  终答不进入结果;worker 结论再交回调度 agent 进行下一轮判断,直到调度 agent 不再转交。
 
 所有子 run 都经 core Runner(`RunConfig.parent_run_id = 根 run`),用量归集到
 `SupervisorResult.usage`;worker 不带会话,避免跨专家上下文污染。
@@ -47,7 +47,12 @@ class SupervisorResult:
 
 
 class Supervisor:
-    """调度 agent + workers:决策交给模型,执行交给 core Runner。"""
+    """调度 agent + workers:决策交给模型,执行交给 core Runner。
+
+    每轮给调度 agent 附加指向各 worker 的 handoff 工具后跑一遍;它调用 handoff 就执行
+    对应 worker,结论拼进下一轮 prompt;不再转交即收尾。max_rounds 是硬上限:轮次用尽
+    仍想转交时标记 exhausted 并以最后一轮 worker 结论收尾,不报错也不挂住。
+    """
 
     def __init__(
         self,
@@ -113,6 +118,9 @@ class Supervisor:
 
 
 def _prompt(task: str, transcript: list[tuple[str, str]]) -> str:
+    """首轮直接给任务;之后把已完成委派的 (worker, 结论) 拼进 prompt,供调度 agent
+    判断继续转交还是收尾。
+    """
     if not transcript:
         return task
     lines = ["", "已完成的委派(可用于判断是否收尾):"]

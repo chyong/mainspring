@@ -155,6 +155,8 @@ async def _approve_all(runner: Runner, result: RunResult, agent: Agent) -> RunRe
 
 
 async def run(mode: str) -> int:
+    # 三档复用同一套骨架:replay 回放夹具(零 API,CI 可跑);live 直连本机 Ollama;
+    # record 在 live 外再包一层 RecordingModel,跑完把真实响应存成新夹具
     fixture = None
     if mode == "replay":
         model = _replay_model()

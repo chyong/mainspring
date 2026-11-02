@@ -1,4 +1,14 @@
-"""模型层:ChatModel 抽象 + ModelSettings + Provider/ModelProfile + 聚合器 + TestModel。
+"""模型层:Runner 与真实 LLM 端点之间的唯一边界。
+
+数据流:上层(Runner / Agent)持有 ChatModel,经 chat(一次性)或 stream(逐帧)调用;
+方言适配在 core/providers/,本模块只定契约与公共机制——重试(call_with_retry)、
+断流重试(stream_single_retry)、流式聚合(StreamAggregator)、多模型降级(FallbackModel)
+与零网络测试替身(TestModel)。实现方必须把一切失败映射为 ModelAPIError 并带上
+error_type / retryable(分类表见 core/errors.py):上层对错误的一切处置都靠这两个字段。
+
+两级容错各管一段,不要越界:call_with_retry 在单模型内按 RetryPolicy 退避,耗尽后把
+retryable 置 False 上抛;FallbackModel 据此换模型,自己不再退避。流式另有硬约束:内容
+帧一旦推出就无法撤回,故断流重试与流式降级都只允许发生在首帧之前。
 
 T1-2 落地(§2.3 / §2.8 / §2.11;六轮终审归属调整):
 
@@ -10,6 +20,8 @@ T1-2 落地(§2.3 / §2.8 / §2.11;六轮终审归属调整):
     StreamEvent    provider 层流式增量;StreamAggregator 聚合为 ModelResponse
     TestModel      最小脚本化模型,支撑后续全部单测(CI 零 API 调用)
 
+ToolSpec / ToolCall / ToolResult 整组归 types.py:ChatModel 签名引用它们、tool.py 又引
+RetryPolicy,留在这里会构成 model.py ↔ tool.py 环(六轮终审)。
 异常层级单点收口在 core/errors.py(ADR-012)。
 """
 
@@ -53,7 +65,13 @@ T = TypeVar("T")
 
 
 class RetryPolicy(BaseModel):
-    """重试策略(§2.3)。"""
+    """重试策略(§2.3):error_type 白名单 + 指数退避 + 抖动。
+
+    retry_on 按 ModelAPIError.error_type 过滤(默认三项与 errors.RETRYABLE_ERROR_TYPES
+    同源,均由 T2-9 分类表派生),而不是按异常类型判断——非 ModelAPIError 一律不重试。
+    max_attempts 是**总**尝试次数(含首次);退避公式见 call_with_retry,tool.py 的工具
+    重试复用本模型与同一公式。
+    """
 
     max_attempts: int = 3
     initial_backoff: float = 1.0  # 秒,指数退避 + 抖动
@@ -65,7 +83,8 @@ class ModelSettings(BaseModel):
     """单次调用可调项全集(§2.3)。
 
     方言专有参数(top_k / num_ctx / Bedrock region 等)走 Provider.extra,不进本表——
-    ModelSettings 只收跨厂商公共分母。
+    ModelSettings 只收跨厂商公共分母。timeout / retry 是调用编排而非采样参数,也在本表:
+    每次调用自带完整的墙钟与退避策略,provider 层无需再向外找配置。
     """
 
     temperature: float | None = None
@@ -104,7 +123,13 @@ class Provider(BaseModel):
 
 
 class ModelProfile(BaseModel):
-    """模型能力画像(§2.8):能力标志驱动降级,不靠运行时撞错。"""
+    """模型能力画像(§2.8):能力标志驱动降级,不靠运行时撞错。
+
+    消费方:providers.base 的 apply_profile / check_message_capabilities 以此做调用前
+    守卫(硬需求缺报错、软需求降级告警),context_window 供 Runner 的上下文压缩定窗口,
+    supports_json 决定 output.py 结构化输出走哪条路径。默认全关是保守原则:错开能力
+    的代价是撞 provider 500,多关一个的代价只是少一项优化。
+    """
 
     model: str
     context_window: int
@@ -118,7 +143,10 @@ class ModelProfile(BaseModel):
 
 
 class ToolCallDelta(BaseModel):
-    """流式工具调用分片(按 index 聚合)。"""
+    """流式工具调用分片;聚合器按 index 归组,同组 name / arguments 为增量拼接。
+
+    id 例外:非空即覆盖而非拼接(部分端点会在首帧之后重复补发完整 id)。
+    """
 
     index: int = 0
     id: str | None = None
@@ -147,7 +175,13 @@ class StreamEvent(BaseModel):
 
 
 class ChatModel(ABC):
-    """模型层契约(§2.11):chat / stream 双入口 + profile / provider 挂载。"""
+    """模型层契约(§2.11):chat / stream 双入口 + profile / provider 挂载。
+
+    实现方职责:两个入口收到的 settings 是本次调用的权威配置(retry / timeout 亦随调用
+    传入,见 _openai_compat 的编排);失败必须收敛为 ModelAPIError,不得裸抛 httpx / SDK
+    异常——否则重试与降级两层判据全部失效。profile / provider 与实现正交,换端点换厂商
+    不动实现类(工厂与能力守卫见 providers/base.py)。
+    """
 
     profile: ModelProfile
     provider: Provider
@@ -176,6 +210,8 @@ class ChatModel(ABC):
 
 
 class _ToolCallBuilder:
+    """单个工具调用的分片累积器(按 index 归组,拼接语义见 ToolCallDelta)。"""
+
     def __init__(self) -> None:
         self.id = ""
         self.name = ""
@@ -228,6 +264,7 @@ class StreamAggregator:
                 self._attempts = event.attempts
 
     def result(self) -> ModelResponse:
+        """组装最终响应;工具调用按 index 升序(分片乱序到达仍还原模型声明序)。"""
         calls = [
             ToolCall(
                 # 兼容端点 / 分片缺失 id 时补生成,保证非空唯一(§2.7 四轮复审补)
@@ -264,10 +301,12 @@ async def call_with_retry(
     *,
     sleep: Callable[[float], Awaitable[None]] | None = None,
 ) -> tuple[T, int]:
-    """按 RetryPolicy 执行一次操作,返回 (结果, 总尝试数)。
+    """按 RetryPolicy 执行 operation,返回 (结果, 总尝试数)。
 
-    仅重试 ModelAPIError 且 .retryable 为真、error_type 在 policy.retry_on 白名单内的错误;
-    退避 = min(max_backoff, initial_backoff * 2^(attempt-1)) * 抖动。
+    重试判据三条同时满足才退避重来:ModelAPIError 实例、.retryable 为真、error_type 在
+    policy.retry_on 白名单内;其余错误原样上抛。退避 = min(max_backoff,
+    initial_backoff * 2^(attempt-1)) * 抖动(0.5~1.5,防同批调用同刻重发);
+    `sleep` 参数供测试注入假时钟,免得单测真的睡在退避上。
 
     重试耗尽时抛**新的** ModelAPIError 且 `retryable=False`:这一层已经用尽手段,
     上层(FallbackModel)该做的不是再退避,而是换模型——错误类型 / 状态码 / provider
@@ -464,6 +503,7 @@ class TestModel(ChatModel):
 
 
 def _chunk_text(text: str, size: int = 4) -> list[str]:
+    """把文本切成固定长度小块,模拟真实 provider 的流式分片;空文本也返回一个空块。"""
     return [text[i : i + size] for i in range(0, len(text), size)] or [""]
 
 
@@ -473,6 +513,9 @@ class ConcurrencyLimitedModel(ChatModel):
     组合优于继承——它自己就是 ChatModel,profile / provider / settings 全部透传,因此可以和
     任意模型包装器(FallbackModel、录制回放、重试装饰器)按任意顺序嵌套,限流层不必知道
     内层是谁;peak / in_flight 是观测口,让「真的限住了」可以被断言,而不是靠读代码相信。
+
+    并发约束:槽位自获取起持有到 chat 返回 / stream 耗尽(含异常与上游放弃消费),一条
+    慢流会占住一个坑;计数在信号量临界区内更新,单事件循环内无竞态。
     """
 
     def __init__(self, inner: ChatModel, *, limit: int = 4) -> None:
@@ -619,6 +662,7 @@ class FallbackModel(ChatModel):
     async def chat(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> ModelResponse:
+        """按序尝试降级链;段失败即记账换下一段,全部失败抛链上最后一个错误。"""
         candidates = self._candidates()
         error: ModelAPIError | None = None
         for index, entry in enumerate(candidates):
@@ -635,6 +679,7 @@ class FallbackModel(ChatModel):
     async def stream(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> AsyncIterator[StreamEvent]:
+        """流式降级:先取首帧再对外产出,首帧后的失败一律上抛(ADR-003)。"""
         candidates = self._candidates()
         error: ModelAPIError | None = None
         for index, entry in enumerate(candidates):
@@ -685,11 +730,13 @@ class FallbackModel(ChatModel):
             self._record(entry, candidates[index + 1], exc.error_type, "error")
 
     def _mark_healthy(self, entry: _ChainEntry) -> None:
+        """成功即清零冷却:冷却只为跳过持续故障的段,不该在恢复后继续生效。"""
         entry.cooldown_until = 0.0
 
     def _record(
         self, source: _ChainEntry, target: _ChainEntry, error_type: str, reason: str
     ) -> None:
+        """记一条降级事件;reason="error" 计入 fallbacks_taken,冷却跳过不计。"""
         if reason == "error":
             self.fallbacks_taken += 1
         self._pending.append(

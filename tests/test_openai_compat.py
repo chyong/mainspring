@@ -1,4 +1,17 @@
-"""T1-4:OpenAI 兼容方言基类——非流式 / SSE / 边界 / reasoning 映射。"""
+"""T1-4:OpenAI 兼容方言基类——非流式 / SSE / 边界 / reasoning 映射。
+
+这是覆盖面最大的方言:openai / deepseek / qwen / moonshot / glm / ollama 全走这一层,
+薄配置只差端点与画像。四条验收面:
+
+① **出站映射**:多模态部件、tool 角色、strict 工具参数照转;thinking /
+   reasoning_content 不回传——推理痕迹只进不出的单向语义;
+② **入站映射**:reasoning 字段按映射表认各家写法、缺 id 的 tool_call 补生成且同批
+   唯一、usage 按 T3-8 口径折减(input 只记未命中);
+③ **流式**:噪声帧(注释 / 空行 / 畸形 choices)容忍,坏帧报 invalid_response,
+   usage 帧与 [DONE] 各归各位;
+④ **错误与重试**:三类故障(网络 / HTTP / 超时)映射进 error_type 词表,401 不重试,
+   chat 耗尽后收口为不可重试错误交上层降级(ADR-003 依赖该口径)。
+"""
 
 import json
 from collections.abc import Callable
@@ -26,6 +39,7 @@ Handler = Callable[[httpx.Request], httpx.Response]
 
 @pytest.mark.asyncio
 async def test_stream_ignores_sse_control_lines_and_odd_frames() -> None:
+    """噪声帧清单逐项过:注释行、空行、非字典 choice、tool_calls 里的 null 都只跳不炸。"""
     lines = [
         "event: message",
         "",
@@ -49,6 +63,7 @@ async def test_stream_ignores_sse_control_lines_and_odd_frames() -> None:
 
 @pytest.mark.asyncio
 async def test_stream_non_dict_frame_raises_invalid_response() -> None:
+    """帧是 JSON 但不是对象(如数字)同样无效:后续解析假定 dict,破前提必须早失败。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"data: 123\n\ndata: [DONE]\n\n")
 
@@ -62,6 +77,7 @@ async def test_stream_non_dict_frame_raises_invalid_response() -> None:
 
 @pytest.mark.asyncio
 async def test_chat_network_error_and_response_without_message_or_usage() -> None:
+    """三类边界:网络断归 server_error;缺 message 报错;分段 content 只取 text 段。"""
     def broken_network(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connect failed", request=request)
 
@@ -250,6 +266,7 @@ async def test_chat_non_stream_parses_message_reasoning_usage_and_missing_call_i
 
 @pytest.mark.asyncio
 async def test_chat_missing_call_ids_are_unique() -> None:
+    """同批多个缺 id 的 tool_call 各自补且互不相同:回填靠 id 对齐,重 id 会串结果。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return _response(
             {
@@ -276,6 +293,7 @@ async def test_chat_missing_call_ids_are_unique() -> None:
 
 @pytest.mark.asyncio
 async def test_outbound_messages_convert_multimodal_tool_role_and_drop_thinking() -> None:
+    """thinking 单向语义:入站可收、出站必丢——推理痕迹不得在多轮间回灌给端点。"""
     captured: dict[str, object] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -397,6 +415,7 @@ async def test_stream_aggregates_text_reasoning_tool_fragments_usage_and_keepali
 
 @pytest.mark.asyncio
 async def test_stream_malformed_frame_raises_invalid_response() -> None:
+    """坏帧是协议错误不是噪声:JSON 解析失败即 invalid_response,静默跳过会吞掉真回答。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"data: not-json\n\ndata: [DONE]\n\n")
 
@@ -466,6 +485,7 @@ async def test_max_tokens_falls_back_to_profile() -> None:
 
 @pytest.mark.asyncio
 async def test_stream_http_error_before_first_byte() -> None:
+    """SSE 连上就 429 也算「首字节前」:状态码进错误对象,降级判定拿得到 error_type。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, json={"error": {"message": "rate limited"}})
 
@@ -481,6 +501,7 @@ async def test_stream_http_error_before_first_byte() -> None:
 
 @pytest.mark.asyncio
 async def test_chat_http_error_mapping_and_retry_exhaustion() -> None:
+    """5xx 重试到耗尽:attempts 记真实次数,status_code 带回给上层降级决策。"""
     attempts = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -499,6 +520,7 @@ async def test_chat_http_error_mapping_and_retry_exhaustion() -> None:
 
 @pytest.mark.asyncio
 async def test_chat_auth_error_is_not_retried() -> None:
+    """401 重试无意义还烧配额:auth_error 一次即返,retryable=False。"""
     attempts = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -534,6 +556,7 @@ async def test_chat_timeout_maps_to_retryable_timeout_error() -> None:
 
 @pytest.mark.asyncio
 async def test_invalid_json_and_missing_choices_raise_invalid_response() -> None:
+    """非 JSON 响应与空 choices 都按 invalid_response:HTML 错误页不能被当成回答。"""
     def bad_json(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"<html>oops</html>")
 
@@ -587,6 +610,7 @@ def test_reasoning_key_table_maps_every_vendor_field(field: str) -> None:
     ],
 )
 def test_finish_reason_mapping(raw: object, has_tools: bool, expected: str) -> None:
+    """词表收敛 + 兜底:未登记值折 stop;省略 finish_reason 时按有无 tool_calls 推断(§2.1)。"""
     def handler(request: httpx.Request) -> httpx.Response:
         message: dict[str, object] = {"content": "x"}
         if has_tools:
@@ -603,6 +627,7 @@ def test_finish_reason_mapping(raw: object, has_tools: bool, expected: str) -> N
 
 @pytest.mark.asyncio
 async def test_provider_extra_overrides_public_payload_fields() -> None:
+    """extra 是逃生舱:键直写请求体顶层且优先于 settings,专治方言未收录的端点参数。"""
     captured: dict[str, object] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -627,6 +652,7 @@ async def test_provider_extra_overrides_public_payload_fields() -> None:
 
 
 def test_ollama_thin_config_is_keyless_and_hits_local_endpoint() -> None:
+    """本地端点免密钥:干脆不带 Authorization 头,而不是带空密钥——两种语义必须分开。"""
     seen: dict[str, object] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:

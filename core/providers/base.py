@@ -1,7 +1,9 @@
 """Provider 工厂 + 能力降级守卫(T1-3,§2.8 / §2.11)。
 
 鉴权 / 端点(Provider)与 API 方言(ChatModel 实现)正交分离:同一 ChatModel 实现换
-Provider(官方 → Azure → 自建网关 → Ollama)零代码改动。
+Provider(官方 → Azure → 自建网关 → Ollama)零代码改动。方言模块(openai.py /
+anthropic.py 等)只经本模块的 build_provider + default_profile 装配数据,不直接碰
+环境变量,也不在装配之外感知厂商差异。
 
 职责边界(六轮终审):Provider / ModelProfile 本体归 model.py;本模块只留
 
@@ -48,7 +50,13 @@ __all__ = [
 
 @dataclass(frozen=True)
 class ProviderSpec:
-    """已知厂商的端点 / 密钥约定 / 保守能力画像。"""
+    """已知厂商的端点 / 密钥约定 / 保守能力画像(PROVIDER_SPECS 的行项目)。
+
+    - key_envs:厂商标准密钥变量名,排在框架覆盖位之后作为候选;
+    - requires_key:云端厂商为 True;Ollama 置 False,零密钥请求因此放行;
+    - capabilities:键名与 ModelProfile 的能力字段一一对应,经 default_profile 原样
+      展开;只写厂商级「确定支持」的项,逐模型差异交给配置层(T1-11)。
+    """
 
     base_url: str
     key_envs: tuple[str, ...] = ()
@@ -84,6 +92,7 @@ PROVIDER_SPECS: dict[str, ProviderSpec] = {
         },
     ),
     "qwen": ProviderSpec(
+        # DashScope 兼容模式;密钥变量是阿里云习惯名 DASHSCOPE_API_KEY,与「qwen」无字面关系
         base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         key_envs=("DASHSCOPE_API_KEY",),
         capabilities={
@@ -102,7 +111,7 @@ PROVIDER_SPECS: dict[str, ProviderSpec] = {
     ),
     "glm": ProviderSpec(
         base_url="https://open.bigmodel.cn/api/paas/v4",
-        key_envs=("ZHIPUAI_API_KEY",),
+        key_envs=("ZHIPUAI_API_KEY",),  # 智谱开放平台沿用自家习惯名,不是 GLM_API_KEY
         capabilities={
             "supports_tools": True,
             "supports_json": "json_object",
@@ -141,6 +150,7 @@ PROVIDER_SPECS: dict[str, ProviderSpec] = {
         capabilities={
             "supports_tools": True,
             "supports_json": "json_object",
+            # M2 等思考款输出 reasoning_content,由基类键名表承接
             "supports_reasoning": True,
         },
     ),
@@ -186,7 +196,11 @@ PROVIDER_SPECS: dict[str, ProviderSpec] = {
 
 
 def _key_env_names(name: str, spec: ProviderSpec | None) -> tuple[str, ...]:
-    """按约定给出密钥环境变量候选名(框架覆盖位在前)。"""
+    """按约定给出密钥环境变量候选名,顺序即优先级。
+
+    框架覆盖位 MAINSPRING_<PROVIDER>_API_KEY 永远在前,厂商标准变量在后;
+    build_provider 取第一个非空值,框架位因此可以压过厂商环境里的旧密钥。
+    """
     prefix = f"MAINSPRING_{name.upper()}_API_KEY"
     vendor = spec.key_envs if spec is not None else ()
     return (prefix, *vendor)
@@ -203,9 +217,14 @@ def build_provider(
 ) -> Provider:
     """按厂商名构建 Provider:端点可覆盖、密钥只从环境变量读。
 
-    - 已知厂商:未显式给 base_url 时用默认端点;云端厂商缺密钥即报错(报错列出变量名)。
+    密钥解析优先级:显式 api_key 参数 > 框架覆盖位 > 厂商标准变量(_key_env_names 的
+    顺序);取得即包 SecretStr(序列化自动掩码),永不进事件 / trace(T1-7 联动)。
+
+    - 已知厂商:未显式给 base_url 时用默认端点;requires_key 且无密钥即报错(报错列出变量名)。
     - 自建网关:未知厂商名 + 显式 base_url 合法,密钥可选(本地网关常无鉴权)。
     - 未知厂商且未给 base_url:报 UnsupportedCapability 并列出已知厂商。
+
+    environ 参数供测试注入假环境,生产路径读真实 os.environ;除读取环境外无其他 IO。
     """
     normalized = name.strip().lower()
     spec = PROVIDER_SPECS.get(normalized)
@@ -251,6 +270,8 @@ def default_profile(
     保守原则:厂商级默认只开「确定支持」的能力,reasoning / prompt cache 等
     模型级能力默认关闭,由 yaml 按模型显式打开——错开能力的代价是撞 provider 500,
     多关一个能力的代价只是少用一项优化。
+    overrides 关键字在 spec.capabilities 之后展开,同名键以 overrides 为准;
+    context_window 未给时取 spec 的保守估计值。
     """
     normalized = provider.strip().lower()
     spec = PROVIDER_SPECS.get(normalized)
@@ -276,7 +297,10 @@ def apply_profile(
       模型可见语义,失败要早要响);
     - parallel_tool_calls=True 但不支持 → 改 False(串行仍正确);
     - reasoning_effort 设置但不支持 thinking → 置 None(参数被忽略比 400 好)。
-    返回(工具副本, 降级后的 settings, 告警列表);不修改传入的 settings 实例。
+
+    返回(工具副本, 降级后的 settings, 告警列表);传入的 settings 实例不被修改,
+    降级经 model_copy 生成新对象,调用方以返回值为准。视觉能力不归这里管:它取决于
+    单条消息带没带图,由 check_message_capabilities 逐消息把关。
     """
     tool_list = list(tools)
     if tool_list and not profile.supports_tools:
@@ -327,7 +351,10 @@ def check_message_capabilities(profile: ModelProfile, messages: Sequence[Message
 def lazy_import(module_path: str, *, extra: str | None = None) -> ModuleType:
     """懒加载可选 provider SDK(T0-1:SDK 永不进 core 依赖)。
 
-    缺依赖时报 MainspringError 并给出安装提示,而不是裸 ImportError。
+    core 硬依赖只有 pydantic + httpx;厂商 SDK 只在对应方言真正发起调用时进入。
+    缺依赖时报 MainspringError 并给安装提示而不是裸 ImportError:调用方(Runner /
+    CLI)据此把「本机缺 SDK」与「厂商接口出错」区分开——前者不是 ModelAPIError,
+    不进重试 / 降级通道,该修环境而不是改请求。
     """
     try:
         return importlib.import_module(module_path)

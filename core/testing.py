@@ -11,6 +11,10 @@ strict 模式把「第 N 次请求的消息摘要 / 工具清单」与录制时�
 
 与 TestModel 的分工:TestModel 手写脚本(不依赖任何真实响应),本模块录制真实响应。
 CI 用前者写绝大多数用例,用后者锁住「真模型到底怎么回」的黄金样本。
+
+夹具契约:interactions 按调用顺序逐次消耗,请求次数 / 顺序对不上当场报错;prompt 或工具
+定义(名字、描述、参数 schema)有漂移,strict 回放立刻红——此时重录夹具,不要放宽 strict
+来让测试闭嘴。
 """
 
 from __future__ import annotations
@@ -54,6 +58,7 @@ __all__ = [
     "save_fixture",
 ]
 
+# 夹具结构版本:指纹口径 / 字段语义变更时 +1,load_fixture 据此拒绝旧版夹具
 FIXTURE_SCHEMA_VERSION = 2
 
 
@@ -77,7 +82,7 @@ class RequestDigest(BaseModel):
 
 
 class RecordedInteraction(BaseModel):
-    """一次模型调用的录制:请求指纹 + 响应全文。"""
+    """一次模型调用的录制:请求指纹 + 响应全文;list 中的先后顺序即回放顺序。"""
 
     request: RequestDigest
     response: ModelResponse
@@ -100,7 +105,11 @@ class ExpectedRun(BaseModel):
 
 
 class RecordingFixture(BaseModel):
-    """一次录制的完整载体(按 provider + 模型归档为 JSON)。"""
+    """一次录制的完整载体(按 provider + 模型归档为 JSON)。
+
+    interactions 按调用顺序追加,ReplayModel 依同序回放;expected 可为 None——只回放
+    逐次交互、不做整 run 黄金比对的场景。
+    """
 
     schema_version: int = FIXTURE_SCHEMA_VERSION
     provider: str
@@ -112,7 +121,12 @@ class RecordingFixture(BaseModel):
 
 
 def request_digest(messages: list[Message], tools: list[ToolSpec]) -> RequestDigest:
-    """请求指纹:role / 内容 / 工具调用拼串后取 sha256(前 16 位足够比对)。"""
+    """请求指纹:role / 内容 / 工具调用拼串后取 sha256(前 16 位足够比对)。
+
+    消息间、role / 正文 / 工具调用字段间各用控制字符分隔,不同消息不会拼出同串;工具侧
+    对 name + description + 参数 schema 的完整 JSON 取指纹(为何必须带描述,见
+    RequestDigest 的 T3-10 记录)。
+    """
     parts: list[str] = []
     for message in messages:
         calls = "|".join(f"{call.name}:{call.arguments}" for call in message.tool_calls)
@@ -172,6 +186,7 @@ class RecordingModel(ChatModel):
     async def chat(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> ModelResponse:
+        """先转发后录制:转发抛错则不落夹具,夹具里只有真实发生过的调用。"""
         response = await self.inner.chat(messages, tools, settings)
         self.record(request_digest(messages, tools), response)
         return response
@@ -179,6 +194,7 @@ class RecordingModel(ChatModel):
     async def stream(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> AsyncIterator[StreamEvent]:
+        """流式:分片原样转发,结束后把聚合出的最终响应落一条录制(与 chat 同构)。"""
         aggregator = StreamAggregator()
         async for event in self.inner.stream(messages, tools, settings):
             aggregator.feed(event)
@@ -186,6 +202,7 @@ class RecordingModel(ChatModel):
         self.record(request_digest(messages, tools), aggregator.result())
 
     def record(self, request: RequestDigest, response: ModelResponse) -> None:
+        """追加一条录制;按调用先后 append,回放侧依赖这一顺序。"""
         self.fixture.interactions.append(RecordedInteraction(request=request, response=response))
 
 
@@ -194,6 +211,10 @@ class ReplayModel(ChatModel):
 
     strict=True(默认)时比对请求指纹:prompt / 工具清单漂移立刻红,而不是拿着旧响应
     假装通过;strict=False 供「只关心响应」的场景放宽。
+
+    profile / provider 是按 fixture 合成的占位(能力全开),只满足 ChatModel 构造与
+    Runner 的能力分派,不代表录制时真实模型的能力——依赖 profile 的分派若与录制时
+    不一致,strict 指纹比对会当场暴露,而不是静默错回放。
     """
 
     __test__ = False  # pytest 按 Test* 前缀收集,本类仅命名相近
@@ -213,11 +234,15 @@ class ReplayModel(ChatModel):
         self.fixture = fixture
         self.strict = strict
         self._cursor = 0
-        self.requests: list[RequestDigest] = []
+        self.requests: list[RequestDigest] = []  # 留痕本轮回放实际请求,供用例断言
 
     def _next(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> ModelResponse:
+        """按序取下一次交互:耗尽报错;strict 下与录制指纹不符即报错。
+
+        返回响应的深拷贝——调用方改动不会污染 fixture,同一夹具可在多个用例里复用。
+        """
         digest = request_digest(messages, tools)
         self.requests.append(digest)
         if self._cursor >= len(self.fixture.interactions):
@@ -244,11 +269,13 @@ class ReplayModel(ChatModel):
     async def chat(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> ModelResponse:
+        """同步取下一次录制响应;settings 被忽略(回放不真正调用模型)。"""
         return self._next(messages, tools, settings)
 
     async def stream(
         self, messages: list[Message], tools: list[ToolSpec], settings: ModelSettings
     ) -> AsyncIterator[StreamEvent]:
+        """流式回放:由录制响应合成分片流——分片形态是合成的,聚合结果与录制一致。"""
         response = self._next(messages, tools, settings)
         # 规范序(§2.1):thinking → text → tool_calls → usage → finish
         if response.message.thinking:
@@ -267,6 +294,7 @@ class ReplayModel(ChatModel):
         yield StreamEvent(type="finish", finish_reason=response.finish_reason)
 
 
+# 回环白名单(精确匹配);127.* 网段与 v4-mapped(::ffff:127.*)在 _ensure_local 另行放行
 _LOOPBACK_HOSTS = frozenset({"localhost", "::1", "0.0.0.0", ""})
 
 

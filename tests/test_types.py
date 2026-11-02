@@ -1,4 +1,11 @@
-"""T1-1:统一词汇表序列化 roundtrip + 强校验 + finish_reason 映射对照用例。"""
+"""T1-1:统一词汇表序列化 roundtrip + 强校验 + finish_reason 映射对照用例。
+
+守护的架构面:types 是全框架的统一词汇表——消息落库、快照恢复、事件外发、
+跨进程回放全部经由这些 pydantic 模型。因此每一条的契约都是双向的:
+合法输入序列化往返必须逐字节保真(含 timedelta / SecretStr / discriminated union
+这类易碎字段);非法输入(未知 part、未知 finish_reason、未知事件类型)必须在
+边界被 ValidationError 拒绝,坏数据不许流入下游。
+"""
 
 from datetime import timedelta
 
@@ -24,6 +31,7 @@ from pydantic import ValidationError
 
 
 def test_message_roundtrip_with_parts() -> None:
+    """消息往返保真:多 part 内容、thinking、签名逐字节不变——消息是落库与回放的最小单位。"""
     message = Message(
         id="run-1-0",
         role="user",
@@ -40,6 +48,7 @@ def test_message_roundtrip_with_parts() -> None:
 
 
 def test_part_discriminated_union_rejects_unknown_type() -> None:
+    """discriminated union 拒绝未知 part:新内容类型必须显式进词汇表,不许混入。"""
     with pytest.raises(ValidationError):
         Message(role="user", content=[{"type": "audio", "data": "xx"}])  # type: ignore[list-item]
 
@@ -53,6 +62,9 @@ def test_part_discriminated_union_rejects_unknown_type() -> None:
     ],
 )
 def test_image_part_validation(kwargs: dict[str, str], match: str) -> None:
+    """参数化三个非法分支:url/data 全缺、两者同时给(必须互斥)、base64 缺 media_type
+    ——media_type 缺失时解码方向无从判断,必须在构造期拒。
+    """
     with pytest.raises(ValidationError, match=match):
         ImagePart(**kwargs)
 
@@ -68,6 +80,9 @@ def test_message_text_content_plain_string() -> None:
 
 
 def test_usage_merge_and_budget_tokens() -> None:
+    """merge 逐字段相加;预算口径 = input + output + cache 读写,reasoning 不另计
+    (它已含在 output 里,双计会让预算虚高)。
+    """
     a = Usage(input_tokens=10, output_tokens=5, cache_creation_tokens=2, cache_read_tokens=3)
     b = Usage(input_tokens=1, output_tokens=1, reasoning_tokens=4)
     merged = a.merge(b)
@@ -89,6 +104,9 @@ def test_usage_serialization_roundtrip() -> None:
 
 
 def test_tool_three_piece_roundtrip() -> None:
+    """工具三件套(spec / call / result)各自往返保真:untrusted、handle 等
+    后加字段也必须在序列化中存活——字段悄悄丢是跨进程对账的经典事故。
+    """
     spec = ToolSpec(
         name="get_weather",
         description="查询天气",
@@ -108,6 +126,7 @@ def test_tool_three_piece_roundtrip() -> None:
 
 
 def test_model_response_rejects_unknown_finish_reason() -> None:
+    """finish_reason 是封闭枚举:厂商私有的结束值在边界被拒,由 provider 层先归一化。"""
     with pytest.raises(ValidationError):
         ModelResponse(
             message=Message(role="assistant", content="x"),
@@ -117,6 +136,9 @@ def test_model_response_rejects_unknown_finish_reason() -> None:
 
 
 def test_run_event_validation_and_defaults() -> None:
+    """事件默认值(schema_version / parent_run_id / ts)自动补齐;未知 type 在构造期拒绝
+    ——事件是外发契约,坏事件不能出境。
+    """
     event = RunEvent(run_id="r1", step_id=1, seq=0, type="run_started", payload={"agent_name": "a"})
     assert event.schema_version == 1
     assert event.parent_run_id is None
@@ -128,6 +150,9 @@ def test_run_event_validation_and_defaults() -> None:
 
 
 def test_hook_verdict_three_states() -> None:
+    """HookVerdict 是封闭动作集:随口发明的 action(transform)在边界被拒,
+    钩子协议的每一步处置都必须是框架认识的。
+    """
     allow = HookVerdict(action="allow")
     deny = HookVerdict(action="deny", reason="命中白名单外工具")
     assert allow.reason is None
@@ -137,6 +162,7 @@ def test_hook_verdict_three_states() -> None:
 
 
 def test_pending_call_carries_reason() -> None:
+    """挂起调用必须携带给人看的 reason:审批界面与审计日志都靠它,不能只留一个光调用。"""
     pending = PendingCall(
         call=ToolCall(id="c1", name="rm", arguments="{}"),
         reason="删除操作需人工确认",
@@ -146,6 +172,9 @@ def test_pending_call_carries_reason() -> None:
 
 
 def test_run_snapshot_roundtrip_with_all_fields() -> None:
+    """快照全字段往返,重点验 wall_clock 这类 timedelta 字段不被拍平——
+    快照是恢复路径的唯一依据,任何字段失真都会在 resume 时放大。
+    """
     snapshot = RunSnapshot(
         agent_name="demo",
         session_id="s1",
@@ -164,6 +193,9 @@ def test_run_snapshot_roundtrip_with_all_fields() -> None:
 
 
 def test_run_config_defaults_and_overrides() -> None:
+    """默认值语义:max_turns / approval_ttl 缺省即不限制,no_progress_steps 有内定阈值
+    ——「不设就是无界」要成为显式契约而不是隐含惊喜。
+    """
     cfg = RunConfig()
     assert cfg.max_turns is None
     assert cfg.approval_ttl is None
@@ -174,6 +206,9 @@ def test_run_config_defaults_and_overrides() -> None:
 
 
 def test_run_context_generic_deps() -> None:
+    """RunContext 的 deps 是泛型透传:同一对象原样到达指令函数与工具,
+    框架不复制、不代理。
+    """
     class Deps:
         pass
 
@@ -200,4 +235,8 @@ def test_run_context_generic_deps() -> None:
     ],
 )
 def test_model_to_run_finish_reason(model_reason: str | None, run_reason: str) -> None:
+    """模型层 → run 层 finish_reason 的全映射表。三条非平凡分支是易错点:
+    tool_calls 只是「本步结束、循环继续」;length(截断)按 stop 收尾,事实靠
+    usage 与截断回填回溯;流式首帧 finish_reason 常为 null,也归 stop。
+    """
     assert model_to_run_finish_reason(model_reason) == run_reason  # type: ignore[arg-type]

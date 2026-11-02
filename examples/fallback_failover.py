@@ -69,6 +69,8 @@ async def scenario_a() -> int:
         base_url=DEAD_ENDPOINT,
         settings=load_config_file(ROOT / "mainspring.yaml").model.settings,
     )
+    # 链上第一段是主模型,其余按序为备选;cooldown 是失败段的免试窗口(秒),
+    # 窗口内后续调用直接跳过它,但仍留一条 reason="cooldown" 的降级记录供审计
     chain = FallbackModel(primary, _backup_model(), cooldown=60.0)
     print(f"  降级链 = {chain.chain}(主模型 base_url 指向 {DEAD_ENDPOINT})")
 

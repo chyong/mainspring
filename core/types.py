@@ -15,8 +15,13 @@
     PendingCall                      call + reason,待审批调用持久化载体(§2.6,reason 随快照落库)
     RunSnapshot                      挂起/崩溃恢复快照(§2.6;RunCheckpoint Protocol 归 session.py)
     RunConfig                        运行配置(纯数据;RunSnapshot.config 引用,runner.py 重导出)
+    RunResult                        run 出口:status 只区分挂起 vs 终态(§2.11)
     RunContext                       run_id / deps / usage / session_id / step_id
                                      (§2.11,六轮终审自 agent.py 迁入)
+
+上下游:providers 方言层把各家响应折算成 ModelResponse / Usage;runner 消费 RunConfig /
+RunSnapshot / RunEvent 产出 RunResult;session 层只做本模块类型的序列化落库。全部为
+pydantic BaseModel,序列化与校验交给 pydantic,不另设 DTO 层。
 
 注意:
 - session 序列化落库后补字段即数据迁移,字段务必一次定对。
@@ -90,7 +95,11 @@ RunEventType = Literal[
 
 
 class TextPart(BaseModel):
-    """文本分片。"""
+    """文本分片。
+
+    type 字面量是 Part discriminated union 的分流键:provider 回传与快照反序列化都按
+    "text" / "image" 自动选类;新增 Part 类型只需声明同名字段并并入 Part 即可分流。
+    """
 
     type: Literal["text"] = "text"
     text: str
@@ -269,7 +278,11 @@ class Usage(BaseModel):
 
 
 class ModelResponse(BaseModel):
-    """模型层单次调用结果(§2.1)。"""
+    """模型层单次调用结果(§2.1)。
+
+    provider 方言层把各家响应折算成本类型,重试 / 降级之上的代码只认它。finish_reason
+    是模型级词表;运行级终态一律经 model_to_run_finish_reason 映射,调用点不再各写判断。
+    """
 
     message: Message
     usage: Usage
@@ -314,7 +327,11 @@ class PendingCall(BaseModel):
 
 
 class RunConfig(BaseModel):
-    """运行配置(§2.11;归 types.py,runner.py 重导出,防 session↔runner 循环 import)。"""
+    """运行配置(§2.11;归 types.py,runner.py 重导出,防 session↔runner 循环 import)。
+
+    纯预算参数,不持任何运行时对象引用,可整体随快照落库;yaml 侧由 config.RunSection
+    装配而来,字段一一对应。
+    """
 
     max_turns: int | None = None  # None = 未设置 → 解析为 Agent.max_turns;显式值覆盖之
     token_budget: int | None = None  # 总 token 预算(T2-4);计入口径见 Usage.budget_tokens
@@ -328,6 +345,7 @@ class RunSnapshot(BaseModel):
     """挂起 / 崩溃恢复快照(§2.6)。
 
     快照为全量 messages 拷贝;挂起 = 最后一步快照 + pending 集合;审批通过从快照重建循环。
+    usage / step_id / no_progress 随快照承接原 run——恢复是续跑而非重开,预算不重置。
     """
 
     schema_version: int = 1
@@ -364,7 +382,9 @@ class RunResult(BaseModel):
 class RunContext(BaseModel, Generic[DepsT]):
     """单次 run 的运行时上下文(§2.11,六轮终审自 agent.py 迁入)。
 
-    deps 为用户身份 / 租户 / DB 连接 / 权限对象,不进模型上下文。
+    deps 为用户身份 / 租户 / DB 连接 / 权限对象,只随本对象流经 hook、护栏与
+    instructions / skill 回调,不进模型上下文、不随消息落库。arbitrary_types_allowed
+    是必要开关:deps 为任意用户类型,pydantic 只透传不校验;DepsT 仅服务静态类型提示。
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)

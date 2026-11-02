@@ -1,8 +1,13 @@
 """T4-4:OTel span 树 / 成本汇总 / 事件流回放。
 
-覆盖验收:一次 run 的 run / llm / tool / guardrail span 树与 run_id + step_id 关联;
-价格表与成本汇总;回放输出与 ConsoleSink 记录一致;redaction 默认开启;workflow 子 run
-的 parent_run_id 建树(T4-2 遗留复选框)。
+观测面的三条承诺,各一组用例:
+
+① **span 树可导航**:一次 run 的 run / llm / tool span 以 run_id + step_id 关联成树,
+   workflow 子 run 借 parent_run_id 挂到合成 root 下(T4-2 遗留复选框);
+② **脱敏默认开启**:payload 里疑似密钥的字段出门即掩码,显式 redact=False 才放行——
+   观测设施本身不能成为泄密通道;
+③ **成本如实记账**:价格表四列(输入 / 输出 / 缓存读 / 缓存写)分栏计价,未知模型
+   不猜价、单独记入 unpriced;回放输出与原始 ConsoleSink 记录逐行一致。
 """
 
 from __future__ import annotations
@@ -68,6 +73,7 @@ def _span(spans: list[Any], name: str) -> Any:
 
 
 async def test_run_llm_tool_spans_form_a_tree() -> None:
+    """父子关系与归属属性逐项验:llm / tool 都挂在 run root 下,用量在 root 汇总。"""
     sink, exporter = in_memory_sink()
     model = TestModel(
         [_call("echo", {"text": "你好"}), _final("完成", Usage(input_tokens=20, output_tokens=8))]
@@ -96,6 +102,7 @@ async def test_run_llm_tool_spans_form_a_tree() -> None:
 
 
 async def test_redaction_is_on_by_default() -> None:
+    """默认脱敏:hook payload 里的 api_key 出门即掩码,密钥不许进观测后端。"""
     sink, exporter = in_memory_sink()
     await sink.emit(
         RunEvent(run_id="run-1", step_id=0, seq=0, type="run_started", payload={}, ts=100.0)
@@ -123,6 +130,7 @@ async def test_redaction_is_on_by_default() -> None:
 
 
 async def test_redaction_can_be_disabled_explicitly() -> None:
+    """opt-in 才放行:关闭脱敏必须是显式决定,不能是默认行为。"""
     sink, exporter = in_memory_sink(redact=False)
     await sink.emit(RunEvent(run_id="r", step_id=0, seq=0, type="run_started", payload={}, ts=1.0))
     await sink.emit(
@@ -143,6 +151,7 @@ async def test_redaction_can_be_disabled_explicitly() -> None:
 
 
 async def test_workflow_child_run_is_parented_under_root() -> None:
+    """workflow 无自身模型调用:root 是合成 span,子 run 挂其下仍成单棵树。"""
     sink, exporter = in_memory_sink()
     worker = Agent(name="worker", instructions="", model=TestModel([_final("完成")]))
     workflow = Workflow(runner=Runner(sink=sink))
@@ -162,6 +171,7 @@ async def test_workflow_child_run_is_parented_under_root() -> None:
 
 
 def test_price_table_and_cost_summary(tmp_path: Path) -> None:
+    """四列分栏计价按百万 token 折算;表外模型返回 None——不猜价是底线。"""
     path = tmp_path / "prices.csv"
     path.write_text(
         "model,input_per_1m,output_per_1m,cache_read_per_1m,cache_write_per_1m\ngpt-x,1,2,0.5,3\n",
@@ -180,6 +190,7 @@ def test_price_table_and_cost_summary(tmp_path: Path) -> None:
 
 
 async def test_cost_tracker_aggregates_per_run_and_model(tmp_path: Path) -> None:
+    """跨步聚合到模型粒度;unpriced 调用单独记账,不许静默并进总额。"""
     path = tmp_path / "prices.csv"
     path.write_text(
         "model,input_per_1m,output_per_1m,cache_read_per_1m,cache_write_per_1m\ngpt-x,1,2,0.5,3\n",
@@ -234,6 +245,7 @@ async def test_cost_tracker_aggregates_per_run_and_model(tmp_path: Path) -> None
 
 
 async def test_otel_sink_attaches_cost_to_spans(tmp_path: Path) -> None:
+    """成本落到 span 属性:llm 与 run root 各记各的,trace 里直接可读,不用二次汇总。"""
     path = tmp_path / "prices.csv"
     path.write_text(
         "model,input_per_1m,output_per_1m,cache_read_per_1m,cache_write_per_1m\n"
@@ -255,6 +267,7 @@ async def test_otel_sink_attaches_cost_to_spans(tmp_path: Path) -> None:
 
 
 async def test_replay_reproduces_console_sink_output(tmp_path: Path) -> None:
+    """回放保真:按 run_id 过滤后逐行一致;include_children=True 时子 run 事件不丢。"""
     original = io.StringIO()
     sink = ConsoleSink(stream=original)
     events = [
@@ -286,6 +299,7 @@ async def test_replay_reproduces_console_sink_output(tmp_path: Path) -> None:
 
 
 def test_replay_cli_filters_by_run_id(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """CLI 过滤:只回放指定 run,命中数与 stderr 摘要口径一致。"""
     path = tmp_path / "events.jsonl"
     path.write_text(
         "\n".join(
@@ -324,12 +338,14 @@ def test_replay_cli_filters_by_run_id(tmp_path: Path, capsys: pytest.CaptureFixt
 
 
 def test_parse_events_reports_line_number() -> None:
+    """坏行报行号:jsonl 逐行解析,错在第几行要说清楚,排查才不用二分。"""
     good = '{"run_id": "a", "step_id": 0, "seq": 0, "type": "run_started", "payload": {}}'
     with pytest.raises(ValueError, match="第 2 行"):
         parse_events([good, "{"], source="x.jsonl")
 
 
 def test_price_table_rejects_missing_columns(tmp_path: Path) -> None:
+    """缺必需列在加载期拒绝:价格表坏了宁可启动失败,不许运行期算错账。"""
     path = tmp_path / "bad.csv"
     path.write_text("model,input_per_1m\nx,1\n", encoding="utf-8")
     with pytest.raises(ValueError, match="必需列"):

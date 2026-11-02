@@ -84,6 +84,7 @@ def _call(call_id: str = "c1", name: str = "add") -> ToolCall:
 
 
 async def test_pipeline_runs_in_declaration_order_and_deny_short_circuits() -> None:
+    """声明序执行,deny 即短路:后续 Hook 不被考察,审计只记到短路前。"""
     first = RecordingHook("first")
     second = RecordingHook("second", HookVerdict(action="deny", reason="越权"))
     third = RecordingHook("third")
@@ -97,6 +98,7 @@ async def test_pipeline_runs_in_declaration_order_and_deny_short_circuits() -> N
 
 
 async def test_pipeline_hook_exception_is_denied_and_audited() -> None:
+    """Hook 异常按 deny 收口并进审计(fail-closed):策略设施故障不得放大成放行。"""
     hook = RecordingHook("破 hook", error=RuntimeError("策略库连接失败"))
 
     decision = await HookPipeline([hook]).pre(_call(), _ctx())
@@ -130,6 +132,7 @@ async def test_pipeline_first_require_approval_wins_reason() -> None:
 
 
 async def test_pipeline_empty_and_post_observer_is_passive() -> None:
+    """空管道零行为;post 是观察者:返回值丢弃、异常吞掉,不得影响执行方。"""
     class BrokenPostHook(RecordingHook):
         async def post_tool_use(
             self, call: ToolCall, result: ToolResult, ctx: RunContext[Any]
@@ -149,6 +152,7 @@ async def test_pipeline_empty_and_post_observer_is_passive() -> None:
 
 
 def test_hook_audit_payload_matches_event_contract() -> None:
+    """审计 payload 就是事件契约:trace 里 hook 事件的字段以此为准,消费方按此解析。"""
     audit = HookAudit(
         hook_name="whitelist", verdict=HookVerdict(action="deny", reason="不在白名单"), call_id="c1"
     )
@@ -161,6 +165,7 @@ def test_hook_audit_payload_matches_event_contract() -> None:
 
 
 def test_hook_decision_properties_map_three_states() -> None:
+    """三态谓词互斥且自洽:allow / deny / require_approval 各映射到唯一谓词组合。"""
     allow = HookDecision(verdict=HookVerdict(action="allow"))
     deny = HookDecision(verdict=HookVerdict(action="deny", reason="x"))
     pending = HookDecision(verdict=HookVerdict(action="require_approval", reason="y"))
@@ -510,6 +515,7 @@ async def test_hook_error_does_not_break_run() -> None:
 
 @pytest.mark.parametrize("action", ["allow", "deny", "require_approval"])
 def test_verdict_actions_are_the_only_three_states(action: str) -> None:
+    """action 词表封闭:transform 之类的第四态在模型层即拒,不给管道留未知裁决。"""
     verdict = HookVerdict(action=action)  # type: ignore[arg-type]
     assert verdict.action == action
     with pytest.raises(ValidationError):

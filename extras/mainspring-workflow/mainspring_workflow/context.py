@@ -87,7 +87,12 @@ class WorkflowResult:
 
 @dataclass
 class WorkflowContext:
-    """工作流单次运行的共享上下文(根 run、用量、handoff 登记)。"""
+    """工作流单次运行的共享上下文(根 run、用量、handoff 登记)。
+
+    生命周期:每次 Workflow.run / Supervisor.run 新建一个,工作流结束即弃,不可跨工作流
+    复用。用量并入只走 `add_usage`(锁内 merge);handoff 是单槽而非队列——同一节点内多次
+    `request_handoff` 只保留最后一次,编排层 `consume_handoff` 取走即清空。
+    """
 
     runner: Runner
     root_run_id: str = field(default_factory=lambda: f"wf_{uuid.uuid4().hex}")
@@ -122,7 +127,11 @@ async def run_child(
     deps: Any = None,
     session: Session | None = None,
 ) -> RunResult:
-    """执行一个子 agent run:挂到根 run 下,并把用量并入根。"""
+    """执行一个子 agent run:挂到根 run 下,并把用量并入根。
+
+    run_id 登记进 ctx.agent_run_ids;结果为 pending(挂起待审批)直接抛 WorkflowError——
+    工作流 v1 不自动推进审批,宁可显式失败也不静默挂住编排。
+    """
     result = await ctx.runner.run(
         agent,
         value,

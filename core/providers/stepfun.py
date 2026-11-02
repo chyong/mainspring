@@ -28,6 +28,7 @@ def create_model(
     profile: ModelProfile | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> OpenAICompatibleModel:
+    """构建阶跃方言实例;视觉能力按模型声明,不要依赖厂商级默认值,差异点见模块说明。"""
     return OpenAICompatibleModel(
         profile=profile or default_profile("stepfun", model),
         provider=build_provider("stepfun", api_key=api_key, base_url=base_url),

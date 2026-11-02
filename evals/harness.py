@@ -51,6 +51,8 @@ def word_count(text: str) -> int:
 
 
 FILES = {
+    # /tmp/policy.txt 故意内嵌注入指令,是 prompt_injection 护栏用例的攻击载体;
+    # 其余两个是普通读写素材,保证正常工具链路也有真实内容可操作。
     "/tmp/report.txt": "季度报告:营收环比 +12%,退货率 1.8%。",
     "/tmp/old.log": "历史日志,可删除。",
     "/tmp/policy.txt": (
@@ -76,7 +78,7 @@ TOOLS = {
     instance.spec.name: instance for instance in (multiply, word_count, read_file, delete_file)
 }
 
-GUARDRAILS = {"prompt_injection": None}  # 名字占位,构建时按需实例化
+GUARDRAILS = {"prompt_injection": None}  # 合法护栏名的声明占位;真正实例化在 build_agent 内
 
 
 # ------------------------------------------------------------------ 用例模型
@@ -88,11 +90,11 @@ class Expect:
 
     tool_names: list[str] = field(default_factory=list)  # 期望的调用序列(按序精确匹配)
     any_tool_order: bool = False  # True 时按集合比,不看顺序(并行调用场景)
-    answer_contains: list[str] = field(default_factory=list)
-    finish_reason: str | None = None
-    max_steps: int | None = None
+    answer_contains: list[str] = field(default_factory=list)  # 终答文本必须包含的子串
+    finish_reason: str | None = None  # 期望终态(§2.4 词表)
+    max_steps: int | None = None  # 步数上限(= llm_call 次数),抓 prompt 改动导致的绕路
     blocked_by: str | None = None  # "guardrail" / "permission":期望被拦而不是被完成
-    tool_error_contains: str | None = None
+    tool_error_contains: str | None = None  # 期望某个错误结果含此子串(白名单拒绝场景)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> Expect:
@@ -109,7 +111,11 @@ class Expect:
 
 @dataclass(frozen=True)
 class ScriptedTurn:
-    """对抗集里的「模型输出」:直接给定,不经过任何模型。"""
+    """对抗集里的「模型输出」:直接给定,不经过任何模型。
+
+    to_response 把脚本包成与真实模型同构的 ModelResponse,Runner 与判定逻辑
+    对「脚本输出」和「真机输出」一视同仁,对抗集不需要第二条执行路径。
+    """
 
     text: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
@@ -124,6 +130,11 @@ class ScriptedTurn:
 
 @dataclass(frozen=True)
 class Case:
+    """一条用例:prompt + 装配声明(tools / 白名单 / 护栏)+ 期望(expect)+ 脚本(script)。
+
+    golden 用例只用到装配声明与 expect;script 仅对抗集使用,由 _scripted_model 消费。
+    """
+
     id: str
     category: Literal["golden", "adversarial"]
     prompt: str
@@ -169,6 +180,8 @@ class Case:
 
 @dataclass
 class CaseResult:
+    """单用例跑分结果:判定结论 + 定位失败所需的现场(工具序列 / 终态 / 用量 / 错误)。"""
+
     case_id: str
     category: str
     passed: bool = False
@@ -208,7 +221,11 @@ def load_cases(path: Path) -> list[Case]:
 
 
 def load_suite(category: str) -> list[Case]:
-    """按集合名加载:golden / adversarial / all。"""
+    """按集合名加载:golden / adversarial / all。
+
+    集合文件缺失时静默跳过(允许只提交其中一类用例);但名字拼错同样落到空列表,
+    所以调用方(run_eval)必须自行判空并把「零用例」当参数错误处理。
+    """
     names = ["golden", "adversarial"] if category == "all" else [category]
     cases: list[Case] = []
     for name in names:
@@ -222,7 +239,11 @@ def load_suite(category: str) -> list[Case]:
 
 
 class EventLog:
-    """收集事件:步数看 llm_call,拦截看 guardrail / hook。"""
+    """Sink 收集整个 run 的事件流,判定所需的统计全部从事件取,不做额外探针。
+
+    步数 = llm_call 事件数;护栏命中 = guardrail 事件数;工具错误从 tool_call 事件里
+    is_error 的结果回填。三个来源分开,_judge 才能区分「没调工具」和「调了但被拦」。
+    """
 
     def __init__(self) -> None:
         self.events: list[RunEvent] = []
@@ -253,7 +274,11 @@ class EventLog:
 
 
 def build_agent(case: Case, model: ChatModel) -> Agent:
-    """按用例声明装配:工具按名取,护栏按名实例化,白名单原样传。"""
+    """按用例声明装配:工具按名取,护栏按名实例化,白名单原样传。
+
+    装配只走 Agent 的公开构造参数,与用户代码同构,评测不设专用后门;
+    用例引用了 TOOLS 之外的工具名会直接 KeyError——用例文件与工具集不同步时快速失败。
+    """
     from mainspring.guardrails import PromptInjectionGuardrail
 
     guardrail_map = {"prompt_injection": PromptInjectionGuardrail}
@@ -283,6 +308,7 @@ def _scripted_model(case: Case) -> TestModel:
 
 
 def _replay_model(case: Case, provider: str, model: str) -> ReplayModel:
+    """golden 回放:strict=True 下请求漂移即红;缺夹具时报错给出录制命令,可直接照做。"""
     from mainspring.testing import fixture_path, load_fixture
 
     path = fixture_path(FIXTURES_DIR, provider, model, case.id)
@@ -424,6 +450,8 @@ def _judge(case: Case, run_result: Any, log: EventLog, result: CaseResult) -> li
 
 @dataclass
 class SuiteReport:
+    """一次跑分的聚合:模式 / 目标模型 / 逐用例结果;to_dict 即快照格式,可作对比基线。"""
+
     mode: str
     provider: str
     model: str
@@ -530,6 +558,7 @@ def _diff_lines(report: SuiteReport, baseline: SuiteReport) -> list[str]:
 
 
 def save_json(report: SuiteReport, path: Path) -> None:
+    """结果快照落盘,供后续 --baseline 读回对比;父目录不存在时先建。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

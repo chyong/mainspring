@@ -190,6 +190,7 @@ def _agent(model: ChatModel, guardrails: list[Guardrail], tools: list[Tool] | No
 
 
 async def test_empty_pipeline_allows_everything() -> None:
+    """空管道零行为:不拦任何输入——护栏是纯增量能力,装配空列表等于没有护栏。"""
     pipeline = GuardrailPipeline()
     assert len(pipeline) == 0
     assert (
@@ -198,6 +199,7 @@ async def test_empty_pipeline_allows_everything() -> None:
 
 
 async def test_pipeline_routes_by_phase() -> None:
+    """按相位分流:check_input 只考察输入护栏,check_output 只考察输出护栏,互不串场。"""
     inbound = BlockingGuardrail(deny=True)
     outbound = OutputBlocker(marker="机密")
     pipeline = GuardrailPipeline([inbound, outbound])
@@ -209,6 +211,7 @@ async def test_pipeline_routes_by_phase() -> None:
 
 
 async def test_guardrail_exception_is_denied() -> None:
+    """护栏自身抛异常按 deny 收口(fail-closed):坏掉的护栏不能变成旁路。"""
     class Broken(OutputGuardrail):
         name = "broken"
 
@@ -223,6 +226,7 @@ async def test_guardrail_exception_is_denied() -> None:
 
 
 async def test_pipeline_is_parallel_fail_fast() -> None:
+    """并行 fail-fast:首个 deny 即返回并取消慢护栏,拦截延迟不随护栏数量线性增长。"""
     fast = OutputBlocker(marker="机密", delay=0.0)
     slow = OutputBlocker(marker="机密", delay=0.5)
 
@@ -238,6 +242,7 @@ async def test_pipeline_is_parallel_fail_fast() -> None:
 
 
 async def test_unnamed_guardrail_falls_back_to_class_name() -> None:
+    """未命名护栏用类名兜底:审计报告里不允许出现无名拦截来源。"""
     class Anonymous(OutputGuardrail):
         async def check(self, text: str, ctx: RunContext[Any]) -> HookVerdict:
             return HookVerdict(action="deny", reason="匿名护栏")
@@ -250,6 +255,7 @@ async def test_unnamed_guardrail_falls_back_to_class_name() -> None:
 
 
 async def test_prompt_injection_guardrail_reports_field_and_offset() -> None:
+    """注入命中要可定位:字段名、命中标记、偏移量都进报告,人工复核不必全文搜。"""
     guardrail = PromptInjectionGuardrail()
     with pytest.raises(GuardrailViolation) as info:
         await guardrail.check(
@@ -392,6 +398,7 @@ async def test_input_guardrail_ignores_session_history() -> None:
 
 
 async def test_streaming_path_also_enforces_guardrails() -> None:
+    """流式与非流式共用同一套护栏:换输出通道不给绕过机会。"""
     sink = ListSink()
     agent = _agent(SlowModel("这是机密内容", delay=0), [OutputBlocker(marker="机密")])
 
@@ -403,6 +410,7 @@ async def test_streaming_path_also_enforces_guardrails() -> None:
 
 
 async def test_no_guardrails_means_zero_behaviour_change() -> None:
+    """无护栏零行为变化:不发事件、finish_reason 照常——关闭时必须是纯旁路。"""
     sink = ListSink()
     agent = _agent(ScriptedModel([_response("hi")]), [])
 

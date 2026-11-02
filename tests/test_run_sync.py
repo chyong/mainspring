@@ -37,6 +37,7 @@ def _agent() -> Agent:
 
 
 def test_run_sync_without_running_loop() -> None:
+    """分支一:无事件循环的裸脚本 → 直接 asyncio.run,不引入额外线程。"""
     result = Runner(sink=ListSink()).run_sync(_agent(), "hi")
 
     assert result.status == "finished"
@@ -46,6 +47,10 @@ def test_run_sync_without_running_loop() -> None:
 
 
 async def test_run_sync_inside_running_loop_uses_thread() -> None:
+    """分支二:已有循环(Notebook)不能 asyncio.run 套娃 → 转独立线程自建循环。
+
+    断言「不留 mainspring-run-sync 线程」:用完必须 join,线程泄漏会拖垮长驻进程。
+    """
     result = Runner(sink=ListSink()).run_sync(_agent(), "hi")
 
     assert result.message is not None
@@ -54,6 +59,7 @@ async def test_run_sync_inside_running_loop_uses_thread() -> None:
 
 
 async def test_run_sync_inside_running_loop_propagates_error() -> None:
+    """线程路径上的异常必须原样抛回调用方,不能被线程边界吞成 None 结果。"""
     agent = Agent(
         name="sync-error",
         instructions="简洁回答",
@@ -65,6 +71,9 @@ async def test_run_sync_inside_running_loop_propagates_error() -> None:
 
 
 def test_wait_thread_cancels_tasks_on_interrupt() -> None:
+    """Ctrl+C 打在 join 上时,清理顺序必须先 cancel 回调、再抛 KeyboardInterrupt:
+    中断先于清理会让后台循环带着未取消任务死掉。
+    """
     loop = asyncio.new_event_loop()
     calls: list[str] = []
 
@@ -91,6 +100,9 @@ def test_wait_thread_cancels_tasks_on_interrupt() -> None:
 
 
 def test_cancel_all_cancels_pending_tasks() -> None:
+    """_cancel_all 的两段式语义:先发出取消请求(cancelling),drain 之后才算
+    真正取消(cancelled)——半途取消不等于立即生效。
+    """
     loop = asyncio.new_event_loop()
     task = loop.create_task(asyncio.sleep(60))
     try:
@@ -118,6 +130,7 @@ def _run_script(relative: str, timeout: float = 60.0) -> subprocess.CompletedPro
 
 
 def test_example_script_runs() -> None:
+    """文档示例必须持续可跑:示例腐烂比 API 报错更伤信任。"""
     completed = _run_script("examples/run_sync_script.py")
 
     assert completed.returncode == 0, completed.stderr
@@ -125,6 +138,7 @@ def test_example_script_runs() -> None:
 
 
 def test_example_notebook_runs() -> None:
+    """Notebook 形态示例(已有事件循环)同样要在子进程真实跑一遍。"""
     completed = _run_script("examples/run_sync_notebook.py")
 
     assert completed.returncode == 0, completed.stderr
@@ -132,6 +146,11 @@ def test_example_notebook_runs() -> None:
 
 
 def test_run_sync_ctrl_c_cancels_cleanly() -> None:
+    """子进程级 E2E:真实进程里收到 Ctrl+C 后取消全部任务并干净退出。
+
+    判定依据是耗时:慢模型要走满 30s,若取消失效(任务悬挂),
+    进程要么超时被杀、要么耗时远超 15s。
+    """
     started = time.monotonic()
     completed = _run_script("tests/scripts/run_sync_ctrlc.py", timeout=30.0)
     elapsed = time.monotonic() - started

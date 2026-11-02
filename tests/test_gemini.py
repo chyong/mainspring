@@ -1,4 +1,16 @@
-"""T3-2:Gemini 原生方言——schema 清洗表逐关键字 / functionDeclarations / SSE / 错误分类。"""
+"""T3-2:Gemini 原生方言——schema 清洗表逐关键字 / functionDeclarations / SSE / 错误分类。
+
+与 OpenAI 兼容方言的差异点全部钉死,防止「顺手对齐 OpenAI 习惯」式的回归:
+
+① **schema 清洗表是白名单语义**:GEMINI_SCHEMA_RULES 逐关键字决定去留与改写,表外
+   关键字(含 x-vendor 扩展)一律丢弃;anyOf+null 折 nullable、type 数组折单类型、
+   const 折单值 enum、本地 $ref 内联、远端 $ref 整体丢弃,且清洗不得改动入参 schema;
+② **functionResponse 按函数名匹配**(不是 call id),response 必须是结构体;映射不上
+   函数名时退回 call id,让 provider 明确报 unknown function,好过静默错配;
+③ **finishReason 词表收敛**:SAFETY 家族(SAFETY / RECITATION / PROHIBITED_CONTENT /
+   BLOCKLIST / SPII)折成 content_filter,厂商新增值兜底为 stop;promptFeedback 的
+   blockReason 同样映射 content_filter 且不抛异常。
+"""
 
 import json
 from collections.abc import Callable
@@ -104,6 +116,7 @@ def test_dropped_keywords_never_reach_the_wire(keyword: str) -> None:
 
 
 def test_kept_keywords_pass_through_and_unknown_are_dropped() -> None:
+    """keep 侧逐字段验收:白名单内(含 propertyOrdering、format)原样保留,表外即丢。"""
     schema = {
         "type": "object",
         "title": "参数",
@@ -137,6 +150,7 @@ def test_kept_keywords_pass_through_and_unknown_are_dropped() -> None:
 
 
 def test_nullable_any_of_collapses_and_const_becomes_single_enum() -> None:
+    """Pydantic 产物是重灾区:anyOf+null 折 nullable、const 折单值 enum,各归各位。"""
     # Pydantic 的 `str | None` 长这样,原样下发 Gemini 会当必填
     schema = {
         "type": "object",
@@ -160,6 +174,7 @@ def test_nullable_any_of_collapses_and_const_becomes_single_enum() -> None:
 
 
 def test_type_array_becomes_single_type_with_nullable() -> None:
+    """type 数组折单类型 + nullable:纯 null 数组也折成 string,不向 Gemini 发空类型。"""
     cleaned = clean_schema_for_gemini({"type": ["string", "null"]})
     assert cleaned == {"type": "string", "nullable": True}
     assert clean_schema_for_gemini({"type": ["null"]}) == {"type": "string", "nullable": True}
@@ -191,6 +206,7 @@ def test_local_ref_is_inlined_and_remote_ref_dropped() -> None:
 
 
 def test_schema_cleaning_does_not_mutate_input() -> None:
+    """清洗必须无副作用:schema 是共享对象,原地改写会污染后续所有请求。"""
     schema = {
         "type": "object",
         "properties": {"a": {"type": "string"}},
@@ -299,6 +315,7 @@ async def test_tool_result_without_known_call_falls_back_and_error_key() -> None
 
 
 async def test_image_parts_and_invalid_arguments() -> None:
+    """图像部件按来源分流(base64→inlineData,URL→fileData);arguments 非 JSON 折成空 args。"""
     captured: dict[str, Any] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -333,6 +350,7 @@ async def test_image_parts_and_invalid_arguments() -> None:
 
 
 async def test_thinking_config_only_when_profile_supports_reasoning() -> None:
+    """thinkingConfig 只在 Profile 声明推理能力时出站:能力标志驱动,不靠端点报错兜底。"""
     captured: dict[str, Any] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -357,6 +375,7 @@ async def test_thinking_config_only_when_profile_supports_reasoning() -> None:
 
 
 async def test_response_maps_thought_signature_function_call_and_usage() -> None:
+    """入站映射逐项:thought 签名还原、非字典部件跳过、functionCall 缺 id 补 call_* 前缀。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return _json_response(
             {
@@ -415,6 +434,7 @@ async def test_response_maps_thought_signature_function_call_and_usage() -> None
     ],
 )
 async def test_finish_reason_vocabulary(reason: str, expected: str) -> None:
+    """词表逐项验收:MAX_TOKENS→length,SAFETY 家族→content_filter,未登记值兜底 stop。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return _json_response(
             {"candidates": [{"content": {"parts": [{"text": "x"}]}, "finishReason": reason}]}
@@ -425,6 +445,7 @@ async def test_finish_reason_vocabulary(reason: str, expected: str) -> None:
 
 
 async def test_blocked_prompt_maps_to_content_filter_without_raising() -> None:
+    """promptFeedback.blockReason 也是拦截路径:映射 content_filter 并附原因,不抛异常。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return _json_response(
             {"promptFeedback": {"blockReason": "SAFETY"}, "usageMetadata": {"promptTokenCount": 4}}
@@ -437,6 +458,7 @@ async def test_blocked_prompt_maps_to_content_filter_without_raising() -> None:
 
 
 async def test_empty_candidate_without_block_reason_is_invalid_response() -> None:
+    """candidates 为空且无 blockReason:既非正常回答也非拦截,按 invalid_response 报错。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return _json_response({"candidates": []})
 
@@ -446,6 +468,7 @@ async def test_empty_candidate_without_block_reason_is_invalid_response() -> Non
 
 
 async def test_odd_usage_and_candidate_shapes_are_tolerated() -> None:
+    """脏 usage(计数写成字符串、null)一律折 0:统计路径宁可少记,不许抛异常。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return _json_response(
             {
@@ -504,6 +527,7 @@ async def test_stream_aggregates_parts_usage_and_finish() -> None:
 
 
 async def test_stream_errors_and_bad_frames() -> None:
+    """流式故障三分类:HTTP 错误体看 error.status(429→rate_limit),超时与坏帧各自归类。"""
     def http_error(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             429,
@@ -540,6 +564,7 @@ async def test_stream_errors_and_bad_frames() -> None:
 
 
 async def test_stream_ignores_control_and_empty_frames() -> None:
+    """SSE 注释行、空行、无 parts 的 data 帧都是噪声:忽略但不报错、不产事件。"""
     lines = [": ping", "", 'data: {"candidates": []}']
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -572,6 +597,7 @@ async def test_stream_ignores_control_and_empty_frames() -> None:
     ],
 )
 async def test_http_error_classification(status: int, body: str, expected: str) -> None:
+    """分类只看状态码与 error.status:纯文本体(403)也归 auth_error,登记外的码(418)落 unknown。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(status, content=body.encode())
 
@@ -585,6 +611,7 @@ async def test_http_error_classification(status: int, body: str, expected: str) 
 
 
 async def test_chat_retry_network_and_bad_payload() -> None:
+    """503 重试后成功且 attempts 如实;网络中断归 server_error;坏 payload 归 invalid_response。"""
     calls = {"n": 0}
 
     def flaky(request: httpx.Request) -> httpx.Response:
@@ -616,12 +643,14 @@ async def test_chat_retry_network_and_bad_payload() -> None:
 
 
 async def test_missing_base_url_is_mainspring_error() -> None:
+    """配置缺 base_url 在调用期报 MainspringError,不进 ModelAPIError 的重试 / 降级通道。"""
     model = _model(lambda request: _text_response("x"), provider=Provider(name="gemini"))
     with pytest.raises(MainspringError):
         await model.chat([Message(role="user", content="x")], [], ModelSettings())
 
 
 def test_vertex_path_override_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Vertex 不是新方言:provider.extra.endpoint_path 覆盖 URL 模板即可接入。"""
     monkeypatch.setenv("GOOGLE_API_KEY", "goog-vertex")
     vertex = Provider(
         name="vertex",
@@ -719,6 +748,7 @@ async def test_empty_message_and_missing_content_are_tolerated() -> None:
     [(429, "rate_limit"), (401, "auth_error"), (413, "invalid_request"), (402, "unknown")],
 )
 async def test_status_only_fallback_without_error_status_field(status: int, expected: str) -> None:
+    """错误体不含 error.status 时按状态码兜底:413 归 invalid_request,登记外的 402 落 unknown。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(status, content=b"plain body")
 
@@ -732,6 +762,7 @@ async def test_status_only_fallback_without_error_status_field(status: int, expe
 
 
 async def test_candidate_with_non_list_parts_is_tolerated() -> None:
+    """parts 写成字符串也兜成空回答:厂商格式小偏差不升级成崩溃。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return _json_response({"candidates": [{"content": {"parts": "oops"}}]})
 
