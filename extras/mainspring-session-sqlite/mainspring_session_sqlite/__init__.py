@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sqlite3
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -65,7 +66,18 @@ class _Database:
 
     async def run(self, operation: Callable[[sqlite3.Connection], T]) -> T:
         async with self._lock:  # 串行:单连接不跨线程并发写
-            return await asyncio.to_thread(self._execute, operation)
+            task = asyncio.create_task(asyncio.to_thread(self._execute, operation))
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                # 取消不提前放锁:等在途操作收尾再交出连接。否则锁已释放而工作线程仍在
+                # 写——下一个操作将并发使用同一连接且提交顺序未定义,取消收口落的
+                # cancelled 快照可能被先前 in-flight 的 running 快照覆盖(T2-6 崩溃恢复
+                # 竞态,回归用例见 tests/test_resume.py)。
+                while not task.done():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
+                raise
 
     def _execute(self, operation: Callable[[sqlite3.Connection], T]) -> T:
         connection = self._connect()

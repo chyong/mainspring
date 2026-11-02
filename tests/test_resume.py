@@ -8,7 +8,9 @@ run 落最后一次快照并在步首以 cancelled 收尾);resume 拒绝已终�
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import sqlite3
+import threading
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -145,7 +147,10 @@ async def test_crash_mid_run_then_resume_from_last_snapshot(tmp_path: Path) -> N
     agent = _agent(model)
 
     with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(runner.run(agent, "算 1+2", session=session), timeout=0.15)
+        # 超时须盖过第 1 步全部落库开销(高负载下 0.15s 会打在步末落库途中,
+        # 虽已由 _Database.run 的取消收口保序,过小的窗口仍可能让取消落在
+        # 第 1 步模型调用上,后续 step_id / tool 断言即失真)
+        await asyncio.wait_for(runner.run(agent, "算 1+2", session=session), timeout=1.0)
 
     run_id = sink.run_id
     snapshot = await checkpoint.load_run(run_id)
@@ -172,6 +177,58 @@ async def test_crash_mid_run_then_resume_from_last_snapshot(tmp_path: Path) -> N
     history = await store2.load("s1")
     _assert_no_history_holes(history)
     assert any(message.role == "tool" for message in history)
+
+
+async def test_cancelled_save_never_lands_before_inflight_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """取消打在落库途中不乱序:cancelled 快照不能被先前 in-flight 的 running 快照覆盖。
+
+    竞态形态(修复前):取消命中 _Database.run 的在途 to_thread 写时,async with 锁先
+    释放而工作线程仍在提交——紧随其后的 _cancel 落库先完成,先前 in-flight 的快照后
+    提交,最终状态被回滚。与高负载下 test_crash_mid_run 的偶发失败同根因。
+    """
+    _, checkpoint = open_sqlite(tmp_path / "session.db")
+    db = checkpoint._db
+    real_execute = db._execute
+    first_seen = threading.Event()
+    first_started = threading.Event()
+    gate = threading.Event()
+
+    def gated_execute(operation: Callable[[sqlite3.Connection], Any]) -> Any:
+        if not first_seen.is_set():
+            first_seen.set()
+            first_started.set()
+            gate.wait(timeout=5)  # 挡住首个写:制造「取消打在落库途中」的窗口
+        return real_execute(operation)
+
+    monkeypatch.setattr(db, "_execute", gated_execute)
+
+    def _snap(status: str) -> RunSnapshot:
+        return RunSnapshot(
+            agent_name="demo",
+            messages=[Message(id="m1", role="user", content="算")],
+            step_id=1,
+            config=RunConfig(),
+            status=status,
+        )
+
+    # 写 1(running)在途中被取消;写 2(cancelled)紧随其后
+    task1 = asyncio.create_task(checkpoint.save_step("run_race", _snap("running")))
+    while not first_started.is_set():
+        await asyncio.sleep(0)
+    task1.cancel()  # 取消打在落库途中:锁必须仍被在途写持有
+    task2 = asyncio.create_task(checkpoint.save_step("run_race", _snap("cancelled")))
+    # 窗口暴露:错误实现提前放锁,task2 会抢先进线程先提交
+    await asyncio.sleep(0.05)
+    gate.set()  # 放行线程 1:错误实现下 running 后提交、覆盖 cancelled
+    with pytest.raises(asyncio.CancelledError):
+        await task1
+    await task2
+
+    snapshot = await checkpoint.load_run("run_race")
+    assert snapshot is not None
+    assert snapshot.status == "cancelled"
 
 
 async def test_resume_fills_session_lag_without_holes(tmp_path: Path) -> None:
