@@ -1,0 +1,20 @@
+[project]
+name = "mainspring-memory"
+version = "0.1.0"
+description = "mainspring 外挂:长期记忆存储与召回(M5,ADR-002 记忆不进 core)"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "mainspring",
+]
+
+[tool.uv.sources]
+mainspring = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<2"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "mainspring_memory"
+module-root = ""

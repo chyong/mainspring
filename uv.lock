@@ -10,6 +10,7 @@ resolution-markers = [
 members = [
     "mainspring",
     "mainspring-mcp",
+    "mainspring-memory",
     "mainspring-otel",
     "mainspring-session-postgres",
     "mainspring-session-redis",
@@ -890,6 +891,7 @@ config = [
 dev = [
     { name = "import-linter" },
     { name = "mainspring-mcp" },
+    { name = "mainspring-memory" },
     { name = "mainspring-otel" },
     { name = "mainspring-session-postgres" },
     { name = "mainspring-session-redis" },
@@ -920,6 +922,7 @@ provides-extras = ["config"]
 dev = [
     { name = "import-linter", specifier = ">=2.0" },
     { name = "mainspring-mcp", editable = "extras/mainspring-mcp" },
+    { name = "mainspring-memory", editable = "extras/mainspring-memory" },
     { name = "mainspring-otel", editable = "extras/mainspring-otel" },
     { name = "mainspring-session-postgres", editable = "extras/mainspring-session-postgres" },
     { name = "mainspring-session-redis", editable = "extras/mainspring-session-redis" },
@@ -942,6 +945,17 @@ docs = [
 name = "mainspring-mcp"
 version = "0.1.0"
 source = { editable = "extras/mainspring-mcp" }
+dependencies = [
+    { name = "mainspring" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "mainspring", editable = "." }]
+
+[[package]]
+name = "mainspring-memory"
+version = "0.1.0"
+source = { editable = "extras/mainspring-memory" }
 dependencies = [
     { name = "mainspring" },
 ]
