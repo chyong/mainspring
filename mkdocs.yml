@@ -43,6 +43,7 @@ nav:
       - 工具设计纪律: guides/tool-design.md
       - HITL 与审批: guides/hitl.md
       - 多模型切换与降级: guides/model-switching.md
+      - 长期记忆外挂: guides/memory.md
       - Prompt Cache 组装纪律: prompt-cache.md
       - Reasoning 模型矩阵: reasoning-matrix.md
   - API 参考:
