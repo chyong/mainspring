@@ -148,6 +148,7 @@ async def test_call_with_retry_respects_error_type_and_retryable() -> None:
 @pytest.mark.asyncio
 async def test_call_with_retry_exhausts_and_propagates_other_errors() -> None:
     """重试耗尽原样上抛;非 ModelAPIError 不进重试逻辑——是谁的错就报谁的。"""
+
     async def always_429() -> str:
         raise ModelAPIError("429", error_type="rate_limit")
 

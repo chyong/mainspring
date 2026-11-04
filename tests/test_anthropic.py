@@ -330,6 +330,7 @@ async def test_response_maps_thinking_tool_use_usage_and_stop_reason() -> None:
 
 async def test_thinking_block_without_signature_and_odd_usage_values() -> None:
     """脏数据容错:无签名块照常取 thinking;字符串 / null 的 usage 归零而不是炸。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return _json_response(
             {
@@ -361,6 +362,7 @@ async def test_thinking_block_without_signature_and_odd_usage_values() -> None:
 )
 async def test_stop_reason_maps_to_model_level_vocabulary(stop_reason: str, expected: str) -> None:
     """厂商新增 stop_reason 兜底为 stop:失去精确分类可以接受,抛异常不可接受。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return _json_response(
             {"content": [{"type": "text", "text": "x"}], "stop_reason": stop_reason}
@@ -636,6 +638,7 @@ async def test_chat_retries_then_reports_attempts() -> None:
 )
 async def test_http_error_classification(status: int, body: bytes, expected: str) -> None:
     """分类只看状态码 + error.type:无标签的体按状态码兜底,402 / 空体落 unknown。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(status, content=body)
 

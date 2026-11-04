@@ -165,6 +165,7 @@ def test_yaml_syntax_error_reports_line() -> None:
 
 def test_yaml_error_without_mark(monkeypatch: pytest.MonkeyPatch) -> None:
     """yaml 库抛不带 mark 的异常也要兜底:报错口径不能因解析器差异退化成裸异常。"""
+
     class FakeYaml:
         YAMLError = yaml.YAMLError
 

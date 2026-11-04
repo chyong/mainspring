@@ -376,6 +376,7 @@ async def test_thinking_config_only_when_profile_supports_reasoning() -> None:
 
 async def test_response_maps_thought_signature_function_call_and_usage() -> None:
     """入站映射逐项:thought 签名还原、非字典部件跳过、functionCall 缺 id 补 call_* 前缀。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return _json_response(
             {
@@ -435,6 +436,7 @@ async def test_response_maps_thought_signature_function_call_and_usage() -> None
 )
 async def test_finish_reason_vocabulary(reason: str, expected: str) -> None:
     """词表逐项验收:MAX_TOKENS→length,SAFETY 家族→content_filter,未登记值兜底 stop。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return _json_response(
             {"candidates": [{"content": {"parts": [{"text": "x"}]}, "finishReason": reason}]}
@@ -446,6 +448,7 @@ async def test_finish_reason_vocabulary(reason: str, expected: str) -> None:
 
 async def test_blocked_prompt_maps_to_content_filter_without_raising() -> None:
     """promptFeedback.blockReason 也是拦截路径:映射 content_filter 并附原因,不抛异常。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return _json_response(
             {"promptFeedback": {"blockReason": "SAFETY"}, "usageMetadata": {"promptTokenCount": 4}}
@@ -459,6 +462,7 @@ async def test_blocked_prompt_maps_to_content_filter_without_raising() -> None:
 
 async def test_empty_candidate_without_block_reason_is_invalid_response() -> None:
     """candidates 为空且无 blockReason:既非正常回答也非拦截,按 invalid_response 报错。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return _json_response({"candidates": []})
 
@@ -469,6 +473,7 @@ async def test_empty_candidate_without_block_reason_is_invalid_response() -> Non
 
 async def test_odd_usage_and_candidate_shapes_are_tolerated() -> None:
     """脏 usage(计数写成字符串、null)一律折 0:统计路径宁可少记,不许抛异常。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return _json_response(
             {
@@ -528,6 +533,7 @@ async def test_stream_aggregates_parts_usage_and_finish() -> None:
 
 async def test_stream_errors_and_bad_frames() -> None:
     """流式故障三分类:HTTP 错误体看 error.status(429→rate_limit),超时与坏帧各自归类。"""
+
     def http_error(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             429,
@@ -598,6 +604,7 @@ async def test_stream_ignores_control_and_empty_frames() -> None:
 )
 async def test_http_error_classification(status: int, body: str, expected: str) -> None:
     """分类只看状态码与 error.status:纯文本体(403)也归 auth_error,登记外的码(418)落 unknown。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(status, content=body.encode())
 
@@ -749,6 +756,7 @@ async def test_empty_message_and_missing_content_are_tolerated() -> None:
 )
 async def test_status_only_fallback_without_error_status_field(status: int, expected: str) -> None:
     """错误体不含 error.status 时按状态码兜底:413 归 invalid_request,登记外的 402 落 unknown。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(status, content=b"plain body")
 
@@ -763,6 +771,7 @@ async def test_status_only_fallback_without_error_status_field(status: int, expe
 
 async def test_candidate_with_non_list_parts_is_tolerated() -> None:
     """parts 写成字符串也兜成空回答:厂商格式小偏差不升级成崩溃。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return _json_response({"candidates": [{"content": {"parts": "oops"}}]})
 

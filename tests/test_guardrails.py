@@ -212,6 +212,7 @@ async def test_pipeline_routes_by_phase() -> None:
 
 async def test_guardrail_exception_is_denied() -> None:
     """护栏自身抛异常按 deny 收口(fail-closed):坏掉的护栏不能变成旁路。"""
+
     class Broken(OutputGuardrail):
         name = "broken"
 
@@ -243,6 +244,7 @@ async def test_pipeline_is_parallel_fail_fast() -> None:
 
 async def test_unnamed_guardrail_falls_back_to_class_name() -> None:
     """未命名护栏用类名兜底:审计报告里不允许出现无名拦截来源。"""
+
     class Anonymous(OutputGuardrail):
         async def check(self, text: str, ctx: RunContext[Any]) -> HookVerdict:
             return HookVerdict(action="deny", reason="匿名护栏")

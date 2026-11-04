@@ -161,6 +161,7 @@ async def test_retry_exhaustion_becomes_non_retryable() -> None:
     """重试耗尽后错误必须转成不可重试:本层手段用尽,继续抛 retryable 只会让
     上层(FallbackModel / 降级路径)再来一轮注定失败的退避。原错误语义原样保留。
     """
+
     async def always_429() -> str:
         raise ModelAPIError(
             "429", provider="openai", model="gpt-x", error_type="rate_limit", status_code=429
@@ -242,6 +243,7 @@ async def test_llm_call_reports_single_attempt_without_retry() -> None:
 
 async def test_run_fails_with_non_retryable_error_after_exhaustion() -> None:
     """端到端:重试耗尽后 run 以 run_failed 收场且错误不可重试——Runner 不再自作主张重试。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return _rate_limited()
 

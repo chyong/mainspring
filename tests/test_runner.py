@@ -148,6 +148,7 @@ async def test_run_assembles_system_history_and_tools() -> None:
     动态指令经 RunContext 拿到 session_id 与 deps(多租户场景的注入点);
     system 消息必须每轮重组,历史顺序不得重排。
     """
+
     def echo(text: str) -> str:
         return text
 
@@ -211,6 +212,7 @@ async def test_tool_loop_backfills_results() -> None:
     tool 结果包上 <tool_result> 标签回传;tool_call 事件要带 call_id / name / result,
     让追踪侧不读会话也能复盘这一步。
     """
+
     def add(a: int, b: int) -> int:
         return a + b
 
@@ -252,6 +254,7 @@ async def test_tool_failure_and_unknown_tool_do_not_break_run() -> None:
     错误交还给模型自愈而不是上抛——工具失败是模型可恢复的环境噪声,
     与模型调用失败(见 run_failed 用例)的处置层级不同。
     """
+
     def boom() -> str:
         raise ValueError("bad tool")
 
@@ -287,6 +290,7 @@ async def test_max_turns_is_graceful_with_partial_output() -> None:
     边界:预算恰好在「工具已回填、文本未产出」时耗尽——部分产出(带 tool_calls
     的消息)必须照常可见,不允许整轮作废。
     """
+
     def add(a: int, b: int) -> int:
         return a + b
 
@@ -345,6 +349,7 @@ async def test_stream_matches_non_stream_result() -> None:
     这是「流式只是展示形态」的契约——若两者语义漂移,消费方就得为两种入口
     各写一套下游逻辑。
     """
+
     def echo(text: str) -> str:
         return text
 

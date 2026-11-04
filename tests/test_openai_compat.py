@@ -64,6 +64,7 @@ async def test_stream_ignores_sse_control_lines_and_odd_frames() -> None:
 @pytest.mark.asyncio
 async def test_stream_non_dict_frame_raises_invalid_response() -> None:
     """帧是 JSON 但不是对象(如数字)同样无效:后续解析假定 dict,破前提必须早失败。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"data: 123\n\ndata: [DONE]\n\n")
 
@@ -78,6 +79,7 @@ async def test_stream_non_dict_frame_raises_invalid_response() -> None:
 @pytest.mark.asyncio
 async def test_chat_network_error_and_response_without_message_or_usage() -> None:
     """三类边界:网络断归 server_error;缺 message 报错;分段 content 只取 text 段。"""
+
     def broken_network(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connect failed", request=request)
 
@@ -267,6 +269,7 @@ async def test_chat_non_stream_parses_message_reasoning_usage_and_missing_call_i
 @pytest.mark.asyncio
 async def test_chat_missing_call_ids_are_unique() -> None:
     """同批多个缺 id 的 tool_call 各自补且互不相同:回填靠 id 对齐,重 id 会串结果。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return _response(
             {
@@ -416,6 +419,7 @@ async def test_stream_aggregates_text_reasoning_tool_fragments_usage_and_keepali
 @pytest.mark.asyncio
 async def test_stream_malformed_frame_raises_invalid_response() -> None:
     """坏帧是协议错误不是噪声:JSON 解析失败即 invalid_response,静默跳过会吞掉真回答。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"data: not-json\n\ndata: [DONE]\n\n")
 
@@ -486,6 +490,7 @@ async def test_max_tokens_falls_back_to_profile() -> None:
 @pytest.mark.asyncio
 async def test_stream_http_error_before_first_byte() -> None:
     """SSE 连上就 429 也算「首字节前」:状态码进错误对象,降级判定拿得到 error_type。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(429, json={"error": {"message": "rate limited"}})
 
@@ -557,6 +562,7 @@ async def test_chat_timeout_maps_to_retryable_timeout_error() -> None:
 @pytest.mark.asyncio
 async def test_invalid_json_and_missing_choices_raise_invalid_response() -> None:
     """非 JSON 响应与空 choices 都按 invalid_response:HTML 错误页不能被当成回答。"""
+
     def bad_json(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"<html>oops</html>")
 
@@ -611,6 +617,7 @@ def test_reasoning_key_table_maps_every_vendor_field(field: str) -> None:
 )
 def test_finish_reason_mapping(raw: object, has_tools: bool, expected: str) -> None:
     """词表收敛 + 兜底:未登记值折 stop;省略 finish_reason 时按有无 tool_calls 推断(§2.1)。"""
+
     def handler(request: httpx.Request) -> httpx.Response:
         message: dict[str, object] = {"content": "x"}
         if has_tools:

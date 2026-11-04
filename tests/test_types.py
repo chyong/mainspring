@@ -209,6 +209,7 @@ def test_run_context_generic_deps() -> None:
     """RunContext 的 deps 是泛型透传:同一对象原样到达指令函数与工具,
     框架不复制、不代理。
     """
+
     class Deps:
         pass
 

@@ -189,6 +189,7 @@ async def test_agents_as_tools_isolates_context_and_returns_clean_conclusion() -
     """agent_as_tool 的上下文隔离:专家子 agent 只看到自己的工具面,拿不到父 agent 的
     委托工具——嵌套若互相暴露会形成工具环,委托深度也失控。
     """
+
     @tool
     def expert_tool() -> str:
         """专家私有工具"""
@@ -276,6 +277,7 @@ async def test_workflow_cycle_guard_raises() -> None:
     """步数上限兜底图死循环:超限报 WorkflowError 而不是挂死——
     图是用户拼的,框架必须假设它会转圈。
     """
+
     def bump(state: dict[str, Any]) -> int:
         state["n"] = state.get("n", 0) + 1
         return state["n"]
@@ -301,6 +303,7 @@ async def test_parallel_branch_failure_is_wrapped() -> None:
     """分支异常包装成 WorkflowError(带分支名)上抛:不让裸异常穿透 fan-out 边界,
     否则调用方无法区分「哪一路、什么层面」失败。
     """
+
     def boom(state: dict[str, Any]) -> None:
         raise RuntimeError("branch boom")
 

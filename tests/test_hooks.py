@@ -133,6 +133,7 @@ async def test_pipeline_first_require_approval_wins_reason() -> None:
 
 async def test_pipeline_empty_and_post_observer_is_passive() -> None:
     """空管道零行为;post 是观察者:返回值丢弃、异常吞掉,不得影响执行方。"""
+
     class BrokenPostHook(RecordingHook):
         async def post_tool_use(
             self, call: ToolCall, result: ToolResult, ctx: RunContext[Any]
