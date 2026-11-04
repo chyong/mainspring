@@ -1296,12 +1296,12 @@ def _build_prompt(system: str, conversation: list[Message]) -> list[Message]:
 
 
 async def _build_system(agent: Agent, ctx: RunContext[Any]) -> str:
-    """system 常量区 = instructions + 各 skill.resolve 片段(按声明序,落尾部)。"""
+    """system 常量区 = instructions + 各 source.resolve 片段(按声明序,落尾部)。"""
     base = agent.instructions
     text = base(ctx) if callable(base) else base
     fragments: list[str] = []
-    for skill in agent.skills:
-        fragments.extend(await skill.resolve(ctx))
+    for source in agent.system_sources:
+        fragments.extend(await source.resolve(ctx))
     parts = [part for part in [text, *fragments] if part]
     return "\n\n".join(parts)
 

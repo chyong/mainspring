@@ -34,7 +34,7 @@ MODULE_SUMMARY: dict[str, str] = {
     "errors": "异常层级与错误分类表(可重试 / 可降级)",
     "model": "ChatModel 抽象、模型设置、Provider 注册与包装器(降级 / 限流 / 测试替身)",
     "tool": "@tool 装饰器、工具注册表与统一执行管道",
-    "agent": "Agent 声明面与 SkillSource 装配点",
+    "agent": "Agent 声明面与 SystemFragmentSource 装配点",
     "runner": "Runner 执行循环、终止条件与 HITL 恢复入口",
     "session": "会话存储 Protocol、内存后端与 RunCheckpoint",
     "tokens": "token 计数器(字符估算 / tiktoken)",

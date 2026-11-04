@@ -11,7 +11,7 @@
 ④ 会话契约:历史 append-only 累积、session 内 run 互斥(SessionBusy)、
    run 失败后释放 session 并保留失败前的消息。
 
-覆盖:循环组装(instructions / skills / session 历史 / 工具 spec)、RunEvent 全链、
+覆盖:循环组装(instructions / system_sources / session 历史 / 工具 spec)、RunEvent 全链、
 工具回填不炸 run、max_turns 优雅终态、流式与非流式结果一致、SessionBusy、
 run_failed 与 Session 释放、MemoryCheckpoint 默认装配。
 """
@@ -21,7 +21,7 @@ import json
 from collections.abc import AsyncIterator
 
 import pytest
-from mainspring.agent import Agent, SkillSource, StaticSkill
+from mainspring.agent import Agent, StaticSkill, SystemFragmentSource
 from mainspring.errors import ModelAPIError, SessionBusy, UnsupportedCapability
 from mainspring.model import (
     ChatModel,
@@ -87,7 +87,7 @@ def _agent(
     *,
     instructions: str = "你是一个助手",
     tools: list[Tool] | None = None,
-    skills: list[SkillSource] | None = None,
+    sources: list[SystemFragmentSource] | None = None,
     max_turns: int = 20,
 ) -> Agent:
     return Agent(
@@ -96,7 +96,7 @@ def _agent(
         model=model,
         model_settings=ModelSettings(temperature=0.2),
         tools=tools or [],
-        skills=skills or [],
+        system_sources=sources or [],
         max_turns=max_turns,
     )
 
@@ -166,7 +166,7 @@ async def test_run_assembles_system_history_and_tools() -> None:
         instructions=instructions,
         model=model,
         tools=[tool(echo)],
-        skills=[StaticSkill(name="skill-1", text="技能片段")],
+        system_sources=[StaticSkill(name="skill-1", text="技能片段")],
     )
     session = runner.session("s1")
     await session.append([Message(id="old-1", role="user", content="旧消息")])

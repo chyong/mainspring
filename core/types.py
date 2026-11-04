@@ -26,7 +26,8 @@ pydantic BaseModel,序列化与校验交给 pydantic,不另设 DTO 层。
 注意:
 - session 序列化落库后补字段即数据迁移,字段务必一次定对。
 - 工具三件套整组归本模块(六轮终审);tool.py 只留 @tool / ToolRegistry / 执行管道。
-- SkillSource 留 agent.py(与唯一消费方 Agent.skills 同住更内聚,见 §2.10)。
+- SystemFragmentSource(T7-1 正名,原 SkillSource)留 agent.py(与唯一消费方
+  Agent.system_sources 同住更内聚,见 §2.10)。
 - Message.id 赋值纪律:Runner 在消息进入落库路径前必须赋 id;id=None 照写不去重(见 §2.1 / §2.9)。
 """
 

@@ -8,7 +8,7 @@
     对话历史**,记忆完全来自注入。
 
 这正是 ADR-002「记忆不进 core、复用现成装配点」的形态:写入走 Tool,召回走
-SkillSource,core 一行未改。
+SystemFragmentSource(T7-1 正名,原 SkillSource),core 装配点零新增。
 
 运行(零 API 成本,回放已提交的真实模型响应):
     uv run python examples/memory_demo.py                 # 默认 replay
@@ -107,7 +107,7 @@ def _recall_agent(model: ChatModel, backend: InMemoryBackend) -> Agent:
             "回答时优先依据这些记忆,并在用到时自然提及。"
         ),
         model=model,
-        skills=[MemorySkill(backend)],
+        system_sources=[MemorySkill(backend)],
         max_turns=4,
     )
 

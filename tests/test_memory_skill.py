@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from mainspring.agent import Agent, SkillSource, StaticSkill
+from mainspring.agent import Agent, StaticSkill, SystemFragmentSource
 from mainspring.context import ContextPolicy
 from mainspring.model import ModelProfile, TestModel
 from mainspring.runner import RunConfig, Runner
@@ -31,9 +31,9 @@ async def _backend_with(*contents: str) -> InMemoryBackend:
     return backend
 
 
-async def test_memory_skill_satisfies_skillsource_protocol() -> None:
+async def test_memory_skill_satisfies_fragment_source_protocol() -> None:
     skill = MemorySkill(InMemoryBackend())
-    assert isinstance(skill, SkillSource)  # runtime_checkable Protocol
+    assert isinstance(skill, SystemFragmentSource)  # runtime_checkable Protocol
     assert skill.name == "memory"
 
 
@@ -49,7 +49,7 @@ async def test_resolve_formats_hits_as_bullets_in_backend_order() -> None:
 
 
 async def test_resolve_returns_empty_on_zero_hits_or_blank_backend() -> None:
-    """零命中 / 空库 → 返回 [](不注入,不是错误)——SkillSource 契约原文语义。"""
+    """零命中 / 空库 → 返回 [](不注入,不是错误)——SystemFragmentSource 契约原文语义。"""
     assert await MemorySkill(InMemoryBackend()).resolve(_ctx()) == []
 
     backend = await _backend_with("用户偏好深色主题")
@@ -125,7 +125,7 @@ class ListSink:
 
 async def test_memory_fragment_lands_in_system_and_survives_compaction() -> None:
     """集成(keep_system 口径):压缩真实发生的前提下,每步请求的 system 都带着记忆
-    片段;system 常量区按 instructions → skills 声明序拼接,记忆片段落尾部。"""
+    片段;system 常量区按 instructions → system_sources 声明序拼接,记忆片段落尾部。"""
     backend = await _backend_with("用户偏好深色主题")
     # 单轮会话压不出事件(轮次单元 = user 或 assistant+tools 组,keep_turns=2 时
     # 切点落在 0、无旧内容可摘要)——6 轮工具交换保证第 2 轮后既有超阈又有旧轮次
@@ -153,7 +153,7 @@ async def test_memory_fragment_lands_in_system_and_survives_compaction() -> None
         instructions="必须用中文回答",
         model=model,
         tools=[dump],
-        skills=[StaticSkill(name="rule", text="静态规则"), MemorySkill(backend)],
+        system_sources=[StaticSkill(name="rule", text="静态规则"), MemorySkill(backend)],
         context_policy=ContextPolicy(compact_threshold=0.8, keep_recent_turns=2),
     )
 
@@ -170,4 +170,4 @@ async def test_memory_fragment_lands_in_system_and_survives_compaction() -> None
     content = model.last_call.messages[0].content
     positions = [content.find(marker) for marker in ["必须用中文回答", "静态规则", HEADER]]
     assert -1 not in positions
-    assert positions == sorted(positions)  # 声明序:instructions → skills 按声明序落尾部
+    assert positions == sorted(positions)  # 声明序:instructions → system_sources 按声明序落尾部

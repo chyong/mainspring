@@ -10,10 +10,12 @@
   快照;子模块符号经顶层签名合法引用(Runner.run 引 Session、TracingSink.emit 引 RunEvent 等),
   不占顶层预算。
 
-顶层 20 符号定稿清单(2026-10-30 三轮复审,T1-x 落地对应符号时逐个填入 EXPECTED_TOP_LEVEL):
+顶层 20 符号定稿清单(2026-10-30 三轮复审;T7-1 正名 SkillSource → SystemFragmentSource,
+T1-x 落地对应符号时逐个填入 EXPECTED_TOP_LEVEL):
     Agent / Runner / RunConfig / RunContext / RunResult / Message / Part / TextPart /
     ImagePart / Usage / ToolCall / ToolResult / tool(装饰器) / ModelSettings /
-    HookVerdict / ChatModel / SessionStore / TracingSink / SkillSource / StaticSkill
+    HookVerdict / ChatModel / SessionStore / TracingSink / SystemFragmentSource /
+    StaticSkill
     (TestModel、ToolSpec、Provider、ModelProfile、RunEvent、ContextPolicy、ConsoleSink、
      MemoryStore 与异常类退子模块重导出,不占顶层预算)
 """
@@ -96,7 +98,7 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
     ],
     "agent": [
         "Agent",
-        "SkillSource",
+        "SystemFragmentSource",
         "StaticSkill",
     ],
     "runner": [
@@ -229,7 +231,7 @@ EXPECTED_TOP_LEVEL: list[str] = [
     "ChatModel",
     "SessionStore",
     "TracingSink",
-    "SkillSource",
+    "SystemFragmentSource",
     "StaticSkill",
     "Agent",
     "tool",

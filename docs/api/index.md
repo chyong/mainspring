@@ -6,7 +6,7 @@
 
 | 模块 | 内容 | 公开符号数 |
 |---|---|---|
-| [`mainspring.agent`](agent.md) | Agent 声明面与 SkillSource 装配点 | 3 |
+| [`mainspring.agent`](agent.md) | Agent 声明面与 SystemFragmentSource 装配点 | 3 |
 | [`mainspring.config`](config.md) | yaml 配置装载与 Agent / Runner 装配 | 18 |
 | [`mainspring.context`](context.md) | 上下文压缩策略与实现 | 4 |
 | [`mainspring.errors`](errors.md) | 异常层级与错误分类表(可重试 / 可降级) | 11 |

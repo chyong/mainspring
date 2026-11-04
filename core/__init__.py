@@ -13,7 +13,7 @@ M0 已落地(2026-10-30):核心模块按下述归属填充完毕,词汇表 / 模
     model.py     ChatModel 抽象 + ModelSettings + RetryPolicy + Provider/ModelProfile +
                  Fallback/TestModel(T1-2 / T1-3 / T2-8 / T2-9 / T3-3)
     tool.py      @tool / ToolRegistry / 执行管道(三件套归 types.py)(T1-5)
-    agent.py     Agent 声明 + SkillSource / StaticSkill 装配点(T1-6)
+    agent.py     Agent 声明 + SystemFragmentSource / StaticSkill 装配点(T1-6;T7-1 正名)
     runner.py    运行循环 + 终止条件 + resume / approve / deny(T1-6 / T2-7)
     session.py   Session / SessionStore Protocol + MemoryStore + RunCheckpoint Protocol
                  (T1-7 / T2-6;RunSnapshot 本体归 types.py)
@@ -33,7 +33,7 @@ __version__ = "0.1.0"
 #   第二层:顶层重导出(本 __all__)≤ 20 个精选符号,定稿清单见测试 docstring,T1-x 逐卡填入。
 # 限 20 的意图:顶层命名空间是框架给人的第一印象,超预算会诱导用户绕过门面直挖子模块;
 #   新符号进顶层须先证明不可替代,否则留在子模块。
-from .agent import Agent, SkillSource, StaticSkill
+from .agent import Agent, StaticSkill, SystemFragmentSource
 from .model import ChatModel, ModelSettings
 from .runner import RunConfig, Runner, RunResult
 from .session import SessionStore
@@ -64,8 +64,8 @@ __all__ = [
     "RunResult",
     "Runner",
     "SessionStore",
-    "SkillSource",
     "StaticSkill",
+    "SystemFragmentSource",
     "TextPart",
     "ToolCall",
     "ToolResult",
