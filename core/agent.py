@@ -89,7 +89,12 @@ class Agent(BaseModel):
     model: ChatModel
     model_settings: ModelSettings | None = None  # temperature 等的唯一声明位
     tools: list[Tool] = []
-    system_sources: list[SystemFragmentSource] = []  # T7-1 正名(原 skills):system 常量区片段源
+    # T7-1 正名(原 skills)。机制字段:注解 = 契约(SystemFragmentSource),不为领域设
+    # 专属字段,领域靠实现该协议的包装类进场——StaticSkill(skill,core)/ MemoryRecall
+    # (memory,extras/mainspring-memory)/ 任意自定义类(有 name + resolve 即可,鸭子
+    # 类型零注册)。run 开始时各 source 求值一次,片段按声明序注入 system 常量区尾部,
+    # 享受 keep_system 永不压缩。
+    system_sources: list[SystemFragmentSource] = []
     hooks: list[Hook] = []  # T2-1:T2 工具级策略的唯一声明位(新增 Hook 不改循环体)
     allowed_tools: list[str] | None = None  # T2-2 白名单:精确名 + 通配符,None = 不启用
     guardrails: list[Guardrail] = []  # T2-3 输入 / 输出护栏(与主循环并行 fail-fast)
