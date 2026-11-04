@@ -1,6 +1,6 @@
 """mainspring-memory 存储层(T6-1):数据模型 + MemoryBackend 抽象 + 两个后端。
 
-ADR-002:记忆不进 core,以外挂交付;召回装配(MemorySkill)见 skill.py。
+ADR-002:记忆不进 core,以外挂交付;召回装配(MemoryRecall)见 recall.py。
 
     MemoryScope     记忆命名空间:agent_id + user_id 二元组
     MemoryRecord    一条长期记忆:id / scope / content / metadata / created_at / updated_at

@@ -1,4 +1,5 @@
-"""T6-2:记忆召回装配——MemorySkill 注入 system 常量区,压缩之下永不丢失。
+"""T6-2:记忆召回装配——MemoryRecall(T7-2 正名,原 MemorySkill)注入 system 常量区,
+压缩之下永不丢失。
 
 单元线:协议满足 / 片段格式 / 零命中不注入 / k 与单条截断 / scope·query 动态求值。
 集成线(压缩用例口径):压缩确实发生的前提下,每一步模型请求的 system 都带着记忆
@@ -15,7 +16,7 @@ from mainspring.model import ModelProfile, TestModel
 from mainspring.runner import RunConfig, Runner
 from mainspring.tool import tool
 from mainspring.types import Message, ModelResponse, RunContext, ToolCall, Usage
-from mainspring_memory import InMemoryBackend, MemoryRecord, MemoryScope, MemorySkill
+from mainspring_memory import InMemoryBackend, MemoryRecall, MemoryRecord, MemoryScope
 
 HEADER = "以下是关于当前用户的长期记忆,供回答时参考:"
 
@@ -31,10 +32,10 @@ async def _backend_with(*contents: str) -> InMemoryBackend:
     return backend
 
 
-async def test_memory_skill_satisfies_fragment_source_protocol() -> None:
-    skill = MemorySkill(InMemoryBackend())
-    assert isinstance(skill, SystemFragmentSource)  # runtime_checkable Protocol
-    assert skill.name == "memory"
+async def test_memory_recall_satisfies_fragment_source_protocol() -> None:
+    recall = MemoryRecall(InMemoryBackend())
+    assert isinstance(recall, SystemFragmentSource)  # runtime_checkable Protocol
+    assert recall.name == "memory"
 
 
 async def test_resolve_formats_hits_as_bullets_in_backend_order() -> None:
@@ -43,17 +44,17 @@ async def test_resolve_formats_hits_as_bullets_in_backend_order() -> None:
     await backend.add(MemoryRecord(content="早的偏好", id="old", updated_at=1.0))
     await backend.add(MemoryRecord(content="新的偏好", id="new", updated_at=2.0))
 
-    fragments = await MemorySkill(backend).resolve(_ctx())
+    fragments = await MemoryRecall(backend).resolve(_ctx())
 
     assert fragments == [f"{HEADER}\n- 新的偏好\n- 早的偏好"]
 
 
 async def test_resolve_returns_empty_on_zero_hits_or_blank_backend() -> None:
     """零命中 / 空库 → 返回 [](不注入,不是错误)——SystemFragmentSource 契约原文语义。"""
-    assert await MemorySkill(InMemoryBackend()).resolve(_ctx()) == []
+    assert await MemoryRecall(InMemoryBackend()).resolve(_ctx()) == []
 
     backend = await _backend_with("用户偏好深色主题")
-    assert await MemorySkill(backend, query="不存在的词").resolve(_ctx()) == []
+    assert await MemoryRecall(backend, query="不存在的词").resolve(_ctx()) == []
 
 
 async def test_k_and_max_chars_bound_the_injection() -> None:
@@ -62,7 +63,7 @@ async def test_k_and_max_chars_bound_the_injection() -> None:
     for index in range(7):
         await backend.add(MemoryRecord(content=f"记忆{index} " * 200, updated_at=float(index)))
 
-    fragments = await MemorySkill(backend, k=3, max_chars=100).resolve(_ctx())
+    fragments = await MemoryRecall(backend, k=3, max_chars=100).resolve(_ctx())
     lines = fragments[0].splitlines()
 
     assert len(lines) == 4  # header + 3 条(k 截断,只留最近的)
@@ -87,12 +88,12 @@ async def test_dynamic_scope_and_query_read_from_deps() -> None:
         MemoryRecord(content="别家的记忆", scope=MemoryScope(agent_id="a", user_id="u2"))
     )
 
-    skill = MemorySkill(
+    recall = MemoryRecall(
         backend,
         scope=lambda ctx: MemoryScope(agent_id="a", user_id=ctx.deps.user_id),
         query=_async_query,
     )
-    fragments = await skill.resolve(_ctx(Tenant()))
+    fragments = await recall.resolve(_ctx(Tenant()))
 
     assert "用户喜欢深色主题" in fragments[0]
     assert "别家的记忆" not in fragments[0]
@@ -153,7 +154,7 @@ async def test_memory_fragment_lands_in_system_and_survives_compaction() -> None
         instructions="必须用中文回答",
         model=model,
         tools=[dump],
-        system_sources=[StaticSkill(name="rule", text="静态规则"), MemorySkill(backend)],
+        system_sources=[StaticSkill(name="rule", text="静态规则"), MemoryRecall(backend)],
         context_policy=ContextPolicy(compact_threshold=0.8, keep_recent_turns=2),
     )
 

@@ -38,5 +38,5 @@ graph TD
 ## 装配入口
 
 `core/config.py` 把 yaml 变成对象:`build_agent` / `build_runner` / `build_store` / `build_sink` /
-`build_run_config`。代码里的对象(工具、Hook、护栏、SkillSource)不走 yaml,由装配器注入——
+`build_run_config`。代码里的对象(工具、Hook、护栏、SystemFragmentSource)不走 yaml,由装配器注入——
 这是「配置切换层」与「运行时声明」的边界。

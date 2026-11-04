@@ -103,7 +103,7 @@ async def test_search_matches_chinese_by_character_and_ascii_case_insensitively(
 
 
 async def test_empty_query_degrades_to_most_recent_k(backend: MemoryBackend) -> None:
-    """空 / 空白查询 = 该 scope 最近 k 条(MemorySkill 零上下文可召回的兜底)。"""
+    """空 / 空白查询 = 该 scope 最近 k 条(MemoryRecall 零上下文可召回的兜底)。"""
     scope = MemoryScope()
     await backend.add(_record("最早", id="m1", updated_at=1.0))
     await backend.add(_record("其次", id="m2", updated_at=2.0))

@@ -1,12 +1,12 @@
 # 长期记忆:写入 + 跨会话召回(T6-3)
 
 同一个人,两次完全独立的 run(各自新 session、互不见对方的对话历史):第一次用户
-报偏好,agent 调用 `remember` 工具显式写入记忆库;第二次换全新 session,`MemorySkill`
+报偏好,agent 调用 `remember` 工具显式写入记忆库;第二次换全新 session,`MemoryRecall`
 在 run 开始时检索记忆库、把已知偏好注入 system 常量区,agent 直接答出偏好——它没查
 任何工具,也没有任何上下文可顺延,记忆完全来自注入。
 
-这就是 ADR-002「记忆不进 core」的落地形态:写入走 Tool,召回走 SkillSource,core
-一行未改;`mainspring-memory` 外挂可整体移除。
+这就是 ADR-002「记忆不进 core」的落地形态:写入走 Tool,召回走 SystemFragmentSource
+(M6 正名,原 SkillSource),core 装配点零新增;`mainspring-memory` 外挂可整体移除。
 
 脚本:[memory_demo.py](memory_demo.py) · 夹具:[fixtures/memory_demo.json](fixtures/memory_demo.json)
 
@@ -59,14 +59,14 @@ agent = Agent(
 )
 ```
 
-召回侧:`MemorySkill` 实现 core 的 `SkillSource`——run 开始时 `_build_system` 对每个
-skill 求值一次,片段落 system 常量区尾部,享受 keep_system 永不压缩;零命中返回
+召回侧:`MemoryRecall` 实现 core 的 `SystemFragmentSource`——run 开始时 `_build_system`
+对每个 source 求值一次,片段落 system 常量区尾部,享受 keep_system 永不压缩;零命中返回
 `[]`,不注入也不报错:
 
 ```python
 agent = Agent(
     ...,
-    skills=[MemorySkill(backend)],             # run 开始时检索注入 system
+    system_sources=[MemoryRecall(backend)],    # run 开始时检索注入 system
 )
 ```
 
@@ -76,7 +76,7 @@ agent = Agent(
 ## 复用为脚手架
 
 1. `InMemoryBackend` 换 `SqliteBackend("memory.db")`:记忆落盘,跨进程、跨重启存活;
-2. 多租户给 `MemorySkill(scope=...)` 与 `build_memory_tools(scope=...)` 传同一命名
+2. 多租户给 `MemoryRecall(scope=...)` 与 `build_memory_tools(scope=...)` 传同一命名
    空间(静态 `MemoryScope`,或按 `ctx.deps` 动态求值的回调);
 3. 生产上把 `remember` 加进 `allowed_tools` 白名单时想清楚:写记忆是低危但**可累积**
    的动作,更严格的用法是配审计 Hook 记录每次写入。

@@ -3,7 +3,7 @@
 场景拆成两次独立 run(各自新 session,后端同一份记忆库):
 
     run 1(写入):用户告诉 agent 自己的偏好,agent 调用 remember 工具显式存入;
-    run 2(召回):换一个全新 session,MemorySkill 在 run 开始时检索记忆库、把已知
+    run 2(召回):换一个全新 session,MemoryRecall 在 run 开始时检索记忆库、把已知
     偏好注入 system 常量区,agent 直接答出偏好——**它没有查任何工具,也没有任何
     对话历史**,记忆完全来自注入。
 
@@ -37,7 +37,7 @@ from mainspring.testing import (
     save_fixture,
 )
 from mainspring.types import RunEvent
-from mainspring_memory import InMemoryBackend, MemoryScope, MemorySkill, build_memory_tools
+from mainspring_memory import InMemoryBackend, MemoryRecall, MemoryScope, build_memory_tools
 
 PROVIDER = "ollama"
 MODEL = "qwen3:14b"
@@ -99,7 +99,7 @@ def _write_agent(model: ChatModel, backend: InMemoryBackend) -> Agent:
 
 
 def _recall_agent(model: ChatModel, backend: InMemoryBackend) -> Agent:
-    """run 2:只有召回通道。MemorySkill 在 run 开始时检索注入,无工具、无历史。"""
+    """run 2:只有召回通道。MemoryRecall 在 run 开始时检索注入,无工具、无历史。"""
     return Agent(
         name="memory-recall",
         instructions=(
@@ -107,7 +107,7 @@ def _recall_agent(model: ChatModel, backend: InMemoryBackend) -> Agent:
             "回答时优先依据这些记忆,并在用到时自然提及。"
         ),
         model=model,
-        system_sources=[MemorySkill(backend)],
+        system_sources=[MemoryRecall(backend)],
         max_turns=4,
     )
 

@@ -175,7 +175,7 @@ class ContextSection(BaseModel):
 
 
 class AgentConfig(BaseModel):
-    """Agent 中可配置的声明部分;工具 / skills 是运行时对象,由代码注入。"""
+    """Agent 中可配置的声明部分;工具 / system_sources 是运行时对象,由代码注入。"""
 
     model_config = ConfigDict(extra="forbid")
 

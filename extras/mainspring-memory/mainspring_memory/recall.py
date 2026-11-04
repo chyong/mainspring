@@ -1,8 +1,12 @@
-"""mainspring-memory 召回装配(T6-2):MemorySkill,core SkillSource 的记忆实现。
+"""mainspring-memory 召回装配(T6-2;T7-2 正名 MemorySkill → MemoryRecall):
+core SystemFragmentSource 的记忆领域包装。
 
-core 零改动的关键:召回天然就是 SkillSource 的形态——run 开始时 `_build_system` 对每个
-skill 求值一次,片段落 system 常量区尾部、按声明序拼接,随之享受 keep_system 永不压缩
-(core/context.py policy.keep_system)。写入路径见 tools.py(T6-3)。
+core 零改动的关键:召回天然就是「system 片段源」的形态——run 开始时 `_build_system`
+对每个 source 求值一次,片段落 system 常量区尾部、按声明序拼接,随之享受 keep_system
+永不压缩(core/context.py policy.keep_system)。写入路径见 tools.py(T6-3)。
+
+命名纪律(ADR-005 修订决议):机制名(SystemFragmentSource)讲机制,领域包装类名
+讲领域——记忆不是 skill,类名不带「Skill」后缀。
 
 query 来源的契约:
 
@@ -24,7 +28,7 @@ from mainspring.types import RunContext
 
 from .backend import MemoryBackend, MemoryScope
 
-__all__ = ["MemorySkill"]
+__all__ = ["MemoryRecall"]
 
 DEFAULT_K = 5
 DEFAULT_MAX_CHARS = 500
@@ -54,10 +58,10 @@ async def _resolve_value(
     return value  # type: ignore[no-any-return]
 
 
-class MemorySkill:
-    """SkillSource 的记忆实现:resolve(ctx) 时检索记忆库,注入 system 常量区。
+class MemoryRecall:
+    """SystemFragmentSource 的记忆领域包装:resolve(ctx) 时检索记忆库,注入 system 常量区。
 
-    契约(对齐 SkillSource 原文):零命中返回 `[]`(不注入,不是错误);命中时返回
+    契约(对齐 SystemFragmentSource 原文):零命中返回 `[]`(不注入,不是错误);命中时返回
     一个片段——首行 header,之后每条记忆一个 `- ` 行(按后端排序,即相关度 / 时间
     倒序);单条 content 折叠空白后截断到 max_chars,防止长记忆吃穿 system 预算。
     注入量结构性上界 = k x (max_chars + 列表开销),k=5、max_chars=500 是默认护栏,
