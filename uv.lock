@@ -12,6 +12,7 @@ members = [
     "mainspring-mcp",
     "mainspring-memory",
     "mainspring-otel",
+    "mainspring-sandbox",
     "mainspring-session-postgres",
     "mainspring-session-redis",
     "mainspring-session-sqlite",
@@ -893,6 +894,7 @@ dev = [
     { name = "mainspring-mcp" },
     { name = "mainspring-memory" },
     { name = "mainspring-otel" },
+    { name = "mainspring-sandbox" },
     { name = "mainspring-session-postgres" },
     { name = "mainspring-session-redis" },
     { name = "mainspring-session-sqlite" },
@@ -924,6 +926,7 @@ dev = [
     { name = "mainspring-mcp", editable = "extras/mainspring-mcp" },
     { name = "mainspring-memory", editable = "extras/mainspring-memory" },
     { name = "mainspring-otel", editable = "extras/mainspring-otel" },
+    { name = "mainspring-sandbox", editable = "extras/mainspring-sandbox" },
     { name = "mainspring-session-postgres", editable = "extras/mainspring-session-postgres" },
     { name = "mainspring-session-redis", editable = "extras/mainspring-session-redis" },
     { name = "mainspring-session-sqlite", editable = "extras/mainspring-session-sqlite" },
@@ -981,6 +984,17 @@ requires-dist = [
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.27,<2" },
     { name = "opentelemetry-sdk", specifier = ">=1.27,<2" },
 ]
+
+[[package]]
+name = "mainspring-sandbox"
+version = "0.1.0"
+source = { editable = "extras/mainspring-sandbox" }
+dependencies = [
+    { name = "mainspring" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "mainspring", editable = "." }]
 
 [[package]]
 name = "mainspring-session-postgres"
