@@ -8,22 +8,24 @@
   core「超时只是放弃等待」已知限制的直接补齐;terminate 后仍有残留则升级 kill;
 - `_live_workers` 是进程观测面:契约用例靠它断言「超时后无残留 worker」;
 - 跨进程序列化边界:参数与返回值必须可 JSON 序列化;函数本身必须可 pickle
-  (模块级函数),闭包 / lambda / 异步函数在**注册期**显式报错,不拖到执行时才炸。
+  (模块顶层函数)——闭包 / lambda / 异步函数在**注册期**用 `__qualname__` 静态判定
+  显式报错(装饰期名字尚未绑定,试 pickle 会误报);pickle 序列化留到调用期,真正的
+  导入考验由 worker 侧 unpickle 把关,失败有错误帧兜底,不拖到静默出错。
 """
 
 from __future__ import annotations
 
-import base64
 import functools
 import inspect
 import json
 import os
-import pickle
 import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
 from typing import Any, TypeVar
+
+from mainspring.tool import Tool
 
 from .errors import SandboxError
 from .policy import SandboxPolicy
@@ -54,29 +56,49 @@ _BASE_ENV_KEYS_WIN = (
 def sandboxed(policy: SandboxPolicy) -> Callable[[F], F]:
     """把同步函数包装成「受限 worker 子进程执行、同签名」的沙箱工具实现。
 
-    装饰器叠放顺序定死:`@sandboxed(policy)` 在 `@tool` **之外**,包装的是原函数
-    而不是 Tool 实例——core 的注册表 / Hook / 审批管道只见一个普通同步 Callable,
-    零感知,零改 core。
+    装饰器叠放顺序定死:`@tool` 在上(外层)、`@sandboxed(policy)` 在下(内层)——
+    装饰器从下往上应用,`@sandboxed` 必须拿到**原函数**而不是 Tool 实例(写反注册期
+    显式报错);core 的注册表 / Hook / 审批管道只见一个普通同步 Callable,零感知,
+    零改 core。
+
+    跨进程定位原函数的方式是「qualname 坐标 + 装饰链解包」而非 pickle:worker 侧
+    导入(或重放)函数所属模块,按 `__qualname__` 取属性,再沿 `Tool.func` 与
+    `__wrapped__` 解包回原函数。为什么不用 pickle:装饰器执行时名字往往尚未绑定
+    (`@tool` 还会把名字顶成 Tool 实例),按引用 pickle 会报「not the same object」;
+    qualname 是代码的静态属性,配合装饰链解包,顶层函数式与装饰器式写法全形态覆盖。
 
     注册期显式报错的三种情况(与 `_build_params_model` 缺注解同哲学:装配即失败,
     不拖到执行时):
-    1. 异步函数:子进程模型天然同步,异步工具请勿入沙箱;
-    2. 不可 pickle(闭包 / lambda / 局部函数):worker 无法按引用导入;
-    3. 执行期才发现的返回值不可 JSON 序列化,worker 以错误帧回传(无法静态预检)。
+    1. Tool 实例(叠放顺序反了);
+    2. 异步函数:子进程模型天然同步,异步工具请勿入沙箱;
+    3. 闭包 / lambda / 局部函数(`__qualname__` 静态判定):worker 无法按坐标取到;
+    4. 交互式环境(__main__ 无源文件):worker 无法重放模块。
+    执行期才发现的返回值不可 JSON 序列化,worker 以错误帧回传(无法静态预检)。
     """
 
     def decorate(func: F) -> F:
+        if isinstance(func, Tool):
+            raise SandboxError(
+                "叠放顺序反了:@sandboxed 必须叠在 @tool 内层"
+                "(先包装原函数,再由 @tool 变成 Tool);写法:@tool 在上、@sandboxed 在下"
+            )
         if inspect.iscoroutinefunction(func) or inspect.isasyncgenfunction(func):
             raise SandboxError(
                 f"工具 {func.__name__} 是异步函数,沙箱仅支持同步函数(worker 子进程模型天然同步)"
             )
-        try:
-            payload = pickle.dumps(func)  # 引用 pickle:模块级函数可过,闭包即红
-        except (pickle.PicklingError, TypeError, AttributeError) as exc:
+        # 闭包 / lambda 用 __qualname__ 静态判定:坐标机制要求函数是模块顶层定义
+        qualname = getattr(func, "__qualname__", "")
+        if "<locals>" in qualname or "<lambda>" in qualname:
             raise SandboxError(
-                f"工具 {func.__name__} 不可进入沙箱:函数必须可 pickle"
-                "(请使用模块级函数,闭包 / lambda 不支持):{exc}".format(exc=exc)
-            ) from exc
+                f"工具 {func.__name__} 不可进入沙箱:函数必须定义在模块顶层"
+                "(闭包 / lambda / 局部函数无法被 worker 子进程按坐标定位)"
+            )
+        main_path = _main_module_path(func)
+        if main_path is None and func.__module__ == "__main__":
+            raise SandboxError(
+                f"工具 {func.__name__} 定义在交互式环境(__main__ 无源文件),"
+                "无法进入沙箱:请把工具放到模块文件里"
+            )
         # 注解预解析:wrapper 的 __globals__ 指向本模块,PEP 563 字符串注解在
         # functools.wraps 复制后将无法在此解析——趁还在原模块上下文里先解析成真类型,
         # 让下游 `@tool` 的 _build_params_model 拿到与原函数一致的 schema 事实源。
@@ -87,7 +109,7 @@ def sandboxed(policy: SandboxPolicy) -> Callable[[F], F]:
 
         @functools.wraps(func)
         def wrapper(**kwargs: Any) -> Any:
-            return _run_in_worker(func, policy, payload, kwargs)
+            return _run_in_worker(func, policy, kwargs, main_path)
 
         wrapper.__annotations__ = resolved_hints
         return wrapper  # type: ignore[return-value]
@@ -95,11 +117,25 @@ def sandboxed(policy: SandboxPolicy) -> Callable[[F], F]:
     return decorate
 
 
+def _main_module_path(func: Callable[..., Any]) -> str | None:
+    """`__main__` 中定义的函数:带回宿主脚本路径,worker 侧重放模块再按坐标取函数。
+
+    脚本直跑(`python app.py`)时函数 `__module__` 是 `__main__`,worker 里无法直接
+    导入——与 multiprocessing spawn 同一类问题,解法也同一纪律:worker 重放宿主脚本
+    模块(见 worker._load_main_module),装饰代码在重放中写入同名坐标。代价是宿主
+    脚本顶层必须保持 import-only(副作用收进 `if __name__ == "__main__"` 保护)。
+    """
+    if func.__module__ != "__main__":
+        return None
+    path = getattr(sys.modules.get("__main__"), "__file__", None)
+    return str(path) if path else None
+
+
 def _run_in_worker(
     func: Callable[..., Any],
     policy: SandboxPolicy,
-    payload: bytes,
     kwargs: dict[str, Any],
+    main_path: str | None,
 ) -> Any:
     """单次一进程:spawn worker → 写请求帧 → 等应答帧(墙钟)→ 超时 terminate。
 
@@ -108,9 +144,11 @@ def _run_in_worker(
     """
     request = {
         "v": 1,
-        "fn": base64.b64encode(payload).decode("ascii"),
+        "module": func.__module__,
+        "qualname": func.__qualname__,
         "args": kwargs,
         "policy": policy.model_dump(mode="json"),
+        "main_path": main_path,
     }
     proc = subprocess.Popen(  # 命令固定为当前解释器,无外部输入拼装
         [sys.executable, "-m", "mainspring_sandbox.worker"],

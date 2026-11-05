@@ -4,11 +4,11 @@
 
 1. 先 dup 出真实 stdout 作为帧通道,再把 fd 1 重定向到 stderr——工具函数里的
    print() / 日志不会再污染帧流(MCP stdio 同款纪律);
-2. unpickle 函数(触发模块导入)**先于** audit hook 安装:工具自身依赖的导入是
-   装配的一部分,不该被数据策略拦截;
-3. 资源上限(POSIX rlimit,尽力而为)在 unpickle 前生效,覆盖整个执行窗口;
-4. 「必须应答」:任何失败路径(unpickle 失败、策略违规、返回值不可序列化、
-   函数抛异常)都写一行错误帧再退出,沉默 = 宿主双向死等(F1 教训)。
+2. 按 (module, attr) 坐标定位原函数(`__main__` 先重放宿主脚本,见下),随后安装
+   audit hook——工具自身依赖的模块导入与定位属装配,不该被数据策略拦截;
+3. 资源上限(POSIX rlimit,尽力而为)在定位函数前生效,覆盖整个执行窗口;
+4. 「必须应答」:任何失败路径(定位失败、策略违规、返回值不可序列化、函数抛异常)
+   都写一行错误帧再退出,沉默 = 宿主双向死等(F1 教训)。
 
 读 / 写白名单语义(policy.py 的口径,此处是执行点):
 
@@ -21,12 +21,15 @@
 
 from __future__ import annotations
 
-import base64
+import importlib
 import json
 import os
-import pickle
+import runpy
 import sys
+import types
 from typing import Any
+
+from mainspring.tool import Tool
 
 from .errors import SandboxViolation
 
@@ -74,7 +77,7 @@ def main() -> None:
         request = json.loads(raw)
         policy = request["policy"]
         _apply_rlimits(policy)
-        func = pickle.loads(base64.b64decode(request["fn"]))
+        func = _locate_function(request)
         kwargs = request["args"]
         hook = _make_audit_hook(policy)
     except Exception as exc:
@@ -86,6 +89,54 @@ def main() -> None:
         _respond_result(frame_fd, value)
     except Exception as exc:
         _respond_error(frame_fd, type(exc).__name__, str(exc))
+
+
+# ------------------------------------------------------------------ 函数定位
+
+
+def _locate_function(request: dict[str, Any]) -> Any:
+    """按 qualname 定位原函数:`Tool.func` → `__wrapped__` 沿装饰链解包。
+
+    宿主的叠放形态决定模块属性是什么,解包链全覆盖:
+    - 函数式 `tool(sandboxed(p)(f))`:模块属性仍是原函数,一击即中;
+    - 装饰器式 `@tool @sandboxed def f`:模块属性是 Tool(func=wrapper(__wrapped__=原函数));
+    worker 侧重放与导入都发生在 audit hook 之前:工具自身代码与其依赖的导入属装配,
+    不受数据策略拦截。
+    """
+    module_name = request["module"]
+    if module_name == "__main__" and request.get("main_path"):
+        module = _load_main_module(request["main_path"])
+    else:
+        module = importlib.import_module(module_name)
+    obj: Any = module
+    for part in request["qualname"].split("."):
+        obj = getattr(obj, part)
+    if isinstance(obj, Tool):  # @tool 在外:Tool.func 是沙箱 wrapper
+        obj = obj.func
+    wrapped = getattr(obj, "__wrapped__", None)  # 沙箱 wrapper.__wrapped__ 是原函数
+    if wrapped is not None:
+        obj = wrapped
+    return obj
+
+
+def _load_main_module(path: str) -> types.ModuleType:
+    """重放宿主脚本模块并挂到 `sys.modules["__main__"]`,返回该模块。
+
+    两个纪律,都是 multiprocessing spawn 的同款问题同款解:
+
+    1. 以别名 `__sbx_main__` 执行宿主脚本(等价 spawn 的 `__mp_main__`):若直接以
+       `__main__` 名义加载,宿主的 `if __name__ == "__main__"` 保护会在 worker 里
+       成立,主流程被重复执行(递归 spawn,表现为工具调用神秘卡死);
+    2. 加载后把结果挂到 `sys.modules["__main__"]`:坐标定位与全局名字解析都走这个键。
+    代价是宿主脚本顶层必须保持 import-only(副作用收进 main guard),否则会在这里
+    被重复执行。
+    """
+    content = runpy.run_path(path, run_name="__sbx_main__")
+    module = types.ModuleType("__main__")
+    module.__dict__.update(content)
+    module.__file__ = path
+    sys.modules["__main__"] = module
+    return module
 
 
 # ------------------------------------------------------------------ 审计钩子

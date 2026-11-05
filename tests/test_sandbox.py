@@ -295,19 +295,29 @@ async def test_unserializable_return_value_returns_error_frame() -> None:
 
 
 def test_registration_rejects_lambda() -> None:
-    """注册期显式报错:lambda 不可 pickle,装配即失败,不拖到执行时。"""
-    with pytest.raises(SandboxError, match="pickle"):
+    """注册期显式报错:lambda 按 __qualname__ 静态判定,装配即失败,不拖到执行时。"""
+    with pytest.raises(SandboxError, match="模块顶层"):
         sandboxed(SandboxPolicy())(lambda x: x)
 
 
 def test_registration_rejects_closure() -> None:
-    """注册期显式报错:局部函数(闭包)不可 pickle。"""
+    """注册期显式报错:局部函数(闭包)无法被 worker 按引用导入。"""
 
     def local(x: int) -> int:
         return x
 
-    with pytest.raises(SandboxError, match="pickle"):
+    with pytest.raises(SandboxError, match="模块顶层"):
         sandboxed(SandboxPolicy())(local)
+
+
+def test_registration_rejects_tool_instance() -> None:
+    """注册期显式报错:@sandboxed 叠在 @tool 外层会收到 Tool 实例,直接拒绝。
+
+    叠放歧义钉死:装饰器从下往上应用,「@sandboxed 写在 @tool 上面」收到的就是
+    Tool 实例;正确写法是 @tool 在上、@sandboxed 在下(先包原函数,再变 Tool)。
+    """
+    with pytest.raises(SandboxError, match="叠放顺序"):
+        sandboxed(SandboxPolicy())(tool(add))
 
 
 def test_registration_rejects_async_function() -> None:
@@ -329,3 +339,41 @@ def test_sandboxed_preserves_signature_and_docstring() -> None:
     assert wrapped.spec.name == plain.spec.name
     assert wrapped.spec.description == plain.spec.description
     assert wrapped.spec.parameters == plain.spec.parameters
+
+
+def test_tool_defined_in_main_script_runs_in_sandbox(tmp_path: Path) -> None:
+    """回归:脚本直跑时工具 `__module__` 是 `__main__`,worker 需重建主模块再 unpickle。
+
+    pytest 下测试模块名不是 `__main__`,单测形态永远踩不到这个坑——必须用
+    子进程端到端复刻「python app.py 直跑」的真实使用形态(multiprocessing spawn
+    同款纪律:宿主脚本顶层 import-only,副作用收进 main guard)。
+    """
+    script = tmp_path / "host_app.py"
+    script.write_text(
+        "import sys\n"
+        "from mainspring.tool import tool\n"
+        "from mainspring.types import ToolCall\n"
+        "from mainspring_sandbox import SandboxPolicy, sandboxed\n"
+        "\n"
+        "@tool\n"
+        "@sandboxed(SandboxPolicy())\n"
+        "def double(x: int) -> int:\n"
+        '    """加倍。"""\n'
+        "    return x * 2\n"
+        "\n"
+        "async def run() -> int:\n"
+        "    result = await double.execute(\n"
+        '        ToolCall(id="c1", name="double", arguments="{\\"x\\": 21}")\n'
+        "    )\n"
+        '    return 0 if (not result.is_error and "42" in result.content) else 1\n'
+        "\n"
+        'if __name__ == "__main__":\n'
+        "    import asyncio\n"
+        "    sys.exit(asyncio.run(run()))\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(  # 用例素材:端到端跑宿主脚本,内部还会 spawn worker
+        [sys.executable, str(script)], capture_output=True, text=True, timeout=120
+    )
+
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"

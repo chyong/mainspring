@@ -41,6 +41,7 @@ nav:
       - L6 会话与观测: concepts/l6-state-observability.md
   - 专题:
       - 工具设计纪律: guides/tool-design.md
+      - 工具执行隔离: guides/tool-isolation.md
       - HITL 与审批: guides/hitl.md
       - 多模型切换与降级: guides/model-switching.md
       - 长期记忆外挂: guides/memory.md
