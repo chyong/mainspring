@@ -81,6 +81,7 @@ nav:
       - ADR-010 async-first: adr/ADR-010-async-first.md
       - ADR-011 编排与 MCP 外挂化: adr/ADR-011-orchestration-and-mcp.md
       - ADR-012 组合与异常: adr/ADR-012-composition-and-errors.md
+      - ADR-013 工具执行隔离: adr/ADR-013-tool-execution-isolation.md
 
 markdown_extensions:
   - admonition
