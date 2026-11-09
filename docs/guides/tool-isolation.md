@@ -154,3 +154,38 @@ core 对同步工具的超时是 `asyncio.wait_for(asyncio.to_thread(...))`—�
 ```bash
 uv run python examples/sandbox_demo.py
 ```
+
+## v2 路线:③ 任意代码档
+
+②档再强也是**共享宿主内核**:namespace / seccomp 收窄了系统调用面,但对真正对抗性
+代码(内核漏洞、侧信道)不构成硬件边界。跑 LLM 生成的任意代码需要独立 guest 内核:
+
+| 方案 | 隔离面 | 启动量级 | 前置条件 |
+|---|---|---|---|
+| microVM(microsandbox / Firecracker / Kata) | 独立 Linux guest 内核 + KVM | ~100–200 ms | 需 `/dev/kvm`,属部署层 |
+| gVisor(`runsc`) | 用户态内核重实现 syscall | 秒级 | 有 syscall 兼容性缺口 |
+| Docker + 严格限制 | 共享宿主内核 | 1–3 s | 三者中最弱,只防误伤 + 资源隔离 |
+
+这些都需要 Docker daemon 或 KVM,与「外挂零第三方依赖」及本机 Windows 环境冲突,
+因此**不进 `mainspring-sandbox` 默认路径**:`SandboxEngine` 只保留 `MicroVMEngine`
+规划位,**不写实现、不注册、不导出**。真正要上时走部署层,最小配置示意(v2 未实现):
+
+```yaml
+# docker-compose.sandbox.yml —— 示意,不是本仓库已交付代码
+services:
+  tool-runner:
+    image: python:3.12-slim
+    user: "65534:65534"
+    read_only: true
+    network_mode: none
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 64
+    cpus: 1.0
+    tmpfs: ["/tmp:size=100M"]
+```
+
+**真机验收:待补**——需具备 KVM / Docker 的 Linux 主机。为什么值得单独跑:②档共享
+宿主内核,对真正对抗性代码不构成硬件边界,只有 microVM 才成立;而配置写对没写对
+只能靠真机跑出来,**文档不构成验收**。在补齐之前,③档只是一条明确写下来的出口,
+不是能力承诺。
