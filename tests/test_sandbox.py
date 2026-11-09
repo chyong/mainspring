@@ -23,14 +23,19 @@ import pytest
 from mainspring.tool import tool
 from mainspring.types import ToolCall
 from mainspring_sandbox import (
+    BwrapEngine,
     SandboxEngine,
     SandboxError,
     SandboxPolicy,
+    SeatbeltEngine,
     SubprocessEngine,
     UnsupportedEngine,
     sandboxed,
 )
+from mainspring_sandbox import engine as engine_mod
 from mainspring_sandbox.engine import _live_workers
+from mainspring_sandbox.engines import bwrap as bwrap_mod
+from mainspring_sandbox.engines import seatbelt as seatbelt_mod
 
 # ------------------------------------------------------------- 模块级工具函数
 # worker 子进程靠 pickle 按引用导入本模块,这些函数必须停留在模块顶层。
@@ -472,3 +477,98 @@ def test_engine_failure_is_not_swallowed() -> None:
     wrapped = sandboxed(SandboxPolicy(), engine=_FailingEngine())(add)
     with pytest.raises(SandboxError, match="engine 故障"):
         wrapped(a=1)
+
+
+# -------------------------------- T9-2 强隔离引擎(命令拼装 + 能力守卫)
+
+
+def test_bwrap_unavailable_outside_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    """平台能力守卫:非 Linux 注册期即报错,不静默降级到用户态引擎。"""
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(UnsupportedEngine, match="需要 Linux"):
+        sandboxed(SandboxPolicy(), engine=BwrapEngine())
+
+
+def test_seatbelt_unavailable_outside_macos(monkeypatch: pytest.MonkeyPatch) -> None:
+    """平台能力守卫:非 macOS 注册期即报错。"""
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(UnsupportedEngine, match="需要 macOS"):
+        sandboxed(SandboxPolicy(), engine=SeatbeltEngine())
+
+
+def test_bwrap_command_translates_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """策略翻译:只读代码区 / 可写白名单 / 禁网 / env 白名单 / 同一 worker。"""
+    monkeypatch.setattr(bwrap_mod, "_read_roots", lambda: ("/usr", "/opt/py"))
+    monkeypatch.setenv("SANDBOX_TEST_TOKEN", "secret-value")
+    policy = SandboxPolicy(
+        paths=("/workspace",),
+        allow_network=False,
+        env_allowlist=("SANDBOX_TEST_TOKEN",),
+    )
+
+    argv = BwrapEngine().command({}, policy)
+    triples = [argv[i : i + 3] for i in range(len(argv) - 2)]
+
+    assert argv[0] == "bwrap"
+    assert ["--ro-bind", "/usr", "/usr"] in triples
+    assert ["--ro-bind", "/opt/py", "/opt/py"] in triples
+    assert ["--bind", "/workspace", "/workspace"] in triples
+    assert ["--setenv", "SANDBOX_TEST_TOKEN", "secret-value"] in triples
+    assert "--unshare-net" in argv
+    assert "--clearenv" in argv
+    assert argv[-4:] == ["--", sys.executable, "-m", "mainspring_sandbox.worker"]
+
+
+def test_bwrap_network_enabled_omits_unshare_net(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """allow_network=True 不做 net namespace 隔离;布尔策略只有全禁/全放二值。"""
+    monkeypatch.setattr(bwrap_mod, "_read_roots", lambda: ("/usr",))
+    argv = BwrapEngine().command({}, SandboxPolicy(allow_network=True))
+    assert "--unshare-net" not in argv
+
+
+def test_seatbelt_profile_translates_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Seatbelt profile:deny default + 写白名单 + 禁网,命令末尾仍是同一 worker。"""
+    monkeypatch.setattr(seatbelt_mod, "_read_roots", lambda: ("/usr/lib",))
+    policy = SandboxPolicy(paths=("/workspace",), allow_network=False)
+
+    argv = SeatbeltEngine().command({}, policy)
+    profile = argv[2]
+
+    assert argv[:2] == ["sandbox-exec", "-p"]
+    assert "(deny default)" in profile
+    assert '(subpath "/usr/lib")' in profile
+    assert '(allow file-write* (subpath "/tmp") (subpath "/private/tmp")' in profile
+    assert '(subpath "/workspace")' in profile
+    assert "(deny network*)" in profile
+    assert argv[-3:] == [sys.executable, "-m", "mainspring_sandbox.worker"]
+    opened = SeatbeltEngine().command({}, SandboxPolicy(allow_network=True))
+    assert "(allow network*)" in opened[2]
+
+
+def test_strong_engine_reuses_shared_frame_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """强隔离引擎只换启动命令:应答帧 / 观测面 / 错误收口仍走同一 `_exchange`。
+
+    mock 掉 Popen(不真起 bwrap),验证 BwrapEngine.execute 拿到 ok 帧后返回结果、
+    且不留下残留 worker——与平台是否具备 bwrap 无关,是引擎抽象的契约证明。
+    """
+
+    class _FakeProc:
+        returncode = 0
+
+        def __init__(self, command: list[str], **kwargs: Any) -> None:
+            self.command = command
+
+        def communicate(
+            self, input: bytes | None = None, timeout: float | None = None
+        ) -> tuple[bytes, bytes]:
+            assert json.loads((input or b"{}").decode("utf-8"))["v"] == 1
+            return b'{"ok": true, "result": 42}\n', b""
+
+    monkeypatch.setattr(engine_mod.subprocess, "Popen", _FakeProc)
+    result = BwrapEngine().execute(add, {"a": 1}, SandboxPolicy())
+    assert result == 42
+    assert not _live_workers

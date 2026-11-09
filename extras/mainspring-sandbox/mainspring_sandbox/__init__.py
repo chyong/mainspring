@@ -11,14 +11,17 @@ core 提供工具执行的「管控」(能不能跑 / 该不该跑),本外挂补
 
 from .decorator import sandboxed
 from .engine import SandboxEngine, SubprocessEngine
+from .engines import BwrapEngine, SeatbeltEngine
 from .errors import SandboxError, SandboxViolation, UnsupportedEngine
 from .policy import SandboxPolicy
 
 __all__ = [
+    "BwrapEngine",
     "SandboxEngine",
     "SandboxError",
     "SandboxPolicy",
     "SandboxViolation",
+    "SeatbeltEngine",
     "SubprocessEngine",
     "UnsupportedEngine",
     "sandboxed",
