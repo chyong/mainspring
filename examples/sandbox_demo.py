@@ -99,7 +99,7 @@ async def run() -> int:
     elapsed = time.perf_counter() - started
     _show("沙箱(墙钟 0.5s,任务 30s)", timed_out)
     print(f"  实际耗时 {elapsed:.2f}s 即 terminate,而非等任务跑完 30s")
-    from mainspring_sandbox.decorator import _live_workers
+    from mainspring_sandbox.engine import _live_workers
 
     print(f"  残留 worker 进程:{len(_live_workers)}(terminate 后立即清空)")
 

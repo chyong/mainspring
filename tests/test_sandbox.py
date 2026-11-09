@@ -1,9 +1,10 @@
-"""T8-1 沙箱执行外挂契约用例。
+"""T8-1 沙箱执行外挂契约用例 + T9-1 引擎抽象契约用例。
 
 口径(ADR-013):契约只守「通用子进程 + 墙钟 + terminate」最低公共线;
 prlimit / seccomp / Job Object / docker 平台强化按能力探测提供,无环境不测、
-不假装通过。本文件里的工具函数全部是**模块级**定义——worker 按引用 pickle
-导入,闭包 / lambda 进不了沙箱(这正是注册期显式报错的用例素材)。
+不假装通过。本文件里的工具函数全部是**模块级**定义——worker 按 qualname
+坐标 + 装饰链解包定位函数,闭包 / lambda 进不了沙箱(这正是注册期显式报错的
+用例素材)。ADR-014 起,这组用例同时是「引擎一致性测试集」的最低公共线。
 """
 
 from __future__ import annotations
@@ -14,13 +15,22 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from mainspring.tool import tool
 from mainspring.types import ToolCall
-from mainspring_sandbox import SandboxError, SandboxPolicy, sandboxed
-from mainspring_sandbox.decorator import _live_workers
+from mainspring_sandbox import (
+    SandboxEngine,
+    SandboxError,
+    SandboxPolicy,
+    SubprocessEngine,
+    UnsupportedEngine,
+    sandboxed,
+)
+from mainspring_sandbox.engine import _live_workers
 
 # ------------------------------------------------------------- 模块级工具函数
 # worker 子进程靠 pickle 按引用导入本模块,这些函数必须停留在模块顶层。
@@ -342,7 +352,7 @@ def test_sandboxed_preserves_signature_and_docstring() -> None:
 
 
 def test_tool_defined_in_main_script_runs_in_sandbox(tmp_path: Path) -> None:
-    """回归:脚本直跑时工具 `__module__` 是 `__main__`,worker 需重建主模块再 unpickle。
+    """回归:脚本直跑时工具 `__module__` 是 `__main__`,worker 需重放主模块再按坐标定位。
 
     pytest 下测试模块名不是 `__main__`,单测形态永远踩不到这个坑——必须用
     子进程端到端复刻「python app.py 直跑」的真实使用形态(multiprocessing spawn
@@ -377,3 +387,88 @@ def test_tool_defined_in_main_script_runs_in_sandbox(tmp_path: Path) -> None:
     )
 
     assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+
+
+# ------------------------------------------- T9-1 引擎抽象(ADR-014)
+
+
+class _RecordingEngine:
+    """鸭子类型引擎:记录调用并返回哨兵,验证装饰器只认 Protocol 不认具体类。"""
+
+    def __init__(self, result: str = "custom:ok") -> None:
+        self.result = result
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.available_calls = 0
+
+    def check_available(self) -> None:
+        self.available_calls += 1
+
+    def execute(
+        self,
+        func: Callable[..., Any],
+        kwargs: dict[str, Any],
+        policy: SandboxPolicy,
+    ) -> Any:
+        self.calls.append((func.__name__, kwargs))
+        return self.result
+
+
+class _UnavailableEngine(_RecordingEngine):
+    """注册期能力探测失败:模拟平台缺 bwrap / seatbelt。"""
+
+    def check_available(self) -> None:
+        raise UnsupportedEngine("本机无 bwrap,不可静默降级")
+
+
+class _FailingEngine(_RecordingEngine):
+    """执行期故障:装饰器不得吞掉引擎抛出的异常。"""
+
+    def execute(
+        self,
+        func: Callable[..., Any],
+        kwargs: dict[str, Any],
+        policy: SandboxPolicy,
+    ) -> Any:
+        raise SandboxError("engine 故障")
+
+
+async def test_explicit_default_engine_matches_implicit() -> None:
+    """不传 engine 与显式传 SubprocessEngine 行为逐字一致(0.1.0 兼容性)。"""
+    assert isinstance(SubprocessEngine(), SandboxEngine)  # runtime_checkable Protocol
+    implicit = tool(sandboxed(SandboxPolicy())(add))
+    explicit = tool(sandboxed(SandboxPolicy(), engine=SubprocessEngine())(add))
+    arguments = '{"a": 4, "b": 5}'
+
+    a = await implicit.execute(ToolCall(id="c1", name="add", arguments=arguments))
+    b = await explicit.execute(ToolCall(id="c1", name="add", arguments=arguments))
+
+    assert not a.is_error and not b.is_error
+    assert a.content == b.content
+    assert "9" in a.content
+
+
+async def test_custom_engine_receives_call_and_keeps_signature() -> None:
+    """注入自定义引擎:只走 Protocol 三个方法,同签名 / schema 承诺不变。"""
+    recorder = _RecordingEngine()
+    boxed = tool(sandboxed(SandboxPolicy(), engine=recorder)(add))
+
+    result = await boxed.execute(ToolCall(id="c1", name="add", arguments='{"a": 2, "b": 3}'))
+
+    assert not result.is_error and "custom:ok" in result.content
+    assert recorder.available_calls == 1  # 注册期探测一次,不是每次调用
+    assert recorder.calls == [("add", {"a": 2, "b": 3})]
+    assert boxed.spec.name == tool(add).spec.name
+    assert boxed.spec.parameters == tool(add).spec.parameters
+
+
+def test_unavailable_engine_fails_at_registration() -> None:
+    """硬需求缺在发请求前:注册期(装饰工厂调用时)即报错,不静默降级。"""
+    with pytest.raises(UnsupportedEngine, match="不可静默降级"):
+        sandboxed(SandboxPolicy(), engine=_UnavailableEngine())
+
+
+def test_engine_failure_is_not_swallowed() -> None:
+    """引擎执行期异常原样上抛,装饰器不吞、不伪装成工具结果。"""
+    wrapped = sandboxed(SandboxPolicy(), engine=_FailingEngine())(add)
+    with pytest.raises(SandboxError, match="engine 故障"):
+        wrapped(a=1)

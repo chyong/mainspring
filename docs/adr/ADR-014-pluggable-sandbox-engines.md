@@ -23,10 +23,14 @@
 
   1. **契约面不动**:`SandboxPolicy` 一字不改,仍是唯一策略事实源;`@sandboxed` 的签名、
      叠放契约(`@tool` 在上)、同签名承诺、注册期三类报错全部保留。
-  2. **新增唯一改动点 = `SandboxEngine` Protocol**:`execute(func, args, policy) → 结果`,
-     契约三条——超时 terminate 真取消、错误以帧回传(「必须应答」纪律,F1 教训)、
-     参数与返回值可 JSON 序列化。现有实现降为 `SubprocessEngine`,**默认引擎**,
-     保证 Windows 开发机 + CI 全程禁网 + 零第三方依赖的默认路径不破。
+  2. **新增唯一改动点 = `SandboxEngine` Protocol**:`check_available()` 注册期能力探测
+     + `execute(func, kwargs, policy) → 结果`,契约三条——超时 terminate 真取消、
+     错误以帧回传(「必须应答」纪律,F1 教训)、参数与返回值可 JSON 序列化。
+     `__main__` 脚本重放路径由实现自行从 func 推导,**不进契约**;共享帧管道
+     (`_exchange`:请求帧 / 应答帧 / 超时收口 / `_live_workers` 观测面)只有一份实现,
+     引擎差异收口在 `command(request, policy)` 与 `env(policy)` 两个可覆写钩子。
+     现有实现降为 `SubprocessEngine`,**默认引擎**,保证 Windows 开发机 + CI 全程禁网 +
+     零第三方依赖的默认路径不破;强隔离引擎继承它只覆写 `command()` 即可。
   3. **强隔离引擎只做「启动命令前缀 + 策略翻译」**:worker 的 stdin/stdout 单行 JSON 帧协议
      完全复用,不重写、不引第三方 Python 库。bwrap / sandbox-exec 是**可选系统 CLI**,不进
      `pyproject.toml` 必装项;缺引擎按能力标志纪律在**注册期**显式报 `UnsupportedEngine`,
