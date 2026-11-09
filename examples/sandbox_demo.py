@@ -27,7 +27,13 @@ from pathlib import Path
 
 from mainspring.tool import tool
 from mainspring.types import ToolCall, ToolResult
-from mainspring_sandbox import SandboxPolicy, sandboxed
+from mainspring_sandbox import (
+    BwrapEngine,
+    SandboxPolicy,
+    SeatbeltEngine,
+    UnsupportedEngine,
+    sandboxed,
+)
 
 # ------------------------------------------------------- 模块级工具与装配
 
@@ -106,6 +112,20 @@ async def run() -> int:
     print("\n== 场景 3:禁网策略 ==")
     blocked = await _execute(net_boxed, host="127.0.0.1", port=1)
     _show("socket 连接(allow_network=False)", blocked)
+
+    print("\n== 引擎能力探测(ADR-014 三档威胁模型)==")
+    print("  ① 防误伤 SubprocessEngine: 全平台可用(本次演示使用)")
+    for label, factory in (
+        ("② 防恶意 BwrapEngine(Linux)", BwrapEngine),
+        ("② 防恶意 SeatbeltEngine(macOS)", SeatbeltEngine),
+    ):
+        try:
+            factory().check_available()
+        except UnsupportedEngine as exc:
+            print(f"  {label}: 本机不适用({exc})")
+        else:
+            print(f"  {label}: 可用")
+    print("  ③ 任意代码 MicroVMEngine: v2 规划位,不写实现")
 
     scenario1_ok = plain_result.is_error is False and boxed_result.is_error is True
     scenario2_ok = timed_out.is_error is True and not _live_workers

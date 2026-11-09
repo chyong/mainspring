@@ -65,6 +65,62 @@ def write_report_unsafe(path: str, text: str) -> str:
 根本不会落盘。延迟 import 需要读 site-packages 属正当需求,读白名单因此放行解释器
 代码区;用户数据文件(密钥、凭据)不在其中,读不到。
 
+## 引擎选择:三档威胁模型(ADR-014)
+
+`@sandboxed(policy)` 不传 `engine` 时用的是默认引擎;三档威胁模型决定要不要换引擎:
+
+| 档 | 要防什么 | 引擎 | 检查点 | 平台 | 状态 |
+|---|---|---|---|---|---|
+| ① 防误伤 | LLM 误删文件、工具跑飞 | `SubprocessEngine`(默认) | Python audit hook | 全平台 | 已交付,零依赖 |
+| ② 防恶意 | 工具代码主动逃逸 / 提权 | `BwrapEngine` / `SeatbeltEngine` | 内核 namespace / TrustedBSD MAC | Linux / macOS | 命令层已交付,**真机拦截待补** |
+| ③ 任意代码 | 跑 LLM 生成的不可信代码 | `MicroVMEngine`(v2 规划位) | 独立 guest 内核 | 生产 Linux | **不写实现**,见下方 v2 路线 |
+
+默认引擎的检查点在 Python 层,挡得住纯 Python 代码,挡不住 C 扩展 / ctypes 直接走
+libc。②档把检查点下沉到内核,这才是「防恶意」的边界。**别把①档当安全边界用。**
+
+```python
+from mainspring_sandbox import BwrapEngine, SandboxPolicy, sandboxed
+
+@tool
+@sandboxed(POLICY, engine=BwrapEngine())
+def write_report(path: str, text: str) -> str:
+    """把报告写入 workspace(内核级隔离执行)。"""
+```
+
+`SandboxPolicy` 一字不改,worker 的帧协议也不变:强隔离引擎只是给同一个 worker
+启动命令加了 bwrap / sandbox-exec 前缀。平台缺引擎时**注册期**抛 `UnsupportedEngine`,
+绝不静默降级到更弱的引擎(与 M2 能力标志同一纪律)。
+
+### 平台能力矩阵
+
+| 平台 | ① 默认 | ② Bwrap | ② Seatbelt | 说明 |
+|---|---|---|---|---|
+| Windows | 可用 | 不可用 | 不可用 | 无 Linux namespace / TrustedBSD,只能走默认引擎 |
+| Linux | 可用 | 需 `bwrap` + user namespace | 不可用 | CI ubuntu 格具备条件时可补真机验收 |
+| macOS | 可用 | 不可用 | 需 `sandbox-exec` | CI 无 macOS 格,profile `allow` 集合未真机调通 |
+
+### 策略语义差异(不许静默放宽)
+
+1. **网络只有二值**:`allow_network` 是布尔,bwrap 侧映射为 `--unshare-net`(全禁)
+   或不 unshare(全放),seatbelt 侧为 `(deny network*)` / `(allow network*)`。
+   **没有域名级白名单**,别以为写了域名就能过滤;需要域名级控制得先扩策略模型,
+   并让不支持的引擎显式报错。
+2. **读语义不等价**:默认引擎是「写白名单 + 读放行白名单及解释器代码区」;
+   bwrap 是**挂载可见性白名单**,宿主其余文件树在笼内根本不存在。这是收紧(更严),
+   但跨引擎迁移工具时要知道两边能读到的东西不一样。
+3. **资源上限**:`cpu_seconds` / `memory_mb` 仍由 worker 内 POSIX rlimit 尽力而为,
+   Windows 静默跳过;强隔离引擎不重复实现,不假装生效。
+
+### 真机验收状态(如实登记)
+
+- **Linux bwrap 真机拦截:待补**。需 Linux runner 预装 `bwrap` 且 user namespace 可用。
+  值得单独跑的理由:mock 只能证明命令拼装正确,证明不了内核真拦住了越权 open/connect
+  (M7 的教训是单测形态永远踩不到实跑 bug)。复跑命令:
+  `uv run python scripts/smoke_sandbox_bwrap.py`(先探测能力,具备才真跑)。
+- **macOS seatbelt 真机拦截:待补**。CI 无 macOS 格,且 deny-default profile 的
+  `allow` 集合(mach-lookup / sysctl 等 Python 启动必需项)尚未在真机调通。
+  **在调通前不承诺该引擎可用于防恶意场景。**
+
 ## 超时:进程可杀,线程不可杀
 
 core 对同步工具的超时是 `asyncio.wait_for(asyncio.to_thread(...))`——超时后**放弃等待**,
@@ -74,8 +130,9 @@ core 对同步工具的超时是 `asyncio.wait_for(asyncio.to_thread(...))`—�
 
 ## 序列化边界
 
-子进程执行的代价:参数与返回值必须可 JSON 序列化,函数本身必须可 pickle
-(模块级函数)。装配即检验,不拖到执行时:
+子进程执行的代价:参数与返回值必须可 JSON 序列化。函数本身按 **qualname 坐标 +
+装饰链解包**跨进程定位(`@tool` 会把模块名顶成 Tool 实例,pickle 引用会失败),
+因此必须是模块顶层函数。装配即检验,不拖到执行时:
 
 - 闭包 / lambda / 异步函数 → **注册期** `SandboxError`(显式报错);
 - 返回值不可序列化(如 `object()`)→ 执行期错误帧回传,转 `is_error` 给模型。
