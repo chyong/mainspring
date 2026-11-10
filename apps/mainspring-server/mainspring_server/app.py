@@ -48,6 +48,24 @@ AUTH_TOKEN_ENV = "MAINTSPRING_AUTH_TOKEN"
 # 真实服务器(uvicorn)下语义一致:跑完即关,重连走 cursor 补发。
 _TERMINAL_EVENTS = frozenset({"RUN_FINISHED", "RUN_ERROR"})
 
+# 鉴权只拦「协议面」:存活探针 / OpenAPI 文档 / 静态资源与 SPA 入口必须可无令牌
+# 加载,否则开鉴权后 index.html 也 401,Web 与桌面壳直接白屏(P0-1 修复)。
+# 协议面前缀在此集中声明,新增 REST 组时同步追加即可。
+_PROTECTED_PREFIXES = ("/runs", "/sessions")
+
+
+def _requires_token(method: str, path: str) -> bool:
+    """该请求是否必须持 Bearer 令牌。
+
+    只保护协议面(``/runs``、``/sessions``);其余路径(`/`、`/assets/*`、SPA
+    深路径)交由静态面处理,不带令牌也放行。OPTIONS 预检放行——实际由
+    CORSMiddleware 应答,鉴权中间件拦下会让浏览器 CORS 预检直接 401。
+    """
+    if method == "OPTIONS":
+        return False
+    return any(path == prefix or path.startswith(prefix + "/") for prefix in _PROTECTED_PREFIXES)
+
+
 health_router = APIRouter(tags=["healthz"])
 # /runs 全部路由(触发 / SSE / 审批)在同一个 router:三个 APIRouter 共享同一
 # prefix 在 fastapi 1.x 懒挂载(_IncludedRouter)下有顺序依赖 404 的坑位,
@@ -397,9 +415,11 @@ def create_app(
     RunConfig(如 approval_ttl,注入 RunConfig 实例即可)。
 
     auth_token:单机 Bearer 令牌(T11-6)。显式参数优先;缺省读 AUTH_TOKEN_ENV;
-    未设 / 空 = 关闭鉴权(本地回环默认态)。启用后除 /healthz(存活探针)外全部
+    未设 / 空 = 关闭鉴权(本地回环默认态)。启用后仅协议面(`/runs`、`/sessions`)
     要求 ``Authorization: Bearer <token>``,缺失或不符一律 401(比较用
-    hmac.compare_digest,不泄露时序)。令牌经环境变量注入,仓库零硬编码。
+    hmac.compare_digest,不泄露时序);``/healthz``、OpenAPI 文档与静态资源 /
+    SPA 入口放行,保证开鉴权后 Web UI 与桌面壳仍能加载。令牌经环境变量注入,
+    仓库零硬编码。
 
     cors_origins:开发模式的 CORS 放行名单(如 ["http://localhost:5173"]);
     None = 不装 CORS 中间件,生产不默认放开。
@@ -429,9 +449,9 @@ def create_app(
 
         @app.middleware("http")
         async def bearer_guard(request: Request, call_next: Any) -> Any:
-            # /healthz 是存活探针,放行;其余路由缺令牌或不符一律 401
-            if request.url.path == "/healthz" or (
-                hmac.compare_digest(request.headers.get("authorization", ""), f"Bearer {token}")
+            # 协议面缺令牌或不符一律 401;静态面 / 文档 / 探针直接放行(P0-1)
+            if not _requires_token(request.method, request.url.path) or hmac.compare_digest(
+                request.headers.get("authorization", ""), f"Bearer {token}"
             ):
                 return await call_next(request)
             return JSONResponse(status_code=401, content={"detail": "缺少或无效的 Bearer 令牌"})

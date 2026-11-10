@@ -139,7 +139,8 @@ uv run uvicorn mainspring_server.app:app --port 8900   # 骨架 ASGI:healthz 活
 
 ```bash
 MAINTSPRING_AUTH_TOKEN=your-token uv run uvicorn mainspring_server.app:app --port 8900
-# 设置即启用 Bearer:除 /healthz 外全部要求 Authorization: Bearer <token>,缺失或不符 401
+# 设置即启用 Bearer:协议面(/runs、/sessions)要求 Authorization: Bearer <token>,
+# 缺失或不符 401;/healthz、OpenAPI 文档与静态 UI 放行,浏览器端在页面顶部输入令牌即可
 ```
 
 令牌只经环境变量进进程,仓库零硬编码(守卫用例扫描);CORS 仅开发模式由装配显式注入(`create_app(cors_origins=["http://localhost:5173"])`),生产不默认放开。

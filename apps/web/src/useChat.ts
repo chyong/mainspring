@@ -9,7 +9,14 @@
  * 用量口径(computeUsage,= input + output + cache_creation + cache_read)。
  */
 
-import { loadHistory, startRun, streamEvents, type AguiEvent, type HistoryMessage } from "./agui";
+import {
+  apiFetch,
+  loadHistory,
+  startRun,
+  streamEvents,
+  type AguiEvent,
+  type HistoryMessage,
+} from "./agui";
 import { parseToolResult } from "./payload";
 import { useCallback, useRef, useState } from "react";
 
@@ -268,7 +275,7 @@ export async function resolveApproval(
   decision: "approve" | "deny",
   reason?: string,
 ): Promise<ResolveOutcome> {
-  const res = await fetch(`/runs/${runId}/${decision}`, {
+  const res = await apiFetch(`/runs/${runId}/${decision}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ call_id: callId, reason: reason || null }),
@@ -365,7 +372,7 @@ async function enrichPending(
   callId: string,
 ): Promise<void> {
   try {
-    const res = await fetch(`/runs/${runId}/pending`);
+    const res = await apiFetch(`/runs/${runId}/pending`);
     if (!res.ok) return;
     const body = (await res.json()) as {
       calls: { call_id: string; name: string; arguments: string; preview: unknown }[];

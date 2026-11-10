@@ -14,7 +14,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import { SessionSidebar } from "./SessionSidebar";
 import { TodoPanel } from "./TodoPanel";
 import { ToolCard } from "./ToolCard";
-import { createSession, deleteSession, listSessions, type SessionSummary } from "./agui";
+import { createSession, deleteSession, getToken, listSessions, setToken, type SessionSummary } from "./agui";
 import { extractTodos, useChat, type UsageInfo } from "./useChat";
 
 export default function App() {
@@ -109,6 +109,7 @@ export default function App() {
       <div className="chat">
         <header className="chat-header">
           <span className="chat-title">mainspring</span>
+          <TokenInput />
           <UsageBadge usage={usage} />
           <span className={`chat-state chat-state-${runState}`}>
             {runState === "running" ? "运行中" : "空闲"}
@@ -199,5 +200,26 @@ function UsageBadge({ usage }: { usage: UsageInfo | null }) {
     <span className="usage-badge" title="最近一次 run 的用量(内核口径)">
       {usage.budget.toLocaleString()} tok
     </span>
+  );
+}
+
+/**
+ * 单机令牌输入(T11-6 / P0-1):server 开鉴权时填入 Bearer 令牌,存 localStorage;
+ * 清空即撤销。未填 = 本地回环关闭鉴权的默认态,所有请求不带 Authorization。
+ */
+function TokenInput() {
+  const [value, setValue] = useState<string>(() => getToken() ?? "");
+  return (
+    <input
+      type="password"
+      className="token-input"
+      placeholder="Bearer 令牌(可选)"
+      aria-label="Bearer 令牌"
+      value={value}
+      onChange={(e) => {
+        setValue(e.target.value);
+        setToken(e.target.value.trim());
+      }}
+    />
   );
 }

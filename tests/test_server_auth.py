@@ -35,6 +35,28 @@ def test_missing_or_wrong_token_returns_401_and_healthz_passes() -> None:
     assert ok.status_code == 501  # 骨架态占位:鉴权已过,进到未实现路由
 
 
+def test_static_ui_and_docs_load_without_token(tmp_path: Path) -> None:
+    """P0-1:开鉴权后静态面必须可加载(否则 index.html 也 401),协议面仍拦。"""
+    dist = tmp_path / "dist"
+    assets = dist / "assets"
+    assets.mkdir(parents=True)
+    (dist / "index.html").write_text("<!doctype html><title>mainspring</title>", encoding="utf-8")
+    (assets / "app.js").write_text("console.log(1)\n", encoding="utf-8")
+
+    client = TestClient(create_app(auth_token="secret-token-123", static_dir=dist))
+    # 前端入口 / 资源 / SPA 深路径 / 文档:无令牌放行
+    assert client.get("/").status_code == 200
+    assert "mainspring" in client.get("/").text
+    assert client.get("/assets/app.js").status_code == 200
+    assert client.get("/docs").status_code == 200
+    assert client.get("/openapi.json").status_code == 200
+    # 协议面:缺令牌一律 401(静态面放行不得放宽 API)
+    assert client.get("/sessions").status_code == 401
+    assert client.post("/runs", json={"message": "hi"}).status_code == 401
+    # CORS 预检不拦(否则浏览器预检在鉴权层就 401)
+    assert client.options("/sessions").status_code != 401
+
+
 def test_auth_off_by_default_env_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
     """本地回环默认可关:不设 env / 不传参数 = 无鉴权;env 注入即启用。"""
     off = TestClient(create_app())

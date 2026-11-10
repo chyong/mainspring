@@ -49,15 +49,48 @@ export interface HistoryMessage {
   tool_is_error: boolean;
 }
 
+/* ---------------------------------------------------------------- 单机令牌(T11-6) */
+
+/**
+ * 令牌存 localStorage(只进浏览器本地,不进仓库):server 开鉴权时协议面
+ * 要求 ``Authorization: Bearer <token>``。未设置 = 本地回环关闭鉴权的默认态。
+ */
+const TOKEN_KEY = "mainspring_auth_token";
+
+export function getToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null; // SSR / 存储被禁用:按未配置处理,由 server 401 显式反馈
+  }
+}
+
+export function setToken(token: string): void {
+  try {
+    if (token === "") localStorage.removeItem(TOKEN_KEY);
+    else localStorage.setItem(TOKEN_KEY, token);
+  } catch {
+    // 存储不可用:静默(下次请求仍无令牌,错误由 401 显式暴露)
+  }
+}
+
+/** 统一 API 请求入口:自动附 Bearer 头(未配置令牌则不加)。 */
+export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const token = getToken();
+  const headers = new Headers(init.headers);
+  if (token !== null) headers.set("Authorization", `Bearer ${token}`);
+  return fetch(input, { ...init, headers });
+}
+
 export async function listSessions(): Promise<SessionSummary[]> {
-  const res = await fetch("/sessions");
+  const res = await apiFetch("/sessions");
   if (!res.ok) throw new Error(`GET /sessions 失败(${res.status})`);
   const body = (await res.json()) as { sessions: SessionSummary[] };
   return body.sessions;
 }
 
 export async function createSession(sessionId?: string): Promise<SessionSummary> {
-  const res = await fetch("/sessions", {
+  const res = await apiFetch("/sessions", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ session_id: sessionId ?? null }),
@@ -67,12 +100,12 @@ export async function createSession(sessionId?: string): Promise<SessionSummary>
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {
-  const res = await fetch(`/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+  const res = await apiFetch(`/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
   if (!res.ok) throw new Error(`DELETE /sessions 失败(${res.status})`);
 }
 
 export async function loadHistory(sessionId: string): Promise<HistoryMessage[]> {
-  const res = await fetch(`/sessions/${encodeURIComponent(sessionId)}/history`);
+  const res = await apiFetch(`/sessions/${encodeURIComponent(sessionId)}/history`);
   if (!res.ok) throw new Error(`GET history 失败(${res.status})`);
   const body = (await res.json()) as { messages: HistoryMessage[] };
   return body.messages;
@@ -80,7 +113,7 @@ export async function loadHistory(sessionId: string): Promise<HistoryMessage[]> 
 
 /** 触发运行:202 返回 run_id + events_url(REST 语义,T11-3 冻结)。 */
 export async function startRun(message: string, sessionId?: string): Promise<StartRunResult> {
-  const res = await fetch("/runs", {
+  const res = await apiFetch("/runs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message, session_id: sessionId ?? null }),
@@ -124,7 +157,7 @@ export async function* streamEvents(
     const sep = eventsUrl.includes("?") ? "&" : "?";
     let res: Response;
     try {
-      res = await fetch(`${eventsUrl}${sep}cursor=${cursor}`, { signal });
+      res = await apiFetch(`${eventsUrl}${sep}cursor=${cursor}`, { signal });
     } catch {
       return; // abort:正常取消,不是错误
     }
