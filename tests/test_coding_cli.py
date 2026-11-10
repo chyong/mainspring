@@ -449,6 +449,19 @@ def test_console_helpers_cover_utf8_and_resumable_query(
     assert list_resumable(tmp_path / "missing.db") == []
 
 
+def test_cli_assembly_injects_sandbox_engine() -> None:
+    """P0-3:CLI 装配显式注入 M8 引擎,不让 bash 工具静默退回 LocalEngine。"""
+    from examples.coding_cli import COMMAND_POLICY, build_command_engine
+
+    engine = build_command_engine("subprocess")
+    assert type(engine).__name__ == "SubprocessEngine"
+    assert engine.check_available() is None
+    # 引擎最小环境不继承 PATH;装配层必须白名单透传,否则命令一律 not found
+    assert COMMAND_POLICY.env_allowlist == ("PATH",)
+    cli = (ROOT / "examples" / "coding_cli.py").read_text(encoding="utf-8")
+    assert "engine=build_command_engine(args.engine)" in cli
+
+
 def test_terminal_sink_is_the_only_render_exit() -> None:
     """TerminalSink 覆盖恢复路径事件:approve 后发出的事件不进 stream,也必须能渲染。"""
     output: list[str] = []

@@ -36,8 +36,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from examples.coding_cli import (  # noqa: E402
+    COMMAND_POLICY,
     build_agent_for,
     build_coder_runner,
+    build_command_engine,
     configure_console,
     list_resumable,
 )
@@ -107,7 +109,11 @@ def main(argv: list[str] | None = None) -> int:
         _mini_repo(root)
         db = root / "coder.db"
         policy = SafetyPolicy(root)
-        tools = build_coding_tools(policy)
+        tools = build_coding_tools(
+            policy,
+            engine=build_command_engine("subprocess"),
+            command_policy=COMMAND_POLICY,
+        )
         runner = build_coder_runner(db, ansi=True)
         sink = CollectSink(sys.stdout.write)
         runner.sink = sink

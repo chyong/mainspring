@@ -54,12 +54,14 @@ from mainspring.testing import (
 )
 from mainspring.types import Message, ModelResponse, RunEvent, ToolCall, ToolSpec, Usage
 from mainspring_coding_tools import (
+    CommandPolicy,
     SafetyPolicy,
     TodoBoard,
     build_coding_agent,
     build_coding_tools,
     default_run_config,
 )
+from mainspring_sandbox import SubprocessEngine
 from mainspring_session_sqlite import open_sqlite
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -236,7 +238,14 @@ def _make_workspace(root: Path) -> None:
 
 def _agent(root: Path, model: ChatModel) -> tuple[SafetyPolicy, Agent]:
     policy = SafetyPolicy(root)
-    return policy, build_coding_agent(model, build_coding_tools(policy), policy)
+    engine = SubprocessEngine()  # ①防误伤档:装配层显式注入,不退到 LocalEngine
+    engine.check_available()
+    tools = build_coding_tools(
+        policy,
+        engine=engine,
+        command_policy=CommandPolicy(env_allowlist=("PATH",)),
+    )
+    return policy, build_coding_agent(model, tools, policy)
 
 
 async def _drive(

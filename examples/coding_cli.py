@@ -37,16 +37,47 @@ from mainspring.config import (
 from mainspring.runner import Runner
 from mainspring_coding_tools import (
     CoderREPL,
+    CommandPolicy,
+    LocalEngine,
     SafetyPolicy,
     TerminalSink,
     build_coding_agent,
     build_coding_tools,
 )
+from mainspring_sandbox import BwrapEngine, SeatbeltEngine, SubprocessEngine
 from mainspring_session_sqlite import backend_factory, open_sqlite
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DB = ROOT / ".mainspring" / "coder.db"
 _RESUMABLE = ("running", "pending", "cancelled")
+
+# M8 引擎在装配层选型:默认 subprocess(①防误伤,全平台零第三方依赖)。
+# coding-tools 自身不 import sandbox(extras independence 红线),引擎实例只能
+# 从这里送进去;传到 bash 工具的引擎决定「能干什么」的隔离档位。
+_ENGINE_FACTORIES: dict[str, Any] = {
+    "subprocess": SubprocessEngine,
+    "bwrap": BwrapEngine,
+    "seatbelt": SeatbeltEngine,
+    "local": LocalEngine,
+}
+
+# 沙箱引擎的最小环境不继承宿主变量;bash 工具要能找到 python / pytest / git,
+# 因此在装配层显式白名单透传 PATH(强隔离引擎同样需要,否则命令一律 not found)。
+COMMAND_POLICY = CommandPolicy(env_allowlist=("PATH",))
+
+
+def build_command_engine(name: str) -> Any:
+    """按名字构造引擎并做注册期能力探测:平台不支持 / 缺 bwrap 立即显式报错。
+
+    不静默降级(与 M8 能力标志纪律一致):选了 ``bwrap`` 却跑在没有 bubblewrap
+    的机器上,装配期就红,而不是悄悄退回本机直跑。
+    """
+    factory = _ENGINE_FACTORIES.get(name)
+    if factory is None:
+        raise SystemExit(f"未知引擎:{name};可选:{', '.join(sorted(_ENGINE_FACTORIES))}")
+    engine = factory()
+    engine.check_available()
+    return engine
 
 
 def configure_console() -> None:
@@ -127,12 +158,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--provider", default=os.environ.get("MAINSPRING_PROVIDER", "ollama"), help="方言名"
     )
+    parser.add_argument(
+        "--engine",
+        default="subprocess",
+        choices=sorted(_ENGINE_FACTORIES),
+        help="bash 工具的沙箱引擎(默认 subprocess ①防误伤;bwrap/seatbelt 为强隔离档)",
+    )
     parser.add_argument("--no-ansi", action="store_true", help="关闭颜色转义")
     args = parser.parse_args(argv)
     configure_console()
 
     policy = SafetyPolicy(Path(args.root).resolve())
-    tools = build_coding_tools(policy)
+    tools = build_coding_tools(
+        policy,
+        engine=build_command_engine(args.engine),
+        command_policy=COMMAND_POLICY,
+    )
     db = Path(args.db)
     runner = build_coder_runner(db, ansi=not args.no_ansi)
 

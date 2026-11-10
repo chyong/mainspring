@@ -110,6 +110,10 @@ REPL 内三个起步命令(`/help` 看全量,`/quit` 退出):
 > **回放记录(2026-11-11,Windows / qwen3:14b):** 启动即出 `mainspring-coder`
 > 提示符,`/quit` 干净退出。REPL 零业务逻辑——只渲染事件与转发输入,
 > 装配面在 `examples/coding_cli.py`。
+>
+> bash 工具的沙箱引擎由装配层注入(默认 `--engine subprocess`,①防误伤档;
+> `bwrap` / `seatbelt` 为强隔离档,`local` 保留本机直跑旧行为)。coding-tools
+> 自身不 import sandbox(extras 独立契约),不注入时回落到 `LocalEngine`。
 
 ## B. server 一键起(HTTP 协议面)
 
