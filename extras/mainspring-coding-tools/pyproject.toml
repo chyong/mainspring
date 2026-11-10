@@ -1,0 +1,20 @@
+[project]
+name = "mainspring-coding-tools"
+version = "0.1.0"
+description = "mainspring 外挂:编码智能体工具组(只读/写入/执行/todo)+ 安全闸门(M9,core 零改动)"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "mainspring",
+]
+
+[tool.uv.sources]
+mainspring = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<2"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "mainspring_coding_tools"
+module-root = ""

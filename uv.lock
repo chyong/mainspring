@@ -9,6 +9,7 @@ resolution-markers = [
 [manifest]
 members = [
     "mainspring",
+    "mainspring-coding-tools",
     "mainspring-mcp",
     "mainspring-memory",
     "mainspring-otel",
@@ -891,6 +892,7 @@ config = [
 [package.dev-dependencies]
 dev = [
     { name = "import-linter" },
+    { name = "mainspring-coding-tools" },
     { name = "mainspring-mcp" },
     { name = "mainspring-memory" },
     { name = "mainspring-otel" },
@@ -923,6 +925,7 @@ provides-extras = ["config"]
 [package.metadata.requires-dev]
 dev = [
     { name = "import-linter", specifier = ">=2.0" },
+    { name = "mainspring-coding-tools", editable = "extras/mainspring-coding-tools" },
     { name = "mainspring-mcp", editable = "extras/mainspring-mcp" },
     { name = "mainspring-memory", editable = "extras/mainspring-memory" },
     { name = "mainspring-otel", editable = "extras/mainspring-otel" },
@@ -943,6 +946,17 @@ docs = [
     { name = "mkdocs-material", specifier = ">=9.5" },
     { name = "mkdocstrings", extras = ["python"], specifier = ">=0.26" },
 ]
+
+[[package]]
+name = "mainspring-coding-tools"
+version = "0.1.0"
+source = { editable = "extras/mainspring-coding-tools" }
+dependencies = [
+    { name = "mainspring" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "mainspring", editable = "." }]
 
 [[package]]
 name = "mainspring-mcp"

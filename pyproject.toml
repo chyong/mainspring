@@ -38,6 +38,7 @@ dev = [
     "mainspring-otel",
     "mainspring-memory",
     "mainspring-sandbox",
+    "mainspring-coding-tools",
 ]
 # T5-1 文档站:单独分组——默认 `uv sync` 不装,构建时 `uv sync --group docs`;
 # 文档依赖不进运行时依赖,也不污染 CI 的测速与安装体积。
@@ -57,6 +58,7 @@ mainspring-session-postgres = { workspace = true }
 mainspring-otel = { workspace = true }
 mainspring-memory = { workspace = true }
 mainspring-sandbox = { workspace = true }
+mainspring-coding-tools = { workspace = true }
 
 [build-system]
 # 包目录 core/ 与导入名 mainspring 不同名,uv_build 不支持模块目录改名,
@@ -115,6 +117,7 @@ root_packages = [
     "mainspring_otel",
     "mainspring_memory",
     "mainspring_sandbox",
+    "mainspring_coding_tools",
 ]
 
 [[tool.importlinter.contracts]]
@@ -130,6 +133,7 @@ forbidden_modules = [
     "mainspring_otel",
     "mainspring_memory",
     "mainspring_sandbox",
+    "mainspring_coding_tools",
 ]
 
 [[tool.importlinter.contracts]]
@@ -144,6 +148,7 @@ modules = [
     "mainspring_otel",
     "mainspring_memory",
     "mainspring_sandbox",
+    "mainspring_coding_tools",
 ]
 
 [[tool.importlinter.contracts]]
