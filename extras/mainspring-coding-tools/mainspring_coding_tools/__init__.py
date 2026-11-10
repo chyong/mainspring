@@ -44,6 +44,7 @@ from pathlib import Path
 
 from mainspring.tool import Tool
 
+from .cli import CoderREPL, TerminalSink, render_event, render_pending
 from .coding import (
     CODING_AGENT_NAME,
     DEFAULT_INSTRUCTIONS,
@@ -58,7 +59,12 @@ from .coding import (
     build_todo_tools,
     default_run_config,
 )
-from .files import build_file_tools, build_read_file_tools, build_write_tools
+from .files import (
+    build_file_tools,
+    build_read_file_tools,
+    build_write_tools,
+    preview_diff_payload,
+)
 from .payload import PAYLOAD_VERSION
 from .persona import CODING_PERSONA, PERSONA_NAME, PERSONA_VERSION
 from .safety import (
@@ -84,6 +90,7 @@ __all__ = [
     "PERSONA_NAME",
     "PERSONA_VERSION",
     "ApprovalHook",
+    "CoderREPL",
     "CommandEngine",
     "CommandPolicy",
     "CommandSafetyHook",
@@ -91,6 +98,7 @@ __all__ = [
     "SafetyHook",
     "SafetyPolicy",
     "SafetyTextGuardrail",
+    "TerminalSink",
     "TodoBindingHook",
     "TodoBoard",
     "TodoItem",
@@ -108,6 +116,9 @@ __all__ = [
     "build_write_tools",
     "check_command",
     "default_run_config",
+    "preview_diff_payload",
+    "render_event",
+    "render_pending",
     "run_command",
 ]
 

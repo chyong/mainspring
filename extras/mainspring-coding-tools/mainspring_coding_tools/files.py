@@ -36,11 +36,13 @@
 from __future__ import annotations
 
 import difflib
+import json
 import os
 from pathlib import Path
 from typing import Any
 
 from mainspring.tool import Tool, tool
+from mainspring.types import ToolCall
 
 from .payload import base_payload, truncated_slice
 from .safety import SafetyPolicy
@@ -50,6 +52,7 @@ __all__ = [
     "build_read_file_tools",
     "build_write_tools",
     "edit_payload",
+    "preview_diff_payload",
     "read_file_payload",
     "write_payload",
 ]
@@ -320,3 +323,83 @@ def build_write_tools(policy: SafetyPolicy) -> list[Tool]:
 def build_file_tools(policy: SafetyPolicy) -> list[Tool]:
     """全部文件类工具:read_file / write_file / edit_file(共用同一份策略)。"""
     return [*build_read_file_tools(policy), *build_write_tools(policy)]
+
+
+def preview_diff_payload(policy: SafetyPolicy, call: ToolCall) -> dict[str, Any]:
+    """审批卡片用的**只读** diff 预览(T10-8):算出改动后长什么样,绝不落盘。
+
+    与 ``write_payload`` / ``edit_payload`` 共用 ``_diff_payload``,所以终端预览与
+    approve 之后真正产出的 diff payload 形状一致——人在 y/n 之前看到的,就是批准
+    之后会发生的。预览失败(路径越界 / 文件不存在 / old_string 未命中)不抛异常,
+    回填 ``previewable=False`` + 原因:审批交互不能因为展示层炸掉而卡死。
+
+    命令类工具没有文件 diff,返回 ``command`` 原文供人审阅,不伪造 diff。
+    """
+    try:
+        args = json.loads(call.arguments or "{}")
+    except (ValueError, TypeError):
+        args = {}
+    if call.name == "bash":
+        return base_payload(
+            call.name,
+            kind="preview",
+            previewable=False,
+            reason="命令执行没有文件 diff,请直接审阅命令原文",
+            command=str(args.get("command", "")),
+            unified_diff="",
+            text=f"$ {args.get('command', '')}",
+        )
+    if call.name not in {"write_file", "edit_file"}:
+        return base_payload(
+            call.name,
+            kind="preview",
+            previewable=False,
+            reason=f"{call.name} 不改动文件,无需 diff 预览",
+            unified_diff="",
+            text=call.arguments,
+        )
+
+    try:
+        target = policy.resolve(str(args.get("path", "")))
+    except (ValueError, OSError) as exc:  # 预览是展示层:策略异常只影响展示,裁决权仍在 Hook
+        return base_payload(
+            call.name,
+            kind="preview",
+            previewable=False,
+            reason=f"路径预览失败:{exc}",
+            unified_diff="",
+            text=call.arguments,
+        )
+    before = "" if not target.is_file() else _read_utf8(target)
+    if call.name == "write_file":
+        after = str(args.get("content", ""))
+        replacements = 1
+    else:
+        old = str(args.get("old_string", ""))
+        new = str(args.get("new_string", ""))
+        count = before.count(old) if old else 0
+        if count == 0:
+            return base_payload(
+                call.name,
+                kind="preview",
+                path=policy.relative(target),
+                previewable=False,
+                reason="old_string 未命中当前文件,预览不可用(工具执行时也会拒绝)",
+                unified_diff="",
+                text=call.arguments,
+            )
+        after = before.replace(old, new) if args.get("replace_all") else before.replace(old, new, 1)
+        replacements = count if args.get("replace_all") else 1
+    return {
+        **_diff_payload(
+            call.name,
+            policy.relative(target),
+            before,
+            after,
+            created=not target.exists(),
+            replacements=replacements,
+        ),
+        "kind": "preview",
+        "previewable": True,
+        "reason": None,
+    }
