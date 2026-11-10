@@ -106,8 +106,9 @@ def test_five_route_groups_are_registered_and_unimplemented_ones_are_501() -> No
         "version": "0.1.0",
     }
 
-    placeholders = {
-        ("POST", "/runs", None),
+    placeholders = [
+        # T11-3 起带 RunRequest 校验,须合法 body 才进 501 分支
+        ("POST", "/runs", {"json": {"message": "hi"}}),
         ("GET", "/runs/run_1/events", None),
         ("POST", "/sessions", None),
         ("GET", "/sessions", None),
@@ -116,10 +117,10 @@ def test_five_route_groups_are_registered_and_unimplemented_ones_are_501() -> No
         ("GET", "/runs/run_1/pending", None),
         ("POST", "/runs/run_1/approve", None),
         ("POST", "/runs/run_1/deny", None),
-    }
+    ]
     assert len(placeholders) == len(_NOT_IMPLEMENTED)
-    for method, path, _ in placeholders:
-        response = client.request(method, path)
+    for method, path, kwargs in placeholders:
+        response = client.request(method, path, **(kwargs or {}))
         assert response.status_code == 501, f"{method} {path} 不该假装成功"
         assert response.json()["implemented"] is False
         assert "T11-" in response.json()["detail"]

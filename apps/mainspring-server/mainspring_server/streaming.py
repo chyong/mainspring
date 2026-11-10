@@ -1,0 +1,197 @@
+"""server 侧流式枢纽(T11-3):FanoutSink + RunRegistry + RunChannel。
+
+数据流:Runner 内联 ``await sink.emit(RunEvent)`` → FanoutSink 按 run_id 路由 →
+RunChannel.publish:脱敏后的 RunEvent 记档 + AG-UI 编码进缓冲 + 推给全部订阅队列。
+
+两条内核约定决定这里的形状(core/tracing.py):
+1. **慢 sink 拖慢运行**——publish 的 append / put 无 await,同步段原子;订阅队列
+   put_nowait,慢消费者只堆积自己的队列,不反压运行;
+2. **脱敏先于任何外发**——FanoutSink.emit 先 ``redact_event`` 再入通道,缓冲与
+   实时推送看到的是同一份掩码事件。
+
+游标语义:AG-UI 缓冲索引(全局单调,SSE ``id:`` 行下发,重连 ``?cursor=N`` 从 N
+之后重放)。卡片写的「游标 = (step_id, seq)」落地为缓冲索引:挂起恢复路径 seq 会
+重排(core 注明不可假设全局唯一),缓冲索引才是无重复无空洞的游标。
+
+断开即停推不杀运行:运行在独立 task 里跑完,连接只是缓冲的读者——恢复页可
+重连续读。thread_id 本卡缺省 = run_id(单轮无会话);T11-4 引入会话后绑定
+session_id。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections.abc import Callable
+from typing import Any
+
+from mainspring.agent import Agent
+from mainspring.runner import Runner
+from mainspring.tracing import redact_event
+from mainspring.types import RunEvent
+
+from .agui import AguiEncoder
+
+__all__ = ["AppState", "FanoutSink", "RunChannel", "RunRegistry"]
+
+_FINISHED = frozenset({"RUN_FINISHED", "RUN_ERROR"})
+
+
+class AppState:
+    """装配层注入面:runner=None 即骨架期,对应路由显式 501(T11-1 口径)。"""
+
+    def __init__(
+        self,
+        *,
+        runner: Any | None = None,
+        agent: Any | None = None,
+        deps_factory: Callable[[], Any] | None = None,
+    ) -> None:
+        self.runner = runner
+        self.agent = agent
+        self.deps_factory = deps_factory
+        self.registry = RunRegistry()
+        if runner is not None:
+            # 事件面接管:Runner 的 sink 换成 fan-out,终端原有消费方由装配层
+            # 自行决定是否经 FanoutSink 转发(本卡直接替换,core 不动)
+            runner.sink = FanoutSink(self.registry)
+
+
+class RunChannel:
+    """单 run 的事件通道:RunEvent 记档 + AG-UI 缓冲 + 订阅队列广播。"""
+
+    def __init__(self, run_id: str) -> None:
+        self.run_id = run_id
+        self.thread_id = run_id  # T11-3 无会话语义,thread 绑定 run;T11-4 接 session
+        self.raw_events: list[RunEvent] = []
+        self.buffer: list[dict[str, Any]] = []
+        self.subscribers: set[asyncio.Queue[tuple[int, dict[str, Any]]]] = set()
+        self.task: asyncio.Task[Any] | None = None  # spawn 认领时回填
+        self.task_exception: BaseException | None = None
+        self._encoder = AguiEncoder(thread_id=run_id)
+        self._appeared = asyncio.Event()
+
+    @property
+    def finished(self) -> bool:
+        """缓冲里已见终态事件(RUN_FINISHED / RUN_ERROR)。"""
+        return any(item["type"] in _FINISHED for item in self.buffer)
+
+    @property
+    def failed(self) -> bool:
+        return any(item["type"] == "RUN_ERROR" for item in self.buffer)
+
+    async def wait_first_event(self, timeout_s: float) -> None:
+        """spawn 认领等待:run_started 落缓冲即返回。"""
+        await asyncio.wait_for(self._appeared.wait(), timeout=timeout_s)
+
+    def publish(self, event: RunEvent) -> None:
+        """事件入通道:记档 → 编码 → 广播。append 与 put 之间无 await,原子。"""
+        self.raw_events.append(event)
+        encoded = self._encoder.encode(event)
+        if not self._appeared.is_set():
+            self._appeared.set()
+        for item in encoded:
+            index = len(self.buffer)
+            self.buffer.append(item)
+            for queue in self.subscribers:
+                queue.put_nowait((index, item))
+
+    def subscribe(self) -> tuple[int, asyncio.Queue[tuple[int, dict[str, Any]]]]:
+        """注册订阅队列,返回重放起点与队列。
+
+        重放 ``buffer[cursor:start]`` + 依次消费队列 = 全量无重无丢:publish 的
+        append 先于 put 且同步段原子,两侧顺序一致。
+        """
+        queue: asyncio.Queue[tuple[int, dict[str, Any]]] = asyncio.Queue()
+        start = len(self.buffer)
+        self.subscribers.add(queue)
+        return start, queue
+
+    def unsubscribe(self, queue: asyncio.Queue[tuple[int, dict[str, Any]]]) -> None:
+        """断开即停推:只摘队列,不影响运行 task 与缓冲。"""
+        self.subscribers.discard(queue)
+
+    def replay(self, cursor: int, start: int) -> list[dict[str, Any]]:
+        """重放 [cursor, start) 区间的缓冲事件(断线重连的补发段)。"""
+        return self.buffer[cursor:start]
+
+    def record_exception(self, exc: BaseException | None) -> None:
+        self.task_exception = exc
+
+
+class FanoutSink:
+    """TracingSink 实现(结构化子类型):按 run_id 路由到注册表通道。
+
+    emit 全程非阻塞(队列 put_nowait),遵守「慢 sink 拖慢运行」的内核约定;
+    脱敏在本层完成,通道内不重复。
+    """
+
+    def __init__(self, registry: RunRegistry) -> None:
+        self._registry = registry
+
+    async def emit(self, event: RunEvent) -> None:
+        channel = self._registry.get_or_create(event.run_id)
+        channel.publish(redact_event(event))
+
+
+class RunRegistry:
+    """run_id → RunChannel 注册表 + spawn 认领。
+
+    run_id 由 core 在 ``runner.run`` 内部生成,POST /runs 拿到它靠「首事件认领」:
+    spawn 在锁内发起 task 并等待新 channel 出现(run_started 必是首个事件)。
+    锁把「快照 before → 认领」的临界区串行化,并发 POST 各认各的。
+    """
+
+    def __init__(self) -> None:
+        self._channels: dict[str, RunChannel] = {}
+        self._spawn_lock = asyncio.Lock()
+        self._new_channel = asyncio.Event()
+
+    def get(self, run_id: str) -> RunChannel | None:
+        return self._channels.get(run_id)
+
+    def get_or_create(self, run_id: str) -> RunChannel:
+        channel = self._channels.get(run_id)
+        if channel is not None:
+            return channel
+        channel = RunChannel(run_id)
+        self._channels[run_id] = channel
+        self._new_channel.set()
+        return channel
+
+    async def spawn(
+        self,
+        runner: Runner,
+        agent: Agent,
+        message: str,
+        *,
+        deps: Any = None,
+        timeout_s: float = 10.0,
+    ) -> RunChannel:
+        """发起运行并认领 channel:返回时 run_started 已落缓冲,前端可立即订阅。"""
+        async with self._spawn_lock:
+            before = frozenset(self._channels)
+            self._new_channel.clear()
+            task = asyncio.create_task(runner.run(agent, message, deps=deps))
+            try:
+                # Event 唤醒(无轮询延迟):get_or_create 只在建新 channel 时 set,
+                # 状态保持到下次 clear——await 前后的 set 不会丢窗口。锁内串行保证
+                # 醒来后首个「不在 before 快照里且已有事件」的 channel 就是本 spawn 的。
+                await asyncio.wait_for(self._new_channel.wait(), timeout=timeout_s)
+                channel = next(
+                    item
+                    for run_id, item in self._channels.items()
+                    if run_id not in before and item.raw_events
+                )
+            except TimeoutError:
+                task.cancel()
+                with contextlib.suppress(BaseException):
+                    await task
+                raise
+            channel.task = task
+            task.add_done_callback(
+                lambda done: (
+                    channel.record_exception(done.exception()) if not done.cancelled() else None
+                )
+            )
+            return channel
