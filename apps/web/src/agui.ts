@@ -131,10 +131,11 @@ interface SseFrame {
   data: AguiEvent;
 }
 
-function parseFrame(frame: string): SseFrame | null {
+/** 解析单帧:`\r?\n` 同时兼容 LF 与 CRLF(Windows 代理 / 中间件会改写换行)。 */
+export function parseFrame(frame: string): SseFrame | null {
   let id: number | null = null;
   let data: string | null = null;
-  for (const line of frame.split("\n")) {
+  for (const line of frame.split(/\r?\n/)) {
     if (line.startsWith("id:")) id = Number.parseInt(line.slice(3).trim(), 10);
     else if (line.startsWith("data:")) data = line.slice(5).trim();
   }
@@ -144,22 +145,54 @@ function parseFrame(frame: string): SseFrame | null {
 
 const TERMINAL: ReadonlySet<string> = new Set(["RUN_FINISHED", "RUN_ERROR"]);
 
+/** 帧边界:空行分隔,兼容 `\n\n` 与 `\r\n\r\n`。 */
+function nextFrameBoundary(buffer: string): { index: number; length: number } | null {
+  const match = /\r?\n\r?\n/.exec(buffer);
+  return match === null ? null : { index: match.index, length: match[0].length };
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(done, ms);
+    function done(): void {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    }
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+const RETRY_BASE_MS = 500;
+const RETRY_MAX_MS = 10_000;
+
 /**
  * 订阅事件流直至 run 终态:断线用 cursor 自动续读,无重无丢(T11-3 游标语义)。
- * 事件经 async generator 逐条吐出,消费方在 finally 里 abort 即可停止。
+ * 非终态断线按指数退避(0.5s 起、10s 封顶)重连,避免服务不可用时热循环;
+ * 收到过帧后退避归零,恢复常态重连节奏。事件经 async generator 逐条吐出,
+ * 消费方在 finally 里 abort 即可停止。
  */
 export async function* streamEvents(
   eventsUrl: string,
   signal: AbortSignal,
 ): AsyncGenerator<AguiEvent> {
   let cursor = 0;
+  let retryMs = 0;
   while (!signal.aborted) {
     const sep = eventsUrl.includes("?") ? "&" : "?";
     let res: Response;
     try {
       res = await apiFetch(`${eventsUrl}${sep}cursor=${cursor}`, { signal });
     } catch {
-      return; // abort:正常取消,不是错误
+      if (signal.aborted) return; // abort:正常取消,不是错误
+      // 网络闪断 / 服务重启:退避后续读,不把瞬时故障升级成终态错误
+      retryMs = retryMs === 0 ? RETRY_BASE_MS : Math.min(RETRY_MAX_MS, retryMs * 2);
+      await sleep(retryMs, signal);
+      continue;
     }
     if (!res.ok || res.body === null) {
       throw new Error(`SSE 订阅失败(${res.status}):${eventsUrl}`);
@@ -168,20 +201,22 @@ export async function* streamEvents(
     const decoder = new TextDecoder();
     let buffer = "";
     let sawTerminal = false;
+    let sawFrame = false;
     try {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
-        let idx = buffer.indexOf("\n\n");
-        while (idx !== -1) {
-          const frame = parseFrame(buffer.slice(0, idx));
-          buffer = buffer.slice(idx + 2);
-          idx = buffer.indexOf("\n\n");
-          if (frame === null) continue;
-          if (frame.id !== null) cursor = frame.id + 1;
-          if (TERMINAL.has(frame.data.type)) sawTerminal = true;
-          yield frame.data;
+        for (let boundary = nextFrameBoundary(buffer); boundary !== null; ) {
+          const frame = parseFrame(buffer.slice(0, boundary.index));
+          buffer = buffer.slice(boundary.index + boundary.length);
+          if (frame !== null) {
+            sawFrame = true;
+            if (frame.id !== null) cursor = frame.id + 1;
+            if (TERMINAL.has(frame.data.type)) sawTerminal = true;
+            yield frame.data;
+          }
+          boundary = nextFrameBoundary(buffer);
         }
       }
     } finally {
@@ -189,5 +224,11 @@ export async function* streamEvents(
     }
     if (sawTerminal) return; // 终态:服务端收尾,不重连
     // 非终态断线(网络闪断 / 服务重启):cursor 从最后 id+1 续,重放段与实时段无缝
+    retryMs = sawFrame
+      ? RETRY_BASE_MS // 链路刚有数据,说明服务正常:下次断线按最小退避起步
+      : retryMs === 0
+        ? RETRY_BASE_MS
+        : Math.min(RETRY_MAX_MS, retryMs * 2);
+    await sleep(retryMs, signal);
   }
 }
