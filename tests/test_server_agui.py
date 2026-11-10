@@ -34,7 +34,7 @@ def test_snapshot_lifecycle_and_text_stream() -> None:
         _ev(1, 0, "llm_delta", delta={"type": "text", "text": "第"}),
         _ev(1, 1, "llm_delta", delta={"type": "text", "text": "一"}),
         _ev(1, 2, "llm_delta", delta={"type": "finish", "finish_reason": "stop"}),
-        _ev(1, 3, "run_finished", total_usage={}, finish_reason="stop"),
+        _ev(1, 3, "run_finished", total_usage={"input_tokens": 5}, finish_reason="stop"),
     ]
     assert encode_run(events, thread_id="th1") == [
         {"type": "RUN_STARTED", "threadId": "th1", "runId": "r1", "protocolVersion": "1.0"},
@@ -42,7 +42,13 @@ def test_snapshot_lifecycle_and_text_stream() -> None:
         {"type": "TEXT_MESSAGE_CONTENT", "messageId": "msg-1", "delta": "第"},
         {"type": "TEXT_MESSAGE_CONTENT", "messageId": "msg-1", "delta": "一"},
         {"type": "TEXT_MESSAGE_END", "messageId": "msg-1"},
-        {"type": "RUN_FINISHED", "threadId": "th1", "runId": "r1", "result": "stop"},
+        {
+            "type": "RUN_FINISHED",
+            "threadId": "th1",
+            "runId": "r1",
+            "result": "stop",
+            "usage": {"input_tokens": 5},
+        },
     ]
 
 

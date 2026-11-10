@@ -17,12 +17,21 @@ server 地址可用 `MAINTSPRING_SERVER_URL` 环境变量覆盖;鉴权见仓库 
 ## 结构
 
 - `src/agui.ts` — AG-UI 1.0 协议客户端:wire 类型对齐 server `agui.py`(ADR-016 冻结);
-  POST /runs → SSE 订阅,`?cursor=` 断线续读,终态收流不重连。
+  POST /runs → SSE 订阅,`?cursor=` 断线续读,终态收流不重连;会话 REST(T11-4)
+  与历史快照端点(T12-4)的类型与封装。
 - `src/useChat.ts` — 事件 → 聊天条目:TEXT_MESSAGE_* 按 messageId 聚合流式渲染,
-  TOOL_CALL_* 按 toolCallId 聚合;CUSTOM(approval)事件 T12-3 接手,本卡忽略不丢。
-- `src/App.tsx` — 基础聊天页:发送 / 流式气泡 / 工具条目 / 错误提示 / 断开订阅。
+  TOOL_CALL_* 按 toolCallId 聚合;CUSTOM(approval)事件 T12-3 接手;T12-4 增补
+  `itemsFromHistory`(快照重建)/ `extractTodos`(三态清单)/ `computeUsage`
+  (预算口径 = input + output + cache_creation + cache_read)三个纯函数。
+- `src/App.tsx` — 聊天页:侧栏(会话列表/新建/恢复/删除)+ 发送 / 流式气泡 / 工具条目 /
+  审批卡片 / todo 面板 / 用量徽标。
+- `src/SessionSidebar.tsx`、`src/TodoPanel.tsx` — T12-4 侧栏与三态面板。
+- `scripts/record_*.py` — fixture 录制(TestModel 驱动真工具实跑,经 server 路径采集),
+  `src/testdata/*.json` 为录制产物,vitest 回放做结构回归。
 
 ## 红线
 
 - 前端无 API key、无任何 model/tool 逻辑:一切经 AG-UI + REST,业务判断零行。
 - 依赖装在本目录 `package-lock.json`,不进 Python workspace。
+- 会话恢复走「快照而非重放」:经 GET /sessions/{id}/history 的持久化投影重建条目,
+  不重放事件流(重放会再执行工具,副作用风险设计层面禁死)。

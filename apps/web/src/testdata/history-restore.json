@@ -1,0 +1,357 @@
+{
+  "frames": [
+    {
+      "id": 0,
+      "event": "RUN_STARTED",
+      "data": {
+        "type": "RUN_STARTED",
+        "threadId": "sess_restore",
+        "runId": "run_271b3f9d2a564dfb87c3cddf5dcf437b",
+        "protocolVersion": "1.0"
+      }
+    },
+    {
+      "id": 1,
+      "event": "TEXT_MESSAGE_START",
+      "data": {
+        "type": "TEXT_MESSAGE_START",
+        "messageId": "msg-1",
+        "role": "assistant"
+      }
+    },
+    {
+      "id": 2,
+      "event": "TEXT_MESSAGE_CONTENT",
+      "data": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "msg-1",
+        "delta": ""
+      }
+    },
+    {
+      "id": 3,
+      "event": "TOOL_CALL_START",
+      "data": {
+        "type": "TOOL_CALL_START",
+        "toolCallId": "c-read",
+        "toolCallName": "read_file"
+      }
+    },
+    {
+      "id": 4,
+      "event": "TOOL_CALL_ARGS",
+      "data": {
+        "type": "TOOL_CALL_ARGS",
+        "toolCallId": "c-read",
+        "delta": "{\"path\": \"src/app.py\"}"
+      }
+    },
+    {
+      "id": 5,
+      "event": "TEXT_MESSAGE_END",
+      "data": {
+        "type": "TEXT_MESSAGE_END",
+        "messageId": "msg-1"
+      }
+    },
+    {
+      "id": 6,
+      "event": "TOOL_CALL_END",
+      "data": {
+        "type": "TOOL_CALL_END",
+        "toolCallId": "c-read"
+      }
+    },
+    {
+      "id": 7,
+      "event": "TOOL_CALL_RESULT",
+      "data": {
+        "type": "TOOL_CALL_RESULT",
+        "toolCallId": "c-read",
+        "content": "<tool_result>\n{\"payload_version\": 1, \"tool\": \"read_file\", \"path\": \"src/app.py\", \"encoding\": \"utf-8\", \"start_line\": 1, \"end_line\": 2, \"total_lines\": 2, \"truncated\": false, \"lines\": [{\"n\": 1, \"text\": \"def greet(name):\"}, {\"n\": 2, \"text\": \"    return 'hello ' + name\"}], \"text\": \"1→def greet(name):\\n2→    return 'hello ' + name\"}\n</tool_result>",
+        "role": "tool",
+        "isError": false
+      }
+    },
+    {
+      "id": 8,
+      "event": "TEXT_MESSAGE_START",
+      "data": {
+        "type": "TEXT_MESSAGE_START",
+        "messageId": "msg-2",
+        "role": "assistant"
+      }
+    },
+    {
+      "id": 9,
+      "event": "TEXT_MESSAGE_CONTENT",
+      "data": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "msg-2",
+        "delta": ""
+      }
+    },
+    {
+      "id": 10,
+      "event": "TOOL_CALL_START",
+      "data": {
+        "type": "TOOL_CALL_START",
+        "toolCallId": "c-edit",
+        "toolCallName": "edit_file"
+      }
+    },
+    {
+      "id": 11,
+      "event": "TOOL_CALL_ARGS",
+      "data": {
+        "type": "TOOL_CALL_ARGS",
+        "toolCallId": "c-edit",
+        "delta": "{\"path\": \"src/app.py\", \"old_string\": \"'hello '\", \"new_string\": \"'hi, '\"}"
+      }
+    },
+    {
+      "id": 12,
+      "event": "TEXT_MESSAGE_END",
+      "data": {
+        "type": "TEXT_MESSAGE_END",
+        "messageId": "msg-2"
+      }
+    },
+    {
+      "id": 13,
+      "event": "TOOL_CALL_END",
+      "data": {
+        "type": "TOOL_CALL_END",
+        "toolCallId": "c-edit"
+      }
+    },
+    {
+      "id": 14,
+      "event": "TOOL_CALL_RESULT",
+      "data": {
+        "type": "TOOL_CALL_RESULT",
+        "toolCallId": "c-edit",
+        "content": "<tool_result>\n{\"payload_version\": 1, \"tool\": \"edit_file\", \"path\": \"src/app.py\", \"files\": [\"src/app.py\"], \"before\": \"def greet(name):\\n    return 'hello ' + name\\n\", \"after\": \"def greet(name):\\n    return 'hi, ' + name\\n\", \"unified_diff\": \"--- a/src/app.py\\n+++ b/src/app.py\\n@@ -1,2 +1,2 @@\\n def greet(name):\\n-    return 'hello ' + name\\n+    return 'hi, ' + name\", \"created\": false, \"replacements\": 1, \"text\": \"--- a/src/app.py\\n+++ b/src/app.py\\n@@ -1,2 +1,2 @@\\n def greet(name):\\n-    return 'hello ' + name\\n+    return 'hi, ' + name\"}\n</tool_result>",
+        "role": "tool",
+        "isError": false
+      }
+    },
+    {
+      "id": 15,
+      "event": "TEXT_MESSAGE_START",
+      "data": {
+        "type": "TEXT_MESSAGE_START",
+        "messageId": "msg-3",
+        "role": "assistant"
+      }
+    },
+    {
+      "id": 16,
+      "event": "TEXT_MESSAGE_CONTENT",
+      "data": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "msg-3",
+        "delta": ""
+      }
+    },
+    {
+      "id": 17,
+      "event": "TOOL_CALL_START",
+      "data": {
+        "type": "TOOL_CALL_START",
+        "toolCallId": "c-todo",
+        "toolCallName": "todo_add"
+      }
+    },
+    {
+      "id": 18,
+      "event": "TOOL_CALL_ARGS",
+      "data": {
+        "type": "TOOL_CALL_ARGS",
+        "toolCallId": "c-todo",
+        "delta": "{\"title\": \"\\u6062\\u590d\\u540e\\u7ee7\\u7eed\\u5199\\u6d4b\\u8bd5\"}"
+      }
+    },
+    {
+      "id": 19,
+      "event": "TEXT_MESSAGE_END",
+      "data": {
+        "type": "TEXT_MESSAGE_END",
+        "messageId": "msg-3"
+      }
+    },
+    {
+      "id": 20,
+      "event": "TOOL_CALL_END",
+      "data": {
+        "type": "TOOL_CALL_END",
+        "toolCallId": "c-todo"
+      }
+    },
+    {
+      "id": 21,
+      "event": "TOOL_CALL_RESULT",
+      "data": {
+        "type": "TOOL_CALL_RESULT",
+        "toolCallId": "c-todo",
+        "content": "<tool_result>\n{\"payload_version\": 1, \"tool\": \"todo_add\", \"event\": \"added\", \"changed\": {\"id\": \"t1\", \"title\": \"恢复后继续写测试\", \"status\": \"pending\"}, \"items\": [{\"id\": \"t1\", \"title\": \"恢复后继续写测试\", \"status\": \"pending\"}], \"count\": 1, \"text\": \"[pending] t1 恢复后继续写测试\"}\n</tool_result>",
+        "role": "tool",
+        "isError": false
+      }
+    },
+    {
+      "id": 22,
+      "event": "TEXT_MESSAGE_START",
+      "data": {
+        "type": "TEXT_MESSAGE_START",
+        "messageId": "msg-4",
+        "role": "assistant"
+      }
+    },
+    {
+      "id": 23,
+      "event": "TEXT_MESSAGE_CONTENT",
+      "data": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "msg-4",
+        "delta": "读完了、"
+      }
+    },
+    {
+      "id": 24,
+      "event": "TEXT_MESSAGE_CONTENT",
+      "data": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "msg-4",
+        "delta": "改好了、"
+      }
+    },
+    {
+      "id": 25,
+      "event": "TEXT_MESSAGE_CONTENT",
+      "data": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "msg-4",
+        "delta": "任务也记"
+      }
+    },
+    {
+      "id": 26,
+      "event": "TEXT_MESSAGE_CONTENT",
+      "data": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "msg-4",
+        "delta": "上了。"
+      }
+    },
+    {
+      "id": 27,
+      "event": "TEXT_MESSAGE_END",
+      "data": {
+        "type": "TEXT_MESSAGE_END",
+        "messageId": "msg-4"
+      }
+    },
+    {
+      "id": 28,
+      "event": "RUN_FINISHED",
+      "data": {
+        "type": "RUN_FINISHED",
+        "threadId": "sess_restore",
+        "runId": "run_271b3f9d2a564dfb87c3cddf5dcf437b",
+        "result": "stop",
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        }
+      }
+    }
+  ],
+  "history": [
+    {
+      "id": "run_271b3f9d2a564dfb87c3cddf5dcf437b-0",
+      "role": "user",
+      "content": "读一下 app.py,把打招呼改掉,再记个任务",
+      "tool_calls": [],
+      "tool_call_id": null,
+      "tool_is_error": false
+    },
+    {
+      "id": "run_271b3f9d2a564dfb87c3cddf5dcf437b-1",
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "c-read",
+          "name": "read_file",
+          "arguments": "{\"path\": \"src/app.py\"}"
+        }
+      ],
+      "tool_call_id": null,
+      "tool_is_error": false
+    },
+    {
+      "id": "run_271b3f9d2a564dfb87c3cddf5dcf437b-2",
+      "role": "tool",
+      "content": "<tool_result>\n{\"payload_version\": 1, \"tool\": \"read_file\", \"path\": \"src/app.py\", \"encoding\": \"utf-8\", \"start_line\": 1, \"end_line\": 2, \"total_lines\": 2, \"truncated\": false, \"lines\": [{\"n\": 1, \"text\": \"def greet(name):\"}, {\"n\": 2, \"text\": \"    return 'hello ' + name\"}], \"text\": \"1→def greet(name):\\n2→    return 'hello ' + name\"}\n</tool_result>",
+      "tool_calls": [],
+      "tool_call_id": "c-read",
+      "tool_is_error": false
+    },
+    {
+      "id": "run_271b3f9d2a564dfb87c3cddf5dcf437b-3",
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "c-edit",
+          "name": "edit_file",
+          "arguments": "{\"path\": \"src/app.py\", \"old_string\": \"'hello '\", \"new_string\": \"'hi, '\"}"
+        }
+      ],
+      "tool_call_id": null,
+      "tool_is_error": false
+    },
+    {
+      "id": "run_271b3f9d2a564dfb87c3cddf5dcf437b-4",
+      "role": "tool",
+      "content": "<tool_result>\n{\"payload_version\": 1, \"tool\": \"edit_file\", \"path\": \"src/app.py\", \"files\": [\"src/app.py\"], \"before\": \"def greet(name):\\n    return 'hello ' + name\\n\", \"after\": \"def greet(name):\\n    return 'hi, ' + name\\n\", \"unified_diff\": \"--- a/src/app.py\\n+++ b/src/app.py\\n@@ -1,2 +1,2 @@\\n def greet(name):\\n-    return 'hello ' + name\\n+    return 'hi, ' + name\", \"created\": false, \"replacements\": 1, \"text\": \"--- a/src/app.py\\n+++ b/src/app.py\\n@@ -1,2 +1,2 @@\\n def greet(name):\\n-    return 'hello ' + name\\n+    return 'hi, ' + name\"}\n</tool_result>",
+      "tool_calls": [],
+      "tool_call_id": "c-edit",
+      "tool_is_error": false
+    },
+    {
+      "id": "run_271b3f9d2a564dfb87c3cddf5dcf437b-5",
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "c-todo",
+          "name": "todo_add",
+          "arguments": "{\"title\": \"\\u6062\\u590d\\u540e\\u7ee7\\u7eed\\u5199\\u6d4b\\u8bd5\"}"
+        }
+      ],
+      "tool_call_id": null,
+      "tool_is_error": false
+    },
+    {
+      "id": "run_271b3f9d2a564dfb87c3cddf5dcf437b-6",
+      "role": "tool",
+      "content": "<tool_result>\n{\"payload_version\": 1, \"tool\": \"todo_add\", \"event\": \"added\", \"changed\": {\"id\": \"t1\", \"title\": \"恢复后继续写测试\", \"status\": \"pending\"}, \"items\": [{\"id\": \"t1\", \"title\": \"恢复后继续写测试\", \"status\": \"pending\"}], \"count\": 1, \"text\": \"[pending] t1 恢复后继续写测试\"}\n</tool_result>",
+      "tool_calls": [],
+      "tool_call_id": "c-todo",
+      "tool_is_error": false
+    },
+    {
+      "id": "run_271b3f9d2a564dfb87c3cddf5dcf437b-7",
+      "role": "assistant",
+      "content": "读完了、改好了、任务也记上了。",
+      "tool_calls": [],
+      "tool_call_id": null,
+      "tool_is_error": false
+    }
+  ]
+}

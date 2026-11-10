@@ -116,6 +116,39 @@ async def test_session_crud_full_lifecycle(tmp_path: Path) -> None:
         assert miss.status_code == 404
 
 
+async def test_session_history_endpoint_returns_replayable_snapshot(tmp_path: Path) -> None:
+    """T12-4:历史快照端点——工具卡片 / diff 的全量重建数据源(只读,不重放副作用)。"""
+    app, model = _make_app(
+        tmp_path,
+        [
+            _calls_response("c1", "todo_add", {"title": "快照任务"}),
+            "历史回答",
+        ],
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
+        await client.post("/sessions", json={"session_id": "sess_hist"})
+        run = await client.post("/runs", json={"message": "记个任务", "session_id": "sess_hist"})
+        assert run.status_code == 202, run.text
+        ch = app.state.ms.registry.get(run.json()["run_id"])
+        await ch.task
+
+        hist = await client.get("/sessions/sess_hist/history")
+        assert hist.status_code == 200, hist.text
+        messages = hist.json()["messages"]
+        assert [m["role"] for m in messages] == ["user", "assistant", "tool", "assistant"]
+        # 工具卡片重建所需的全部事实:call 名 / 参数 / 结果 content(payload 原文)
+        assert messages[1]["tool_calls"][0]["id"] == "c1"
+        assert messages[1]["tool_calls"][0]["name"] == "todo_add"
+        assert messages[2]["tool_call_id"] == "c1"  # assistant 调用与 tool 结果的配对键
+        assert messages[2]["tool_is_error"] is False
+        assert "<tool_result>" in messages[2]["content"]  # payload 原文:diff/结构在前端解析
+
+        # 未知会话 404
+        miss = await client.get("/sessions/sess_ghost/history")
+        assert miss.status_code == 404
+    model.assert_exhausted()
+
+
 async def test_restart_session_listed_and_history_resumes(tmp_path: Path) -> None:
     """持久化验收:进程「重启」(重建 app,同一 sqlite + 索引文件)后会话可列、历史续跑。"""
     app, model = _make_app(

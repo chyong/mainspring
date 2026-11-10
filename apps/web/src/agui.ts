@@ -22,13 +22,60 @@ export type AguiEvent =
   | { type: "TOOL_CALL_END"; toolCallId: string }
   | { type: "TOOL_CALL_RESULT"; toolCallId: string; content: string; role: string; isError: boolean }
   | { type: "CUSTOM"; name: string; value: Record<string, unknown> }
-  | { type: "RUN_FINISHED"; threadId: string; runId: string; result: unknown }
+  | { type: "RUN_FINISHED"; threadId: string; runId: string; result: unknown; usage: unknown }
   | { type: "RUN_ERROR"; message: string; code: string };
 
 export interface StartRunResult {
   runId: string;
   eventsUrl: string;
   threadId: string;
+}
+
+/** 会话 REST(T11-4):列表条目(创建序,含活跃态与消息数)。 */
+export interface SessionSummary {
+  session_id: string;
+  created_at: string;
+  message_count: number;
+  active: boolean;
+}
+
+/** 历史快照端点(T12-4):持久化消息的结构化投影,只读重建数据源。 */
+export interface HistoryMessage {
+  id: string;
+  role: string;
+  content: string;
+  tool_calls: { id: string; name: string; arguments: string }[];
+  tool_call_id: string | null;
+  tool_is_error: boolean;
+}
+
+export async function listSessions(): Promise<SessionSummary[]> {
+  const res = await fetch("/sessions");
+  if (!res.ok) throw new Error(`GET /sessions 失败(${res.status})`);
+  const body = (await res.json()) as { sessions: SessionSummary[] };
+  return body.sessions;
+}
+
+export async function createSession(sessionId?: string): Promise<SessionSummary> {
+  const res = await fetch("/sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId ?? null }),
+  });
+  if (!res.ok) throw new Error(`POST /sessions 失败(${res.status})`);
+  return (await res.json()) as SessionSummary;
+}
+
+export async function deleteSession(sessionId: string): Promise<void> {
+  const res = await fetch(`/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+  if (!res.ok) throw new Error(`DELETE /sessions 失败(${res.status})`);
+}
+
+export async function loadHistory(sessionId: string): Promise<HistoryMessage[]> {
+  const res = await fetch(`/sessions/${encodeURIComponent(sessionId)}/history`);
+  if (!res.ok) throw new Error(`GET history 失败(${res.status})`);
+  const body = (await res.json()) as { messages: HistoryMessage[] };
+  return body.messages;
 }
 
 /** 触发运行:202 返回 run_id + events_url(REST 语义,T11-3 冻结)。 */

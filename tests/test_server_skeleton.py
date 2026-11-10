@@ -19,6 +19,7 @@ EXPECTED_ROUTES = {
     ("POST", "/sessions"),
     ("GET", "/sessions"),
     ("GET", "/sessions/{session_id}"),
+    ("GET", "/sessions/{session_id}/history"),
     ("DELETE", "/sessions/{session_id}"),
     ("GET", "/runs/{run_id}/pending"),
     ("POST", "/runs/{run_id}/approve"),

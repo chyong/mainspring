@@ -16,12 +16,240 @@ body {
 .chat {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-width: 0;
   height: 100vh;
   max-width: 860px;
   margin: 0 auto;
   background: #ffffff;
   border-left: 1px solid #e5e7eb;
   border-right: 1px solid #e5e7eb;
+}
+
+/* ---------------------------------------------------------------- 侧栏(T12-4) */
+
+.shell {
+  display: flex;
+  height: 100vh;
+}
+
+.sidebar {
+  flex: none;
+  width: 240px;
+  display: flex;
+  flex-direction: column;
+  background: #f9fafb;
+  border-right: 1px solid #e5e7eb;
+  padding: 12px 10px;
+  gap: 8px;
+}
+
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sidebar-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.sidebar-new {
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  background: #ffffff;
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.sidebar-new:disabled,
+.sidebar-item:disabled,
+.sidebar-delete:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sidebar-empty {
+  font-size: 12px;
+  color: #8b949e;
+  padding: 8px 4px;
+}
+
+.sidebar-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sidebar-list li {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.sidebar-item {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sidebar-item:hover {
+  background: #eef2f5;
+}
+
+.sidebar-item.active {
+  background: #e8f0fe;
+  border-color: #1f6feb33;
+}
+
+.sidebar-item-name {
+  font-size: 13px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-item-meta {
+  font-size: 11px;
+  color: #8b949e;
+}
+
+.sidebar-delete {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: #8b949e;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0 6px;
+}
+
+.sidebar-delete:hover {
+  color: #b3261e;
+}
+
+/* ---------------------------------------------------------------- 用量与提示(T12-4) */
+
+.usage-badge {
+  font-size: 12px;
+  font-family: Consolas, Menlo, monospace;
+  color: #57606a;
+  background: #eef2f5;
+  border-radius: 999px;
+  padding: 2px 10px;
+}
+
+.chat-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 16px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #fdecea;
+  color: #b3261e;
+  font-size: 12px;
+}
+
+.chat-notice-close {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+/* ---------------------------------------------------------------- todo 面板(T12-4) */
+
+.todo-panel {
+  border-top: 1px solid #e5e7eb;
+  padding: 8px 16px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.todo-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.todo-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.todo-progress {
+  font-size: 12px;
+  color: #57606a;
+  font-family: Consolas, Menlo, monospace;
+}
+
+.todo-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.todo-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.todo-status {
+  flex: none;
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 999px;
+}
+
+.todo-pending .todo-status {
+  background: #eef2f5;
+  color: #57606a;
+}
+
+.todo-in_progress .todo-status {
+  background: #fff3e0;
+  color: #b26a00;
+}
+
+.todo-completed .todo-status {
+  background: #e6f4ea;
+  color: #1e7d43;
+}
+
+.todo-completed .todo-text {
+  color: #8b949e;
+  text-decoration: line-through;
+}
+
+.todo-text {
+  word-break: break-word;
 }
 
 .chat-header {

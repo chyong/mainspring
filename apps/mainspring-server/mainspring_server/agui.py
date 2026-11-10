@@ -135,6 +135,9 @@ class AguiEncoder:
                     "threadId": self._thread,
                     "runId": event.run_id,
                     "result": event.payload.get("finish_reason"),
+                    # 扩展字段(T12-4 注记):total_usage 是 run 全程用量聚合,
+                    # 口径 = Usage.budget_tokens(缓存读写计入);前端预算条数据源
+                    "usage": event.payload.get("total_usage"),
                 },
             ]
         if event.type == "run_failed":

@@ -1,13 +1,16 @@
 /**
- * 审批交互状态(T12-3):CUSTOM(mainspring.approval_*)事件 → 审批条目。
+ * 聊天状态与事件→条目变换(T12-2/T12-3/T12-4)。
  *
  * 协议语义(ADR-016 第 3 条):挂起不终止 run——审批卡片出现后事件流保持打开,
  * 裁决(POST approve/deny)后同一 run_id 续跑,续跑事件继续从同一流到达。
  * 裁决走 T11-5 REST:纯转发内核;410 = TTL 过期(pending 已被内核收口),
  * 409 = 重复裁决 / 状态不对,404 = run 不存在。
+ * T12-4 增补:历史快照重建(itemsFromHistory)、todo 三态提取(extractTodos)、
+ * 用量口径(computeUsage,= input + output + cache_creation + cache_read)。
  */
 
-import { startRun, streamEvents, type AguiEvent } from "./agui";
+import { loadHistory, startRun, streamEvents, type AguiEvent, type HistoryMessage } from "./agui";
+import { parseToolResult } from "./payload";
 import { useCallback, useRef, useState } from "react";
 
 export type ChatItem =
@@ -128,6 +131,130 @@ export function itemsFromEvents(events: AguiEvent[]): ChatItem[] {
   return items;
 }
 
+/* ---------------------------------------------------------------- T12-4:历史快照重建 */
+
+/**
+ * 历史快照 → 条目(纯函数,T12-4)。
+ *
+ * 口径:快照而非重放——server 的 history 端点是 store 持久化消息的结构化投影,
+ * 不执行工具、不重算 diff;前端只做 tool_call_id 配对(assistant.tool_calls ↔
+ * tool 消息)回填 result/isError。工具消息可能出现在 assistant 之后,所以先
+ * 全量扫描建结果映射,再按消息顺序生成条目。
+ */
+export function itemsFromHistory(messages: HistoryMessage[]): ChatItem[] {
+  const resultById = new Map<string, { content: string; isError: boolean }>();
+  for (const message of messages) {
+    if (message.role === "tool" && message.tool_call_id !== null) {
+      resultById.set(message.tool_call_id, {
+        content: message.content,
+        isError: message.tool_is_error,
+      });
+    }
+  }
+  const items: ChatItem[] = [];
+  for (const message of messages) {
+    if (message.role === "user") {
+      items.push({ kind: "user", text: message.content });
+    } else if (message.role === "assistant") {
+      if (message.content !== "") {
+        items.push({ kind: "assistant", id: message.id, text: message.content, streaming: false });
+      }
+      for (const call of message.tool_calls) {
+        const result = resultById.get(call.id);
+        items.push({
+          kind: "tool",
+          id: call.id,
+          name: call.name,
+          args: call.arguments,
+          result: result?.content ?? null,
+          isError: result?.isError ?? false,
+        });
+      }
+    }
+    // 其余 role(system 等)不进聊天区:快照投影只含 user/assistant/tool
+  }
+  return items;
+}
+
+/* ---------------------------------------------------------------- T12-4:todo 三态 */
+
+export type TodoStatus = "pending" | "in_progress" | "completed";
+
+export interface TodoItemView {
+  id: string;
+  title: string;
+  status: TodoStatus;
+}
+
+const TODO_STATUSES: ReadonlySet<string> = new Set(["pending", "in_progress", "completed"]);
+
+/**
+ * 条目序列 → todo 清单(纯函数,T12-4)。
+ *
+ * 数据源口径与内核一致(T10-5):todo 变更走 todo_* 工具,TOOL_CALL_RESULT
+ * payload 每次携带全量 items——所以逐条目向后扫描、整批替换,最后一个
+ * 带 items 的 todo_* 条目就是当前清单。非 todo_* 工具、解析失败一律跳过。
+ */
+export function extractTodos(items: ChatItem[]): TodoItemView[] {
+  let todos: TodoItemView[] = [];
+  for (const item of items) {
+    if (item.kind !== "tool" || item.result === null) continue;
+    const { payload } = parseToolResult(item.result);
+    if (payload === null || !payload.tool.startsWith("todo_")) continue;
+    const raw = payload.items;
+    if (!Array.isArray(raw)) continue;
+    const parsed: TodoItemView[] = [];
+    let valid = true;
+    for (const entry of raw) {
+      if (entry === null || typeof entry !== "object") {
+        valid = false;
+        break;
+      }
+      const record = entry as Record<string, unknown>;
+      const status = String(record.status ?? "");
+      if (!TODO_STATUSES.has(status)) {
+        valid = false;
+        break;
+      }
+      parsed.push({
+        id: String(record.id ?? ""),
+        title: String(record.title ?? ""),
+        status: status as TodoStatus,
+      });
+    }
+    if (valid) todos = parsed;
+  }
+  return todos;
+}
+
+/* ---------------------------------------------------------------- T12-4:用量口径 */
+
+export interface UsageInfo {
+  input: number;
+  output: number;
+  cacheCreation: number;
+  cacheRead: number;
+  /** 内核预算口径:budget = input + output + cache_creation + cache_read(reasoning 不另计) */
+  budget: number;
+}
+
+/**
+ * RUN_FINISHED.usage(内核 total_usage 的 model_dump)→ 展示口径(纯函数)。
+ * 字段缺失按 0;整体形状不对返回 null(不猜)。
+ */
+export function computeUsage(raw: unknown): UsageInfo | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const input = Number(record.input_tokens ?? 0);
+  const output = Number(record.output_tokens ?? 0);
+  const cacheCreation = Number(record.cache_creation_tokens ?? 0);
+  const cacheRead = Number(record.cache_read_tokens ?? 0);
+  if (![input, output, cacheCreation, cacheRead].every((value) => Number.isFinite(value))) {
+    return null;
+  }
+  return { input, output, cacheCreation, cacheRead, budget: input + output + cacheCreation + cacheRead };
+}
+
 export interface ResolveOutcome {
   ok: boolean;
   expired: boolean;
@@ -158,6 +285,7 @@ export async function resolveApproval(
 export function useChat() {
   const [items, setItems] = useState<ChatItem[]>([]);
   const [runState, setRunState] = useState<RunState>("idle");
+  const [usage, setUsage] = useState<UsageInfo | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const runIdRef = useRef<string | null>(null);
 
@@ -165,6 +293,7 @@ export function useChat() {
     if (runState === "running") return;
     setItems((prev) => [...prev, { kind: "user", text: message }]);
     setRunState("running");
+    setUsage(null); // 新 run 的用量从零起算
     const controller = new AbortController();
     abortRef.current = controller;
     try {
@@ -172,6 +301,10 @@ export function useChat() {
       runIdRef.current = runId;
       for await (const event of streamEvents(eventsUrl, controller.signal)) {
         setItems((prev) => applyEventTo(prev, event));
+        if (event.type === "RUN_FINISHED") {
+          const parsed = computeUsage(event.usage);
+          if (parsed !== null) setUsage(parsed);
+        }
         if (event.type === "CUSTOM" && event.name === APPROVAL_PENDING) {
           void enrichPending(setItems, runId, String(event.value.call_id ?? ""));
         }
@@ -188,6 +321,18 @@ export function useChat() {
       abortRef.current = null;
     }
   }, [runState]);
+
+  /** 会话恢复(T12-4):整批替换条目——经历史快照重建,不与当前条目合并。 */
+  const replaceItems = useCallback((next: ChatItem[]) => {
+    setItems(next);
+    setUsage(null); // 历史快照没有 usage:用量只在恢复后的新 run 里累计
+  }, []);
+
+  /** 恢复会话:拉快照 → 重建条目。失败上抛给调用方(侧栏提示)。 */
+  const restore = useCallback(async (sessionId: string) => {
+    const messages = await loadHistory(sessionId);
+    replaceItems(itemsFromHistory(messages));
+  }, [replaceItems]);
 
   const resolve = useCallback(
     async (callId: string, decision: "approve" | "deny", reason?: string): Promise<ResolveOutcome> => {
@@ -210,7 +355,7 @@ export function useChat() {
     abortRef.current?.abort(); // 只断本地订阅:server 侧 run 继续跑完(断开即停推)
   }, []);
 
-  return { items, runState, send, stop, resolve };
+  return { items, runState, usage, send, stop, resolve, replaceItems, restore };
 }
 
 /** 挂起后拉 GET /runs/{id}/pending 填充卡片详情(T10-3 diff 预览);失败静默。 */

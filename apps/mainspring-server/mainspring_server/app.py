@@ -268,6 +268,40 @@ async def get_session(session_id: str, http: Request) -> JSONResponse:
     return JSONResponse(content={**record, "message_count": len(messages), "messages": preview})
 
 
+@sessions_router.get("/{session_id}/history")
+async def get_session_history(session_id: str, http: Request) -> JSONResponse:
+    """会话历史快照(T12-4):只读重建数据源,前端经它全量还原工具卡片与 diff。
+
+    「快照而非重放」红线:这里只把 store 里的持久化消息投影成结构化形状,
+    不执行任何工具、不重算任何 diff(diff 在写操作发生时已随 payload 落库)。
+    """
+    ms = http.app.state.ms
+    if ms.runner is None:
+        return _todo("T11-4")
+    if ms.session_index.get(session_id) is None:
+        raise HTTPException(status_code=404, detail=f"未知会话:{session_id}")
+    messages = await ms.runner.session(session_id).load()
+    return JSONResponse(
+        content={
+            "session_id": session_id,
+            "messages": [
+                {
+                    "id": m.id,
+                    "role": m.role,
+                    "content": m.content,
+                    "tool_calls": [
+                        {"id": c.id, "name": c.name, "arguments": c.arguments}
+                        for c in (m.tool_calls or [])
+                    ],
+                    "tool_call_id": m.tool_call_id,
+                    "tool_is_error": m.tool_is_error,
+                }
+                for m in messages
+            ],
+        }
+    )
+
+
 @sessions_router.delete("/{session_id}")
 async def delete_session(session_id: str, http: Request) -> JSONResponse:
     ms = http.app.state.ms
