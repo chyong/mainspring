@@ -1,0 +1,580 @@
+{
+  "schema_version": 2,
+  "provider": "testmodel",
+  "model": "scripted",
+  "case": "m9-e2e",
+  "recorded_at": "2026-11-10T05:05:35+00:00",
+  "interactions": [
+    {
+      "request": {
+        "messages_digest": "e55555208db04a7a",
+        "message_count": 2,
+        "tool_names": [
+          "read_file",
+          "write_file",
+          "edit_file",
+          "glob",
+          "grep",
+          "bash",
+          "todo_add",
+          "todo_update",
+          "todo_list"
+        ],
+        "tools_digest": "cc48d229ef0c096f"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": null,
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "c1",
+              "name": "todo_add",
+              "arguments": "{\"title\": \"定位 greet 的全部引用\"}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "attempts": 1
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "76583c121b490d09",
+        "message_count": 4,
+        "tool_names": [
+          "read_file",
+          "write_file",
+          "edit_file",
+          "glob",
+          "grep",
+          "bash",
+          "todo_add",
+          "todo_update",
+          "todo_list"
+        ],
+        "tools_digest": "cc48d229ef0c096f"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": null,
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "c2",
+              "name": "glob",
+              "arguments": "{\"pattern\": \"*.py\"}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "attempts": 1
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "b033cac802ee0dd8",
+        "message_count": 6,
+        "tool_names": [
+          "read_file",
+          "write_file",
+          "edit_file",
+          "glob",
+          "grep",
+          "bash",
+          "todo_add",
+          "todo_update",
+          "todo_list"
+        ],
+        "tools_digest": "cc48d229ef0c096f"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": null,
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "c3",
+              "name": "grep",
+              "arguments": "{\"pattern\": \"greet\"}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "attempts": 1
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "4d3b297edc849064",
+        "message_count": 8,
+        "tool_names": [
+          "read_file",
+          "write_file",
+          "edit_file",
+          "glob",
+          "grep",
+          "bash",
+          "todo_add",
+          "todo_update",
+          "todo_list"
+        ],
+        "tools_digest": "cc48d229ef0c096f"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": null,
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "c4",
+              "name": "read_file",
+              "arguments": "{\"path\": \"greeting.py\"}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "attempts": 1
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "db7079fa740506b8",
+        "message_count": 10,
+        "tool_names": [
+          "read_file",
+          "write_file",
+          "edit_file",
+          "glob",
+          "grep",
+          "bash",
+          "todo_add",
+          "todo_update",
+          "todo_list"
+        ],
+        "tools_digest": "cc48d229ef0c096f"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": null,
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "c5",
+              "name": "edit_file",
+              "arguments": "{\"path\": \"greeting.py\", \"old_string\": \"def greet(name):\", \"new_string\": \"def hello(name):\"}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "attempts": 1
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "5d1af25ce4bcbfab",
+        "message_count": 12,
+        "tool_names": [
+          "read_file",
+          "write_file",
+          "edit_file",
+          "glob",
+          "grep",
+          "bash",
+          "todo_add",
+          "todo_update",
+          "todo_list"
+        ],
+        "tools_digest": "cc48d229ef0c096f"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": null,
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "c6",
+              "name": "edit_file",
+              "arguments": "{\"path\": \"greeting.py\", \"old_string\": \"def greet(name):\\n    return \\\"hello, \\\" + name\", \"new_string\": \"def hello(name):\\n    return \\\"hello, \\\" + name\"}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "attempts": 1
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "77e7437354def659",
+        "message_count": 14,
+        "tool_names": [
+          "read_file",
+          "write_file",
+          "edit_file",
+          "glob",
+          "grep",
+          "bash",
+          "todo_add",
+          "todo_update",
+          "todo_list"
+        ],
+        "tools_digest": "cc48d229ef0c096f"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": null,
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "c7",
+              "name": "edit_file",
+              "arguments": "{\"path\": \"app.py\", \"old_string\": \"from greeting import greet\", \"new_string\": \"from greeting import hello\"}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "attempts": 1
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "c2b8a9d622a00d82",
+        "message_count": 16,
+        "tool_names": [
+          "read_file",
+          "write_file",
+          "edit_file",
+          "glob",
+          "grep",
+          "bash",
+          "todo_add",
+          "todo_update",
+          "todo_list"
+        ],
+        "tools_digest": "cc48d229ef0c096f"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": null,
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "c8",
+              "name": "edit_file",
+              "arguments": "{\"path\": \"app.py\", \"old_string\": \"return greet(\\\"mainspring\\\")\", \"new_string\": \"return hello(\\\"mainspring\\\")\"}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "attempts": 1
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "5061ac21f47f5adf",
+        "message_count": 18,
+        "tool_names": [
+          "read_file",
+          "write_file",
+          "edit_file",
+          "glob",
+          "grep",
+          "bash",
+          "todo_add",
+          "todo_update",
+          "todo_list"
+        ],
+        "tools_digest": "cc48d229ef0c096f"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": null,
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "c9",
+              "name": "bash",
+              "arguments": "{\"command\": \"python -m unittest -q\"}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "attempts": 1
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "579911a37f8dbeff",
+        "message_count": 20,
+        "tool_names": [
+          "read_file",
+          "write_file",
+          "edit_file",
+          "glob",
+          "grep",
+          "bash",
+          "todo_add",
+          "todo_update",
+          "todo_list"
+        ],
+        "tools_digest": "cc48d229ef0c096f"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": null,
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "c10",
+              "name": "todo_update",
+              "arguments": "{\"id\": \"t1\", \"status\": \"in_progress\"}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "attempts": 1
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "3b1814ec3a8387c4",
+        "message_count": 22,
+        "tool_names": [
+          "read_file",
+          "write_file",
+          "edit_file",
+          "glob",
+          "grep",
+          "bash",
+          "todo_add",
+          "todo_update",
+          "todo_list"
+        ],
+        "tools_digest": "cc48d229ef0c096f"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": null,
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "c11",
+              "name": "todo_list",
+              "arguments": "{}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "attempts": 1
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "ea91bc34d7df5d76",
+        "message_count": 24,
+        "tool_names": [
+          "read_file",
+          "write_file",
+          "edit_file",
+          "glob",
+          "grep",
+          "bash",
+          "todo_add",
+          "todo_update",
+          "todo_list"
+        ],
+        "tools_digest": "cc48d229ef0c096f"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "已把 greet 改名为 hello,同步 app.py 并跑过 unittest。",
+          "thinking": null,
+          "thinking_signature": null,
+          "tool_calls": [],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "stop",
+        "attempts": 1
+      }
+    }
+  ],
+  "expected": null
+}
