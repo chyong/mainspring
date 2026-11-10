@@ -121,8 +121,8 @@ pythonpath = ["."]
 # 异步测试统一 asyncio 模式(Runner / ChatModel 全链路 async)
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-# core 覆盖率门禁 ≥85%(验收标准)
-addopts = "--cov=mainspring --cov-report=term-missing --cov-fail-under=85 -q"
+# core 覆盖率门禁 ≥85%(验收标准);coding-tools 同口径纳入统计(实测合并 ~99%)
+addopts = "--cov=mainspring --cov=mainspring_coding_tools --cov-report=term-missing --cov-fail-under=85 -q"
 
 [tool.importlinter]
 root_packages = [
