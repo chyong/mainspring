@@ -29,7 +29,7 @@ import json
 import random
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, get_type_hints
+from typing import Any, get_type_hints, overload
 
 from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 
@@ -179,6 +179,34 @@ class ToolRegistry:
 
 
 # ------------------------------------------------------------------ 装饰器
+
+
+@overload
+def tool(
+    func: Callable[..., Any],
+    *,
+    name: str | None = None,
+    description: str | None = None,
+    timeout: float = 60.0,
+    strict: bool = False,
+    idempotent: bool = False,
+    untrusted: bool = False,
+    retry: RetryPolicy | None = None,
+) -> Tool: ...
+
+
+@overload
+def tool(
+    func: None = None,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+    timeout: float = 60.0,
+    strict: bool = False,
+    idempotent: bool = False,
+    untrusted: bool = False,
+    retry: RetryPolicy | None = None,
+) -> Callable[[Callable[..., Any]], Tool]: ...
 
 
 def tool(

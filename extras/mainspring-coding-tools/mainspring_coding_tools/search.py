@@ -61,7 +61,9 @@ def glob_payload(
     # 二级键用相对路径:mtime 相同的文件(同一批写入)也要有确定顺序,快照才稳
     matches.sort(key=lambda item: (-item.stat().st_mtime, policy.relative(item)))
     limited, truncated = truncated_slice(matches, limit)
-    entries = [{"path": policy.relative(item), "size": item.stat().st_size} for item in limited]
+    entries: list[dict[str, Any]] = [
+        {"path": policy.relative(item), "size": item.stat().st_size} for item in limited
+    ]
     return base_payload(
         "glob",
         pattern=pattern,
@@ -113,7 +115,9 @@ def grep_payload(
     }
     if mode == "content":
         limited, truncated = truncated_slice(hits, max_matches)
-        entries = [{"path": item[0], "line": item[1], "text": item[2]} for item in limited]
+        entries: list[dict[str, Any]] = [
+            {"path": item[0], "line": item[1], "text": item[2]} for item in limited
+        ]
         return base_payload(
             "grep",
             **common,
@@ -126,15 +130,17 @@ def grep_payload(
     counts: dict[str, int] = {}
     for relative, _number, _text in hits:
         counts[relative] = counts.get(relative, 0) + 1
-    files = [{"path": key, "count": value} for key, value in sorted(counts.items())]
-    limited, truncated = truncated_slice(files, max_matches)
+    files: list[dict[str, Any]] = [
+        {"path": key, "count": value} for key, value in sorted(counts.items())
+    ]
+    limited_files, truncated_files = truncated_slice(files, max_matches)
     return base_payload(
         "grep",
         **common,
         count=len(hits),
-        truncated=truncated,
-        files=limited,
-        text="\n".join(f"{e['path']}:{e['count']}" for e in limited),
+        truncated=truncated_files,
+        files=limited_files,
+        text="\n".join(f"{e['path']}:{e['count']}" for e in limited_files),
     )
 
 

@@ -92,7 +92,8 @@ def render_event(event: RunEvent, *, ansi: bool = True) -> str | None:
         )
     if kind == "tool_call":
         name = payload.get("name", "?")
-        result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
+        raw_result = payload.get("result")
+        result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
         flag = "错误" if result.get("is_error") else "完成"
         color = _RED if result.get("is_error") else _CYAN
         lines = [_paint(f"\n[tool] {name} · {flag}", color, ansi=ansi)]

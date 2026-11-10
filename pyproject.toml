@@ -99,7 +99,7 @@ select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF"]
 [tool.mypy]
 python_version = "3.11"
 strict = true
-files = ["core", "apps/mainspring-server"]
+files = ["core", "apps/mainspring-server", "extras/mainspring-coding-tools"]
 # mainspring(core/) 是 setuptools package-dir 映射的导入名,PEP 660 dynamic finder
 # 无法被 mypy 静态解析;shim 目录做显式重导出(strict 禁 implicit reexport,故用
 # as 别名)。shim 只供 mypy 用,运行时不 import;覆盖面守卫在 test_server_skeleton。

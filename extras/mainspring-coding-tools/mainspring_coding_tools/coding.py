@@ -130,8 +130,10 @@ def _board_from_deps(deps: Any) -> TodoBoard | None:
     candidate = getattr(deps, "todo", None)
     if isinstance(candidate, TodoBoard):
         return candidate
-    if isinstance(deps, dict) and isinstance(deps.get("todo"), TodoBoard):
-        return deps["todo"]
+    if isinstance(deps, dict):
+        todo = deps.get("todo")
+        if isinstance(todo, TodoBoard):
+            return todo
     return None
 
 

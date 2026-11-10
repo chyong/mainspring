@@ -72,12 +72,17 @@ def test_apps_are_out_of_the_pypi_release_flow() -> None:
 
 
 def test_mypy_strict_scope_covers_core_and_apps() -> None:
-    """口径显式声明而非静默降档:实测 apps 过 strict 后纳入门禁(ADR-015 第 5 条)。
+    """口径显式声明而非静默降档:实测通过 strict 的包才纳入门禁(ADR-015 第 5 条)。
 
-    守卫含义:files 必须恰好覆盖 core + 全部已纳管应用;再新增应用时要么实测过
-    strict 后加进名单,要么在 ADR 显式声明排除理由,不许悄悄少扫。
+    守卫含义:files 必须恰好覆盖 core + 全部已纳管应用 / 外挂;新增包时要么实测过
+    strict 后加进名单,要么在 ADR 显式声明排除理由,不许悄悄少扫。coding-tools
+    在 P1-2 补齐 shim 与类型后纳入。
     """
-    assert _root_config()["tool"]["mypy"]["files"] == ["core", "apps/mainspring-server"]
+    assert _root_config()["tool"]["mypy"]["files"] == [
+        "core",
+        "apps/mainspring-server",
+        "extras/mainspring-coding-tools",
+    ]
     adr = (ROOT / "docs" / "adr" / "ADR-015-apps-layer-boundary.md").read_text(encoding="utf-8")
     assert "mypy strict 口径" in adr and "不许静默降档" in adr
 

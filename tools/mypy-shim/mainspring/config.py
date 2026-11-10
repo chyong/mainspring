@@ -1,5 +1,11 @@
 # 仅供 mypy 使用(见 types.py 顶部说明);覆盖面守卫在 test_server_agui。
 from core.config import (
+    _interpolate as _interpolate,
+)
+from core.config import (
+    _parse_yaml as _parse_yaml,
+)
+from core.config import (
     build_agent as build_agent,
 )
 from core.config import (
