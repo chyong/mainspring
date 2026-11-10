@@ -1,0 +1,21 @@
+{
+  "encoding": "utf-8",
+  "end_line": 2,
+  "lines": [
+    {
+      "n": 1,
+      "text": "发条供力"
+    },
+    {
+      "n": 2,
+      "text": "擒纵控速"
+    }
+  ],
+  "path": "src/中文.py",
+  "payload_version": 1,
+  "start_line": 1,
+  "text": "1→发条供力\n2→擒纵控速",
+  "tool": "read_file",
+  "total_lines": 2,
+  "truncated": false
+}

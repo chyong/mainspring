@@ -1,0 +1,18 @@
+{
+  "count": 1,
+  "file_glob": "*.py",
+  "matches": [
+    {
+      "line": 1,
+      "path": "src/中文.py",
+      "text": "发条供力"
+    }
+  ],
+  "mode": "content",
+  "path": ".",
+  "pattern": "发条",
+  "payload_version": 1,
+  "text": "src/中文.py:1→发条供力",
+  "tool": "grep",
+  "truncated": false
+}

@@ -1,0 +1,21 @@
+{
+  "count": 2,
+  "file_glob": "*.py",
+  "files": [
+    {
+      "count": 1,
+      "path": "src/util.py"
+    },
+    {
+      "count": 1,
+      "path": "src/中文.py"
+    }
+  ],
+  "mode": "count",
+  "path": ".",
+  "pattern": "发条|Runner",
+  "payload_version": 1,
+  "text": "src/util.py:1\nsrc/中文.py:1",
+  "tool": "grep",
+  "truncated": false
+}

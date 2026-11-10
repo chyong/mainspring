@@ -61,7 +61,9 @@ def test_extras_depend_on_core_and_new_extra_needs_no_third_party() -> None:
 
 
 def test_coding_tools_package_is_installable() -> None:
-    """骨架期公开面为空,但包必须能被裸 uv sync 收编后导入(import-linter 也靠它)。"""
+    """包必须能被裸 uv sync 收编后导入(import-linter 也靠它),公开面随卡演进。"""
     module = importlib.import_module("mainspring_coding_tools")
-    assert getattr(module, "__all__", []) == []
+    exported = getattr(module, "__all__", None)
+    assert isinstance(exported, list)
+    assert "build_read_tools" in exported
     assert "M9" in (module.__doc__ or "")

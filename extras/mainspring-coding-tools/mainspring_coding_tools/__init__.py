@@ -12,6 +12,7 @@ core 零改动,外挂可整体卸载;与既有 extras 同规格(workspace 成员
     shell.py    命令执行:bash,沙箱引擎经装配层注入(T10-4)
     coding.py   todo 任务清单工具 + 编码 Agent 装配工厂(T10-5 / T10-7)
     safety.py   SafetyPolicy:项目根白名单 / 危险命令表 / 审批默认值(T10-6)
+    payload.py  结构化 payload 契约:版本号 / 基类 / 截断标志(T10-2 起)
 
 三条设计不变量(先定死,后补必返工):
 
@@ -26,11 +27,41 @@ core 零改动,外挂可整体卸载;与既有 extras 同规格(workspace 成员
    extras 之间产生依赖箭头,需要复用 M7~M8 沙箱资产时走**装配层注入**
    (同 core.config.backends 的间接装配口径),由 CLI / server 把引擎实例送进来。
 
-用法示例(骨架期不产出符号,以下为 T10-7 之后的形态)::
+用法示例(T10-7 之后装配更完整,当前只读工具组已可用)::
 
     from mainspring import Agent
-    from mainspring_coding_tools import build_coding_agent
+    from mainspring_coding_tools import SafetyPolicy, build_read_tools
 
-    agent = build_coding_agent(model, tools=build_coding_tools(policy))
-    # agent.instructions / system_sources / hooks 已按 policy 装配完毕
+    policy = SafetyPolicy(Path.cwd())
+    agent = Agent(..., tools=build_read_tools(policy))
 """
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from mainspring.tool import Tool
+
+from .files import build_file_tools
+from .payload import PAYLOAD_VERSION
+from .safety import SafetyPolicy, UnsafePath
+from .search import build_search_tools
+
+__all__ = [
+    "PAYLOAD_VERSION",
+    "SafetyPolicy",
+    "UnsafePath",
+    "build_file_tools",
+    "build_read_tools",
+    "build_search_tools",
+]
+
+
+def build_read_tools(root: Path | str | SafetyPolicy | None = None) -> list[Tool]:
+    """只读工具组(T10-2):read_file / glob / grep,共用一份 SafetyPolicy。
+
+    传 SafetyPolicy 时直接复用(写工具、执行工具将共用同一份策略对象);
+    传路径或 None 时按该目录 / 当前工作目录构造。装配层只需造一次策略。
+    """
+    policy = root if isinstance(root, SafetyPolicy) else SafetyPolicy(Path(root or Path.cwd()))
+    return [*build_file_tools(policy), *build_search_tools(policy)]

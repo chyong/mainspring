@@ -1,0 +1,18 @@
+{
+  "count": 2,
+  "matches": [
+    {
+      "path": "src/中文.py",
+      "size": 28
+    },
+    {
+      "path": "src/util.py",
+      "size": 25
+    }
+  ],
+  "pattern": "**/*.py",
+  "payload_version": 1,
+  "text": "src/中文.py\nsrc/util.py",
+  "tool": "glob",
+  "truncated": false
+}

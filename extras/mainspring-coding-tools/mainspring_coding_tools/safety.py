@@ -1,5 +1,17 @@
 """安全总闸 SafetyPolicy(T10-6):路径白名单 / 危险命令表 / 审批默认值。
 
+T10-2 先落地「路径白名单」这一格(读工具要用),T10-6 再补危险命令表、审批
+默认值、Guardrail / PermissionHook 适配器与 yaml 装配——本卡不提前把总装干完,
+但路径判定从第一行起就只有这一处实现,后续不重写、不散落。
+
+根目录纪律(与 T10-6 的 fail-closed 同口径):
+
+- 模型传进来的路径一律按**项目根相对路径**解释,绝对路径直接拒绝
+  (Windows 盘符 / UNC / POSIX 根路径形态各异,放行等于把白名单交给模型);
+- ``..`` 穿越与符号链接由 ``Path.resolve()`` 消解后判定真实位置;
+- 目录遍历跳过构建产物与虚拟环境(``.venv`` / ``site-packages`` / ``.git`` 等),
+  否则一次 grep 会扫进几十万个文件。
+
 分散在各工具里的安全判断收口到一处,单点可信:
 
 - ``project_root`` 白名单:一律拒绝根外路径;先 ``resolve()`` 再判定,
@@ -17,3 +29,90 @@
 ``Hook.pre_tool_use``(allow / deny / require_approval 三态)。本模块只产出
 策略对象与两个适配器,不重编排 Runner 循环(M1 红线:循环体冻结)。
 """
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+__all__ = ["SKIP_DIRS", "SafetyPolicy", "UnsafePath"]
+
+# 遍历跳过目录:构建产物 / 虚拟环境 / 缓存。写死一份在项目内,工具侧不各写一套。
+SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "__pycache__",
+        "site-packages",
+        "node_modules",
+        "dist",
+        "build",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".import_linter_cache",
+        "htmlcov",
+        "site",
+    }
+)
+
+
+class UnsafePath(ValueError):
+    """路径不在项目根白名单内(含绝对路径 / ``..`` 穿越 / 符号链接逃逸)。"""
+
+
+@dataclass(frozen=True)
+class SafetyPolicy:
+    """项目根白名单策略(T10-2 起点;T10-6 扩展为完整总闸)。
+
+    ``root`` 在构造时 resolve 一次:后续所有判定都用同一份真实路径,
+    不受进程 cwd 变化影响(CLI / server 常在不同目录下启动)。
+    """
+
+    root: Path = field(default_factory=Path.cwd)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "root", self.root.resolve())
+
+    def resolve(self, path: str) -> Path:
+        """把模型给的相对路径解析成根内真实路径;根外一律抛 ``UnsafePath``。"""
+        raw = Path(path)
+        if raw.is_absolute():
+            raise UnsafePath(f"拒绝绝对路径 {path}:路径必须相对项目根")
+        target = (self.root / raw).resolve()
+        self._ensure_inside(target, path)
+        return target
+
+    def contains(self, target: Path) -> bool:
+        """真实路径是否落在根内(根本身也算)。"""
+        resolved = target.resolve()
+        return resolved == self.root or self.root in resolved.parents
+
+    def relative(self, target: Path) -> str:
+        """项目相对的 POSIX 风格路径:payload 跨平台一致,快照不因 Windows 反斜杠漂移。"""
+        return target.resolve().relative_to(self.root).as_posix()
+
+    def iter_files(self, subpath: str = ".", file_glob: str = "*") -> list[Path]:
+        """列出根内待扫描文件:跳过构建产物目录,按相对路径排序保证结果确定。
+
+        ``file_glob`` 交给 ``Path.rglob``;含 ``..`` 的模式直接拒绝,
+        避免 pathlib 各版本对上跳形态的处理差异变成安全缺口。
+        """
+        if ".." in Path(file_glob).parts or ".." in Path(subpath).parts:
+            raise UnsafePath(f"拒绝含 .. 的遍历模式:{subpath} / {file_glob}")
+        base = self.resolve(subpath)
+        candidates = [base] if base.is_file() else base.rglob(file_glob)
+        files: list[Path] = []
+        for candidate in candidates:
+            if not candidate.is_file() or not self.contains(candidate):
+                continue
+            parts = candidate.resolve().relative_to(self.root).parts
+            if any(part in SKIP_DIRS for part in parts[:-1]):
+                continue
+            files.append(candidate)
+        return sorted(files, key=lambda item: self.relative(item))
+
+    def _ensure_inside(self, target: Path, original: str) -> None:
+        if not self.contains(target):
+            raise UnsafePath(f"路径 {original} 越出项目根 {self.root}(解析为 {target})")
