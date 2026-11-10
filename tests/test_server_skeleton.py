@@ -115,8 +115,9 @@ def test_five_route_groups_are_registered_and_unimplemented_ones_are_501() -> No
         ("GET", "/sessions/s1", None),
         ("DELETE", "/sessions/s1", None),
         ("GET", "/runs/run_1/pending", None),
-        ("POST", "/runs/run_1/approve", None),
-        ("POST", "/runs/run_1/deny", None),
+        # T11-5 起带 ApprovalDecision 校验,须合法 body 才进 501 分支
+        ("POST", "/runs/run_1/approve", {"json": {"call_id": "c1"}}),
+        ("POST", "/runs/run_1/deny", {"json": {"call_id": "c1"}}),
     ]
     assert len(placeholders) == len(_NOT_IMPLEMENTED)
     for method, path, kwargs in placeholders:

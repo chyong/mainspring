@@ -49,10 +49,17 @@ class AppState:
         agent: Any | None = None,
         deps_factory: Callable[[], Any] | None = None,
         session_index_path: Path | None = None,
+        previewer: Callable[[Any], dict[str, Any]] | None = None,
+        run_config: Any | None = None,
     ) -> None:
         self.runner = runner
         self.agent = agent
         self.deps_factory = deps_factory
+        # 审批预览(T10-3 结构化 diff)由装配层注入:server 不感知任何工具语义,
+        # 只把 PendingCall.call 交给 previewer 渲染,None 即不带 preview 字段
+        self.previewer = previewer
+        # 每次 run 的 RunConfig(如 approval_ttl):装配层定,spawn 透传 runner.run
+        self.run_config = run_config
         self.registry = RunRegistry()
         self.session_index = SessionIndex(session_index_path)
         if runner is not None:
@@ -176,6 +183,7 @@ class RunRegistry:
         deps: Any = None,
         session: Any | None = None,
         timeout_s: float = 10.0,
+        cfg: Any | None = None,
     ) -> RunChannel:
         """发起运行并认领 channel:返回时 run_started 已落缓冲,前端可立即订阅。
 
@@ -186,7 +194,9 @@ class RunRegistry:
             before = frozenset(self._channels)
             self._thread_hint = session.session_id if session is not None else None
             self._new_channel.clear()
-            task = asyncio.create_task(runner.run(agent, message, session=session, deps=deps))
+            task = asyncio.create_task(
+                runner.run(agent, message, session=session, deps=deps, cfg=cfg)
+            )
             try:
                 # Event 唤醒(无轮询延迟):get_or_create 只在建新 channel 时 set,
                 # 状态保持到下次 clear——await 前后的 set 不会丢窗口。锁内串行保证

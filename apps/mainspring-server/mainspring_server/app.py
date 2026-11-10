@@ -25,6 +25,7 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from mainspring.errors import AgentRunError
 from pydantic import BaseModel, Field
 from starlette.responses import Response
 
@@ -61,6 +62,13 @@ class SessionRequest(BaseModel):
     session_id: str | None = Field(default=None, min_length=1)
 
 
+class ApprovalDecision(BaseModel):
+    """审批裁决请求:call_id 必填;reason 拒绝理由(deny 回填给模型,approve 可空)。"""
+
+    call_id: str = Field(min_length=1)
+    reason: str | None = None
+
+
 def _todo(card: str) -> JSONResponse:
     """统一的 501 占位:带卡号,便于联调时定位该找哪张卡。"""
     return JSONResponse(
@@ -73,6 +81,36 @@ def _sse_frame(index: int, event: dict[str, Any]) -> str:
     """SSE 帧:id=缓冲索引(重连游标),event=AG-UI 类型,data=事件 JSON。"""
     data = json.dumps(event, ensure_ascii=False)
     return f"id: {index}\nevent: {event['type']}\ndata: {data}\n\n"
+
+
+def _render_pending(pending: Any, previewer: Any) -> dict[str, Any]:
+    """PendingCall → HTTP 形状:内核字段原样透出,preview 交给注入的渲染器。
+
+    previewer 是装配层注入的可调用(T10-3 preview_diff_payload 的适配位),
+    server 自身不做任何 diff 计算——未注入时 preview 为 None。
+    """
+    return {
+        "call_id": pending.call.id,
+        "name": pending.call.name,
+        "arguments": pending.call.arguments,
+        "reason": pending.reason,
+        "preview": previewer(pending.call) if previewer is not None else None,
+    }
+
+
+def _map_decision_error(exc: Any, run_id: str) -> HTTPException:
+    """内核 AgentRunError → HTTP 状态:按异常文案分类,不做任何审批逻辑判断。
+
+    内核文案(口径见 core/runner.py):「无快照」= run 不存在 → 404;
+    「TTL 过期」= 审批窗已关(pending 已按 deny/ttl_expired 收口)→ 410;
+    其余(call_id 不在 pending / 状态不对 / agent 不一致)→ 409。
+    """
+    text = str(exc)
+    if "无快照" in text:
+        return HTTPException(status_code=404, detail=f"未知 run:{run_id}(无审批快照)")
+    if "TTL 过期" in text:
+        return HTTPException(status_code=410, detail=text)
+    return HTTPException(status_code=409, detail=text)
 
 
 @health_router.get("/healthz")
@@ -104,7 +142,12 @@ async def create_run(request: RunRequest, http: Request) -> JSONResponse:
             )
     try:
         channel = await ms.registry.spawn(
-            ms.runner, ms.agent, request.message, deps=deps, session=session
+            ms.runner,
+            ms.agent,
+            request.message,
+            deps=deps,
+            session=session,
+            cfg=ms.run_config,
         )
     except TimeoutError as exc:
         raise HTTPException(status_code=504, detail="运行未在超时内产出首事件") from exc
@@ -231,21 +274,62 @@ async def delete_session(session_id: str, http: Request) -> JSONResponse:
 
 
 @runs_router.get("/{run_id}/pending")
-async def list_pending(run_id: str) -> JSONResponse:
-    del run_id
-    return _todo("T11-5")
+async def list_pending(run_id: str, http: Request) -> JSONResponse:
+    """列出挂起 run 的待审批调用:权威面是内核 checkpoint 快照,非进程内缓存。"""
+    ms = http.app.state.ms
+    if ms.runner is None:
+        return _todo("T11-5")
+    snapshot = await ms.runner.checkpoint.load_run(run_id)
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail=f"未知 run:{run_id}")
+    if snapshot.status != "pending":
+        raise HTTPException(
+            status_code=409,
+            detail=f"run {run_id} 状态为 {snapshot.status},无待审批调用",
+        )
+    return JSONResponse(
+        content={
+            "run_id": run_id,
+            "status": "pending",
+            "calls": [_render_pending(p, ms.previewer) for p in snapshot.pending],
+        }
+    )
 
 
 @runs_router.post("/{run_id}/approve")
-async def approve_call(run_id: str) -> JSONResponse:
-    del run_id
-    return _todo("T11-5")
+async def approve_call(run_id: str, body: ApprovalDecision, http: Request) -> JSONResponse:
+    """批准:纯转发 Runner.approve,审批逻辑(快照校验 / TTL / 执行回填)全在内核。"""
+    return await _decide(run_id, body, http, "approve")
 
 
 @runs_router.post("/{run_id}/deny")
-async def deny_call(run_id: str) -> JSONResponse:
-    del run_id
-    return _todo("T11-5")
+async def deny_call(run_id: str, body: ApprovalDecision, http: Request) -> JSONResponse:
+    """拒绝:纯转发 Runner.deny;reason 进 tool 消息,模型下一轮可见。"""
+    return await _decide(run_id, body, http, "deny")
+
+
+async def _decide(
+    run_id: str, body: ApprovalDecision, http: Request, decision: str
+) -> JSONResponse:
+    """approve / deny 共用桥:deps 每 run 重注入(与 POST /runs 同一不变量)。"""
+    ms = http.app.state.ms
+    if ms.runner is None:
+        return _todo("T11-5")
+    deps = ms.deps_factory() if ms.deps_factory is not None else None
+    method = ms.runner.approve if decision == "approve" else ms.runner.deny
+    try:
+        result = await method(run_id, body.call_id, ms.agent, deps=deps, reason=body.reason)
+    except AgentRunError as exc:
+        raise _map_decision_error(exc, run_id) from exc
+    # result None = 仍有 pending(快照已更新),剩余清单由 GET /pending 给出;
+    # RunResult = 恢复执行后的出口:finished 或再次挂起(新一轮审批)都原样透出
+    content: dict[str, Any] = {"run_id": run_id, "decision": decision, "status": result.status}
+    if result.status == "pending":
+        content["calls"] = [_render_pending(p, ms.previewer) for p in result.pending]
+    else:
+        content["finish_reason"] = result.finish_reason
+        content["message"] = result.message.text_content() if result.message else None
+    return JSONResponse(content=content)
 
 
 def create_app(
@@ -254,11 +338,15 @@ def create_app(
     agent: Any | None = None,
     deps_factory: Any | None = None,
     session_index_path: Any | None = None,
+    previewer: Any | None = None,
+    run_config: Any | None = None,
 ) -> FastAPI:
     """构造 ASGI app;装配对象由注入方提供(None 保持骨架 501)。
 
     runner.store 即会话内容存储(后端可经 yaml / backends 映射切换,server 不感知);
-    session_index_path 是 apps 层会话索引的持久化文件(None = 纯内存,测试档)。
+    session_index_path 是 apps 层会话索引的持久化文件(None = 纯内存,测试档);
+    previewer 渲染审批预览(T10-3 结构化 diff 的注入位);run_config 为每次 run 的
+    RunConfig(如 approval_ttl,注入 RunConfig 实例即可)。
     """
     app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url="/docs")
     app.state.ms = AppState(
@@ -266,6 +354,8 @@ def create_app(
         agent=agent,
         deps_factory=deps_factory,
         session_index_path=session_index_path,
+        previewer=previewer,
+        run_config=run_config,
     )
     for router in (health_router, runs_router, sessions_router):
         app.include_router(router)
