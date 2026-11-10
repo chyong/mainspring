@@ -465,6 +465,7 @@ def test_package_entrypoint_is_installed() -> None:
 
 def test_cli_assembly_injects_sandbox_engine() -> None:
     """P0-3:CLI 装配显式注入 M8 引擎,不让 bash 工具静默退回 LocalEngine。"""
+    pytest.importorskip("mainspring_sandbox")  # 可选外挂:extras-isolation 矩阵跳过
     from examples.coding_cli import COMMAND_POLICY, build_command_engine
 
     engine = build_command_engine("subprocess")

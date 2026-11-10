@@ -44,7 +44,6 @@ from mainspring_coding_tools import (
     build_coding_agent,
     build_coding_tools,
 )
-from mainspring_sandbox import BwrapEngine, SeatbeltEngine, SubprocessEngine
 from mainspring_session_sqlite import backend_factory, open_sqlite
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,12 +53,8 @@ _RESUMABLE = ("running", "pending", "cancelled")
 # M8 引擎在装配层选型:默认 subprocess(①防误伤,全平台零第三方依赖)。
 # coding-tools 自身不 import sandbox(extras independence 红线),引擎实例只能
 # 从这里送进去;传到 bash 工具的引擎决定「能干什么」的隔离档位。
-_ENGINE_FACTORIES: dict[str, Any] = {
-    "subprocess": SubprocessEngine,
-    "bwrap": BwrapEngine,
-    "seatbelt": SeatbeltEngine,
-    "local": LocalEngine,
-}
+# sandbox 是可选外挂:延迟到选型时 import,本文件在未装沙箱的环境仍可被引用。
+_ENGINE_NAMES = ("bwrap", "local", "seatbelt", "subprocess")
 
 # 沙箱引擎的最小环境不继承宿主变量;bash 工具要能找到 python / pytest / git,
 # 因此在装配层显式白名单透传 PATH(强隔离引擎同样需要,否则命令一律 not found)。
@@ -72,9 +67,18 @@ def build_command_engine(name: str) -> Any:
     不静默降级(与 M8 能力标志纪律一致):选了 ``bwrap`` 却跑在没有 bubblewrap
     的机器上,装配期就红,而不是悄悄退回本机直跑。
     """
-    factory = _ENGINE_FACTORIES.get(name)
+    if name == "local":
+        return LocalEngine()
+    from mainspring_sandbox import BwrapEngine, SeatbeltEngine, SubprocessEngine
+
+    factories: dict[str, Any] = {
+        "subprocess": SubprocessEngine,
+        "bwrap": BwrapEngine,
+        "seatbelt": SeatbeltEngine,
+    }
+    factory = factories.get(name)
     if factory is None:
-        raise SystemExit(f"未知引擎:{name};可选:{', '.join(sorted(_ENGINE_FACTORIES))}")
+        raise SystemExit(f"未知引擎:{name};可选:{', '.join(_ENGINE_NAMES)}")
     engine = factory()
     engine.check_available()
     return engine
@@ -161,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--engine",
         default="subprocess",
-        choices=sorted(_ENGINE_FACTORIES),
+        choices=list(_ENGINE_NAMES),
         help="bash 工具的沙箱引擎(默认 subprocess ①防误伤;bwrap/seatbelt 为强隔离档)",
     )
     parser.add_argument("--no-ansi", action="store_true", help="关闭颜色转义")

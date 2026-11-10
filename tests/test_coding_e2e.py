@@ -48,6 +48,7 @@ def test_recorded_fixture_is_complete() -> None:
 def test_replay_lane_reproduces_full_coding_motion(tmp_path: Path) -> None:
     """回放完整动线:多文件改码 + bash 真跑测试 + deny 后改道 + todo 贯穿。"""
     pytest.importorskip("mainspring_session_sqlite")
+    pytest.importorskip("mainspring_sandbox")
     from examples.coding_e2e_demo import run_lane
 
     root = tmp_path / "replay"
@@ -66,6 +67,7 @@ def test_replay_lane_reproduces_full_coding_motion(tmp_path: Path) -> None:
 def test_resume_lane_restores_cancelled_snapshot(tmp_path: Path) -> None:
     """中断 → cancelled 快照 → 全新 Runner resume 续跑,事件流带 resumed 标记。"""
     pytest.importorskip("mainspring_session_sqlite")
+    pytest.importorskip("mainspring_sandbox")
     from examples.coding_e2e_demo import run_resume_lane
 
     root = tmp_path / "resume"

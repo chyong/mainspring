@@ -61,7 +61,6 @@ from mainspring_coding_tools import (
     build_coding_tools,
     default_run_config,
 )
-from mainspring_sandbox import SubprocessEngine
 from mainspring_session_sqlite import open_sqlite
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -237,6 +236,8 @@ def _make_workspace(root: Path) -> None:
 
 
 def _agent(root: Path, model: ChatModel) -> tuple[SafetyPolicy, Agent]:
+    from mainspring_sandbox import SubprocessEngine  # 可选外挂:运行时按需加载
+
     policy = SafetyPolicy(root)
     engine = SubprocessEngine()  # ①防误伤档:装配层显式注入,不退到 LocalEngine
     engine.check_available()
