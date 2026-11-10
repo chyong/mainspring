@@ -140,6 +140,19 @@ uv run python -m mainspring_server --port 8900 --memory-db mainspring-memory.db
 # 注入发生在请求视图组装期,Session 原文不落记忆内容(快照零污染)
 ```
 
+## 应用交付与版本策略(T13-2)
+
+- **外挂发 PyPI**:core + 全部 extras 随 `v*` tag 走 Release workflow(可信发布
+  OIDC,不存 PyPI token);构建用显式包清单,应用不进渠道。
+- **应用按制品交付,不发 PyPI**:`mainspring-server`(Python wheel)/ `apps/web`
+  (npm 静态产物)/ `apps/desktop`(Tauri 产物,需 Rust 工具链)。一键脚本:
+  `bash scripts/build_apps.sh`(尾部自动做发布物密钥扫描,缺工具链环节如实跳过)。
+- **版本解耦**:应用各自 0.x 自增,协议面(ADR-016)跨包冻结——内核协议破坏性
+  变更才要求应用同步升版。发布不自动 push,tag 由人工推(纪律不变)。
+- **API key 管理**:模型 / 云服务密钥只经环境变量注入(`mainspring.yaml` 用
+  `${VAR}` 插值),仓库与发布物零硬编码;`scripts/scan_release_secrets.py` 对
+  发布物做密钥形状扫描兜底。
+
 ## License
 
 MIT
