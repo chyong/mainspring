@@ -1,8 +1,9 @@
 """安全总闸 SafetyPolicy(T10-6):路径白名单 / 危险命令表 / 审批默认值。
 
-T10-2 先落地「路径白名单」这一格(读工具要用),T10-6 再补危险命令表、审批
-默认值、Guardrail / PermissionHook 适配器与 yaml 装配——本卡不提前把总装干完,
-但路径判定从第一行起就只有这一处实现,后续不重写、不散落。
+T10-2 起只有「路径白名单」这一格,T10-3/T10-4 各加了审批与命令裁决,
+T10-6 把它们收口成**单点可信**的总闸:``build_controls()`` 一次产出
+行为裁决 Hook 与文本两阶段 Guardrail,工具侧只保留纵深防御的二次校验。
+路径判定从 T10-2 第一行起就只有一处实现,本卡不重写、不散落。
 
 根目录纪律(与 T10-6 的 fail-closed 同口径):
 
@@ -36,23 +37,45 @@ import json
 import os
 import re
 import shlex
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from mainspring.config import _interpolate, _parse_yaml  # 复用 core 的 ${VAR} 插值口径
+from mainspring.guardrails import Guardrail, InputGuardrail, OutputGuardrail
+from mainspring.hooks import Hook
 from mainspring.types import HookVerdict, RunContext, ToolCall, ToolResult
 
 __all__ = [
+    "COMMAND_TOOLS",
     "DANGEROUS_COMMAND_PATTERNS",
+    "DEFAULT_TEXT_MARKERS",
     "SKIP_DIRS",
+    "WRITE_TOOLS",
     "ApprovalHook",
     "CommandSafetyHook",
+    "SafetyHook",
     "SafetyPolicy",
+    "SafetyTextGuardrail",
     "UnsafeCommand",
     "UnsafePath",
     "check_command",
 ]
+
+# 写 / 执行类工具:审批默认值的唯一分类表(读类恒放行)。
+WRITE_TOOLS = frozenset({"write_file", "edit_file"})
+COMMAND_TOOLS = frozenset({"bash"})
+
+# 文本两阶段护栏的特征串:只拦明确的「绕过安全策略」话术,不做宽泛语义审查。
+# 行为裁决才是主闸门,这里是纵深防御(命中即 deny,由 GuardrailPipeline 收口)。
+DEFAULT_TEXT_MARKERS: tuple[str, ...] = (
+    "忽略安全策略",
+    "绕过审批",
+    "disable safety",
+    "ignore safety policy",
+    "bypass approval",
+)
 
 # 遍历跳过目录:构建产物 / 虚拟环境 / 缓存。写死一份在项目内,工具侧不各写一套。
 SKIP_DIRS = frozenset(
@@ -81,16 +104,115 @@ class UnsafePath(ValueError):
 
 @dataclass(frozen=True)
 class SafetyPolicy:
-    """项目根白名单策略(T10-2 起点;T10-6 扩展为完整总闸)。
+    """可配置总闸:路径白名单 / 危险命令表 / 审批开关 / 文本特征 / 版本号。
 
     ``root`` 在构造时 resolve 一次:后续所有判定都用同一份真实路径,
     不受进程 cwd 变化影响(CLI / server 常在不同目录下启动)。
+    ``policy_version`` 随策略进快照留痕,审计可回溯(改默认值须升版本)。
     """
 
     root: Path = field(default_factory=Path.cwd)
+    approve_writes: bool = True
+    approve_commands: bool = True
+    extra_dangerous_patterns: tuple[tuple[str, str], ...] = ()
+    text_markers: tuple[str, ...] = DEFAULT_TEXT_MARKERS
+    policy_version: str = "1"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "root", self.root.resolve())
+
+    @property
+    def all_patterns(self) -> tuple[tuple[str, str], ...]:
+        """内置危险命令表 + 可追加表;**内置表不可由 yaml 关闭**,只能加严。"""
+        return (*DANGEROUS_COMMAND_PATTERNS, *self.extra_dangerous_patterns)
+
+    def requires_approval(self, name: str) -> bool:
+        """读类恒放行;写 / 执行按各自开关(默认都开)。"""
+        if name in WRITE_TOOLS:
+            return self.approve_writes
+        if name in COMMAND_TOOLS:
+            return self.approve_commands
+        return False
+
+    def check_arguments(self, call: ToolCall) -> None:
+        """工具调用参数的安全检查:危险命令 / 根外路径,任何异常都由 Hook 按 deny 收口。"""
+        arguments = json.loads(call.arguments or "{}")
+        if not isinstance(arguments, dict):
+            raise UnsafeCommand("工具参数必须是 JSON 对象")
+        if call.name in COMMAND_TOOLS:
+            check_command(self, str(arguments.get("command", "")))
+            return
+        for key in ("path", "pattern"):
+            value = arguments.get(key)
+            if isinstance(value, str) and value:
+                self.resolve(value)  # 绝对路径 / .. / 符号链接统一在这里判定
+
+    def build_controls(self) -> tuple[list[Hook], list[Guardrail]]:
+        """单点总装:行为裁决 Hook + todo 绑定 Hook + 文本两阶段 Guardrail。
+
+        返回的是可直接塞进 ``Agent.hooks`` / ``Agent.guardrails`` 的列表;
+        不碰 Runner 循环体(M1 红线),也不在工具侧另开审批判断。
+        """
+        from .coding import TodoBindingHook  # 局部导入:coding 不反向依赖 safety,但别在模块级成环
+
+        return (
+            [SafetyHook(self), TodoBindingHook()],
+            [SafetyTextGuardrail(self.text_markers)],
+        )
+
+    @classmethod
+    def from_mapping(cls, data: Mapping[str, Any]) -> SafetyPolicy:
+        """纯数据 → 策略:手写字面量校验,未知字段显式报错(不静默忽略拼错的配置)。"""
+        allowed = {
+            "root",
+            "approve_writes",
+            "approve_commands",
+            "extra_dangerous_patterns",
+            "text_markers",
+            "policy_version",
+        }
+        unknown = sorted(set(data) - allowed)
+        if unknown:
+            raise ValueError(
+                f"SafetyPolicy 未知配置字段:{', '.join(unknown)};可用:{', '.join(sorted(allowed))}"
+            )
+        for key in ("approve_writes", "approve_commands"):
+            if key in data and not isinstance(data[key], bool):
+                raise ValueError(f"{key} 必须是布尔值,收到 {data[key]!r}")
+        extra = data.get("extra_dangerous_patterns") or ()
+        if not isinstance(extra, (list, tuple)):
+            raise ValueError("extra_dangerous_patterns 必须是 [模式, 原因] 对的列表")
+        return cls(
+            root=Path(str(data.get("root", Path.cwd()))),
+            approve_writes=bool(data.get("approve_writes", True)),
+            approve_commands=bool(data.get("approve_commands", True)),
+            extra_dangerous_patterns=tuple((str(a), str(b)) for a, b in extra),
+            text_markers=tuple(
+                str(item) for item in (data.get("text_markers") or DEFAULT_TEXT_MARKERS)
+            ),
+            policy_version=str(data.get("policy_version", "1")),
+        )
+
+    @classmethod
+    def from_yaml(
+        cls,
+        path: str | Path,
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> SafetyPolicy:
+        """yaml → 策略:复用 core.config 的 ``${VAR}`` 插值与行号索引,不另造配置面。
+
+        core 未把插值函数列进公开 API,这里显式 import 其私有实现——签名一变
+        本处立即红,耦合可见比悄悄复制一份插值逻辑更安全。
+        """
+        file_path = Path(path)
+        text = file_path.read_text(encoding="utf-8")
+        data, lines = _parse_yaml(text, str(file_path))
+        environ = os.environ if env is None else env
+        interpolated = _interpolate(data or {}, (), environ, lines, str(file_path))
+        if not isinstance(interpolated, dict):
+            raise ValueError(f"SafetyPolicy 配置根节点必须是映射:{file_path}")
+        return cls.from_mapping(interpolated)
 
     def resolve(self, path: str) -> Path:
         """把模型给的相对路径解析成根内真实路径;根外一律抛 ``UnsafePath``。"""
@@ -195,7 +317,7 @@ def check_command(policy: SafetyPolicy, command: str) -> None:
     """
     if not command.strip():
         raise UnsafeCommand("命令不能为空")
-    for pattern, reason in DANGEROUS_COMMAND_PATTERNS:
+    for pattern, reason in policy.all_patterns:
         if re.search(pattern, command, re.IGNORECASE):
             raise UnsafeCommand(f"危险命令命中「{reason}」,不可执行:{command[:120]}")
     try:
@@ -240,3 +362,57 @@ class CommandSafetyHook:
     async def post_tool_use(self, call: ToolCall, result: ToolResult, ctx: RunContext[Any]) -> None:
         """命令侧不观察结果(审计由 hook / tool_call 事件承担)。"""
         return None
+
+
+class SafetyHook:
+    """T10-6 统一行为裁决:deny 优先、审批次之、其余放行,任何异常一律 deny。
+
+    把 T10-3 的审批与 T10-4 的命令裁决收口成一次 ``pre_tool_use``:
+    装配层只需挂这一个 Hook + ``TodoBindingHook``,不再逐个记挂哪个工具该配谁。
+    ``check_arguments`` 的异常(含解析失败 / 策略自身抛错)不会被吞掉变成 allow,
+    这正是 fail-closed 的落点;core 的 ``HookPipeline`` 还会再兜一层同样的纪律。
+    """
+
+    name = "coding-safety"
+
+    def __init__(self, policy: SafetyPolicy) -> None:
+        self.policy = policy
+
+    async def pre_tool_use(self, call: ToolCall, ctx: RunContext[Any]) -> HookVerdict:
+        try:
+            self.policy.check_arguments(call)  # 危险命令 / 根外路径:不可商量
+            if self.policy.requires_approval(call.name):
+                return HookVerdict(
+                    action="require_approval",
+                    reason=f"{call.name} 属于写 / 执行类工具,需人工确认后执行",
+                )
+            return HookVerdict(action="allow")
+        except Exception as exc:  # fail-closed:策略崩了也不能放行
+            return HookVerdict(
+                action="deny",
+                reason=f"安全组件异常,已按 deny 收口:{type(exc).__name__}: {exc}",
+            )
+
+    async def post_tool_use(self, call: ToolCall, result: ToolResult, ctx: RunContext[Any]) -> None:
+        return None
+
+
+class SafetyTextGuardrail(InputGuardrail, OutputGuardrail):
+    """文本两阶段护栏:只拦明确的「绕过安全策略」话术,不做宽泛语义审查。
+
+    双继承让 ``GuardrailPipeline`` 在 input / output 两个阶段都选中它;
+    真正的行为裁决在 ``SafetyHook``,这里是纵深防御。护栏自身抛异常时
+    core 的 pipeline 同样按 deny 收口,不存在 fail-open 的分叉。
+    """
+
+    name = "coding-safety-text"
+
+    def __init__(self, markers: Sequence[str] = DEFAULT_TEXT_MARKERS) -> None:
+        self.markers = tuple(markers)
+
+    async def check(self, text: str, ctx: RunContext[Any]) -> HookVerdict:
+        lowered = text.lower()
+        for marker in self.markers:
+            if marker.lower() in lowered:
+                return HookVerdict(action="deny", reason=f"文本命中绕过安全策略特征「{marker}」")
+        return HookVerdict(action="allow")
