@@ -62,8 +62,21 @@ class AguiEncoder:
         self._msg_count = 0
         self._message_open = False
         self._frames: list[_ToolFrame] = []
+        self._last_step: int | None = None
 
     # ------------------------------------------------------------------ frame
+
+    def _reset_frames_for_step(self, step_id: int) -> None:
+        """跨步重置流式 frame:一轮模型调用的 index 从 0 重新计。
+
+        内核口径:一次「步」= 一次模型调用 + 该轮 tool_calls 的执行回填(同一
+        step_id);下一轮 start_step 换新 id。不重置会让第 N 轮的 index 0 复用
+        第 1 轮的 frame(started=True),后续调用永远补不出 TOOL_CALL_START——
+        T12-2 结构回归(五工具录制)揪出。
+        """
+        if self._last_step is not None and step_id != self._last_step:
+            self._frames = []
+        self._last_step = step_id
 
     def _close_message(self) -> list[dict[str, Any]]:
         if not self._message_open:
@@ -93,6 +106,7 @@ class AguiEncoder:
 
     def encode(self, event: RunEvent) -> list[dict[str, Any]]:
         """单事件映射:返回 0..n 条 AG-UI 事件(dict,camelCase wire 字段)。"""
+        self._reset_frames_for_step(event.step_id)
         if event.type == "run_started":
             return [
                 {
@@ -214,6 +228,9 @@ class AguiEncoder:
                     "toolCallId": frame.id,
                     "content": str(result.get("content", "")),
                     "role": "tool",
+                    # AG-UI 1.0 无错误语义位,is_error 是内核 ToolResult 权威字段;
+                    # 以扩展字段透出(T12-2 错误卡片数据源,ADR-016 扩展注记)
+                    "isError": bool(result.get("is_error", False)),
                 }
             )
         return events

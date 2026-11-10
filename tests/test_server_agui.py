@@ -82,7 +82,13 @@ def test_snapshot_streaming_tool_call_with_args_then_backfill() -> None:
         {"type": "TOOL_CALL_ARGS", "toolCallId": "c1", "delta": '{"path":'},
         {"type": "TOOL_CALL_ARGS", "toolCallId": "c1", "delta": ' "a.py"}'},
         {"type": "TOOL_CALL_END", "toolCallId": "c1"},
-        {"type": "TOOL_CALL_RESULT", "toolCallId": "c1", "content": "内容", "role": "tool"},
+        {
+            "type": "TOOL_CALL_RESULT",
+            "toolCallId": "c1",
+            "content": "内容",
+            "role": "tool",
+            "isError": False,
+        },
     ]
 
 
@@ -101,7 +107,13 @@ def test_snapshot_non_stream_backfill_emits_no_args() -> None:
     assert encode_run(events, thread_id="th") == [
         {"type": "TOOL_CALL_START", "toolCallId": "c9", "toolCallName": "edit_file"},
         {"type": "TOOL_CALL_END", "toolCallId": "c9"},
-        {"type": "TOOL_CALL_RESULT", "toolCallId": "c9", "content": "diff...", "role": "tool"},
+        {
+            "type": "TOOL_CALL_RESULT",
+            "toolCallId": "c9",
+            "content": "diff...",
+            "role": "tool",
+            "isError": False,
+        },
     ]
 
 
@@ -123,6 +135,31 @@ def test_snapshot_approval_and_error_paths() -> None:
             "value": {"call_id": "c2", "decision": "deny", "reason": "改道"},
         },
         {"type": "RUN_ERROR", "message": "脱敏消息", "code": "ModelAPIError"},
+    ]
+
+
+def test_snapshot_tool_result_carries_is_error_extension() -> None:
+    """is_error 经扩展字段 isError 透出(T12-2 错误卡片数据源,ADR-016 扩展注记)。"""
+    events = [
+        _ev(
+            1,
+            0,
+            "tool_call",
+            call_id="ce",
+            name="bash",
+            result={"call_id": "ce", "content": "工具执行失败:boom", "is_error": True},
+        )
+    ]
+    assert encode_run(events, thread_id="th") == [
+        {"type": "TOOL_CALL_START", "toolCallId": "ce", "toolCallName": "bash"},
+        {"type": "TOOL_CALL_END", "toolCallId": "ce"},
+        {
+            "type": "TOOL_CALL_RESULT",
+            "toolCallId": "ce",
+            "content": "工具执行失败:boom",
+            "role": "tool",
+            "isError": True,
+        },
     ]
 
 
@@ -205,7 +242,10 @@ def _apps_imported_mainspring_modules() -> set[str]:
     def _is_mainspring(module: str) -> bool:
         return module == "mainspring" or module.startswith("mainspring.")
 
-    for path in (ROOT / "apps").rglob("*.py"):
+    # 口径 = mypy strict 的扫描范围(pyproject files:core + apps/mainspring-server);
+    # apps/web 是 Node 目录,其下 Python 脚本(如前端 fixtures 录制)不入门禁,
+    # 静态扫描随之排除,否则守卫会比 mypy 更严造成假红(T12-2)
+    for path in (ROOT / "apps" / "mainspring-server").rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):

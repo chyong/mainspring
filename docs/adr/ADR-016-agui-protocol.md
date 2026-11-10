@@ -24,7 +24,7 @@
   | llm_delta(text) | TEXT_MESSAGE_START(惰性)+ CONTENT | 首个文本帧开消息,messageId 为 `msg-{n}` 确定性序号 |
   | llm_delta(tool_call) | TOOL_CALL_START(首帧带 id+name)+ ARGS | args 增量直传,拼接即全文;先到 args 先缓存,START 后补发 |
   | llm_delta(finish) | TEXT_MESSAGE_END | 文本消息收口锚点 |
-  | tool_call | (补 START/ARGS)→ TOOL_CALL_END + RESULT | 回填兜底:流式没发过 START 时按 result 补齐框架 |
+  | tool_call | (补 START/ARGS)→ TOOL_CALL_END + RESULT | 回填兜底:流式没发过 START 时按 result 补齐框架;RESULT 携扩展字段 `isError`(T12-2 注记:AG-UI 1.0 无错误语义位,is_error 是内核 ToolResult 权威字段,错误卡片需要它) |
   | approval_pending / approval_resolved | CUSTOM(name=`mainspring.approval_*`) | 见下文"为什么不用 interrupt" |
   | run_finished | RUN_FINISHED | `result` = finish_reason |
   | run_failed | RUN_ERROR | `message` = message_redacted,`code` = exception_type |

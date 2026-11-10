@@ -112,14 +112,173 @@ body {
   background: #fafbfc;
 }
 
-.tool-head {
-  font-size: 13px;
-  color: #57606a;
-  margin-bottom: 4px;
+/* ---------------------------------------------------------------- 工具卡片 */
+
+.tool-card {
+  align-self: stretch;
+  border: 1px solid #e0e4e8;
+  border-left: 3px solid #9aa4b2;
+  border-radius: 10px;
+  background: #fafbfc;
+  overflow: hidden;
 }
 
-.tool-args,
-.tool-result {
+.tool-card.done {
+  border-left-color: #4caf78;
+}
+
+.tool-card.running {
+  border-left-color: #e8a13c;
+}
+
+.tool-card.failed {
+  border-left-color: #d9534f;
+  background: #fdf3f2;
+}
+
+.tool-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.tool-card.open .tool-card-head {
+  border-bottom: 1px solid #eceff2;
+}
+
+.tool-card-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: #24292f;
+}
+
+.tool-card-summary {
+  flex: 1;
+  font-family: Consolas, Menlo, monospace;
+  font-size: 12px;
+  color: #57606a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-card-state {
+  font-size: 12px;
+  color: #57606a;
+}
+
+.tool-card.running .tool-card-state {
+  color: #b26a00;
+}
+
+.tool-card.failed .tool-card-state {
+  color: #b3261e;
+}
+
+.tool-card-body {
+  padding: 8px 12px 10px;
+}
+
+.tool-table-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #57606a;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+
+.tool-command {
+  font-family: Consolas, Menlo, monospace;
+  color: #24292f;
+  word-break: break-all;
+}
+
+.tool-badge {
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 999px;
+}
+
+.tool-badge.good {
+  background: #e6f4ea;
+  color: #1e7d43;
+}
+
+.tool-badge.bad {
+  background: #fdecea;
+  color: #b3261e;
+}
+
+.tool-truncated {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #b26a00;
+  background: #fff8e6;
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+.tool-lines {
+  margin: 0;
+  padding: 6px 8px;
+  background: #f6f8fa;
+  border-radius: 6px;
+  font-family: Consolas, Menlo, monospace;
+  font-size: 12px;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.tool-line {
+  display: flex;
+  gap: 10px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.tool-line-no {
+  flex: none;
+  min-width: 3.2em;
+  text-align: right;
+  color: #8b949e;
+}
+
+.tool-line-text {
+  flex: 1;
+}
+
+.tool-list {
+  margin: 0;
+  padding: 4px 0 0;
+  list-style: none;
+  font-family: Consolas, Menlo, monospace;
+  font-size: 12px;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.tool-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.tool-dim {
+  color: #8b949e;
+}
+
+.tool-stream {
   margin: 4px 0 0;
   padding: 6px 8px;
   background: #f6f8fa;
@@ -128,6 +287,75 @@ body {
   font-size: 12px;
   white-space: pre-wrap;
   word-break: break-all;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.tool-stream.tool-stderr {
+  background: #fdf3f2;
+  color: #b3261e;
+}
+
+.tool-plain {
+  margin: 0;
+  padding: 6px 8px;
+  background: #f6f8fa;
+  border-radius: 6px;
+  font-family: Consolas, Menlo, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* ---------------------------------------------------------------- diff 视图 */
+
+.tool-diff {
+  margin: 0;
+  padding: 6px 0;
+  background: #f6f8fa;
+  border-radius: 6px;
+  font-family: Consolas, Menlo, monospace;
+  font-size: 12px;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.tool-diff-stat {
+  font-family: Consolas, Menlo, monospace;
+  font-size: 12px;
+}
+
+.diff-add {
+  color: #1e7d43;
+}
+
+.diff-del {
+  color: #b3261e;
+}
+
+.diff-line {
+  padding: 0 8px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.diff-line.diff-add {
+  background: #e6f4ea;
+  color: #1e7d43;
+}
+
+.diff-line.diff-del {
+  background: #fdecea;
+  color: #b3261e;
+}
+
+.diff-line.diff-hunk {
+  color: #6639ba;
+  background: #f1ecfb;
+}
+
+.diff-line.diff-meta {
+  color: #8b949e;
 }
 
 .chat-input {

@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react";
+import { ToolCard } from "./ToolCard";
 import { useChat } from "./useChat";
 
 export default function App() {
@@ -40,16 +41,7 @@ export default function App() {
                 </div>
               );
             case "tool":
-              return (
-                <div key={i} className="tool-item">
-                  <div className="tool-head">
-                    工具 {item.name}
-                    {item.result !== null ? " 已完成" : " 运行中"}
-                  </div>
-                  {item.args !== "" && <pre className="tool-args">{item.args}</pre>}
-                  {item.result !== null && <pre className="tool-result">{item.result}</pre>}
-                </div>
-              );
+              return <ToolCard key={i} item={item} />;
             case "error":
               return (
                 <div key={i} className="bubble bubble-error">

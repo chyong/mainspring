@@ -1,0 +1,390 @@
+[
+  {
+    "id": 0,
+    "event": "RUN_STARTED",
+    "data": {
+      "type": "RUN_STARTED",
+      "threadId": "run_c712015999234a828983747d3d0e23a7",
+      "runId": "run_c712015999234a828983747d3d0e23a7",
+      "protocolVersion": "1.0"
+    }
+  },
+  {
+    "id": 1,
+    "event": "TEXT_MESSAGE_START",
+    "data": {
+      "type": "TEXT_MESSAGE_START",
+      "messageId": "msg-1",
+      "role": "assistant"
+    }
+  },
+  {
+    "id": 2,
+    "event": "TEXT_MESSAGE_CONTENT",
+    "data": {
+      "type": "TEXT_MESSAGE_CONTENT",
+      "messageId": "msg-1",
+      "delta": ""
+    }
+  },
+  {
+    "id": 3,
+    "event": "TOOL_CALL_START",
+    "data": {
+      "type": "TOOL_CALL_START",
+      "toolCallId": "c-read",
+      "toolCallName": "read_file"
+    }
+  },
+  {
+    "id": 4,
+    "event": "TOOL_CALL_ARGS",
+    "data": {
+      "type": "TOOL_CALL_ARGS",
+      "toolCallId": "c-read",
+      "delta": "{\"path\": \"src/app.py\"}"
+    }
+  },
+  {
+    "id": 5,
+    "event": "TEXT_MESSAGE_END",
+    "data": {
+      "type": "TEXT_MESSAGE_END",
+      "messageId": "msg-1"
+    }
+  },
+  {
+    "id": 6,
+    "event": "TOOL_CALL_END",
+    "data": {
+      "type": "TOOL_CALL_END",
+      "toolCallId": "c-read"
+    }
+  },
+  {
+    "id": 7,
+    "event": "TOOL_CALL_RESULT",
+    "data": {
+      "type": "TOOL_CALL_RESULT",
+      "toolCallId": "c-read",
+      "content": "<tool_result>\n{\"payload_version\": 1, \"tool\": \"read_file\", \"path\": \"src/app.py\", \"encoding\": \"utf-8\", \"start_line\": 1, \"end_line\": 5, \"total_lines\": 5, \"truncated\": false, \"lines\": [{\"n\": 1, \"text\": \"def greet(name):\"}, {\"n\": 2, \"text\": \"    return 'hello ' + name\"}, {\"n\": 3, \"text\": \"\"}, {\"n\": 4, \"text\": \"def farewell():\"}, {\"n\": 5, \"text\": \"    return 'bye'\"}], \"text\": \"1→def greet(name):\\n2→    return 'hello ' + name\\n3→\\n4→def farewell():\\n5→    return 'bye'\"}\n</tool_result>",
+      "role": "tool",
+      "isError": false
+    }
+  },
+  {
+    "id": 8,
+    "event": "TEXT_MESSAGE_START",
+    "data": {
+      "type": "TEXT_MESSAGE_START",
+      "messageId": "msg-2",
+      "role": "assistant"
+    }
+  },
+  {
+    "id": 9,
+    "event": "TEXT_MESSAGE_CONTENT",
+    "data": {
+      "type": "TEXT_MESSAGE_CONTENT",
+      "messageId": "msg-2",
+      "delta": ""
+    }
+  },
+  {
+    "id": 10,
+    "event": "TOOL_CALL_START",
+    "data": {
+      "type": "TOOL_CALL_START",
+      "toolCallId": "c-grep",
+      "toolCallName": "grep"
+    }
+  },
+  {
+    "id": 11,
+    "event": "TOOL_CALL_ARGS",
+    "data": {
+      "type": "TOOL_CALL_ARGS",
+      "toolCallId": "c-grep",
+      "delta": "{\"pattern\": \"def \", \"mode\": \"content\"}"
+    }
+  },
+  {
+    "id": 12,
+    "event": "TEXT_MESSAGE_END",
+    "data": {
+      "type": "TEXT_MESSAGE_END",
+      "messageId": "msg-2"
+    }
+  },
+  {
+    "id": 13,
+    "event": "TOOL_CALL_END",
+    "data": {
+      "type": "TOOL_CALL_END",
+      "toolCallId": "c-grep"
+    }
+  },
+  {
+    "id": 14,
+    "event": "TOOL_CALL_RESULT",
+    "data": {
+      "type": "TOOL_CALL_RESULT",
+      "toolCallId": "c-grep",
+      "content": "<tool_result>\n{\"payload_version\": 1, \"tool\": \"grep\", \"pattern\": \"def \", \"path\": \".\", \"file_glob\": \"*\", \"mode\": \"content\", \"count\": 2, \"truncated\": false, \"matches\": [{\"path\": \"src/app.py\", \"line\": 1, \"text\": \"def greet(name):\"}, {\"path\": \"src/app.py\", \"line\": 4, \"text\": \"def farewell():\"}], \"text\": \"src/app.py:1→def greet(name):\\nsrc/app.py:4→def farewell():\"}\n</tool_result>",
+      "role": "tool",
+      "isError": false
+    }
+  },
+  {
+    "id": 15,
+    "event": "TEXT_MESSAGE_START",
+    "data": {
+      "type": "TEXT_MESSAGE_START",
+      "messageId": "msg-3",
+      "role": "assistant"
+    }
+  },
+  {
+    "id": 16,
+    "event": "TEXT_MESSAGE_CONTENT",
+    "data": {
+      "type": "TEXT_MESSAGE_CONTENT",
+      "messageId": "msg-3",
+      "delta": ""
+    }
+  },
+  {
+    "id": 17,
+    "event": "TOOL_CALL_START",
+    "data": {
+      "type": "TOOL_CALL_START",
+      "toolCallId": "c-glob",
+      "toolCallName": "glob"
+    }
+  },
+  {
+    "id": 18,
+    "event": "TOOL_CALL_ARGS",
+    "data": {
+      "type": "TOOL_CALL_ARGS",
+      "toolCallId": "c-glob",
+      "delta": "{\"pattern\": \"**/*.md\"}"
+    }
+  },
+  {
+    "id": 19,
+    "event": "TEXT_MESSAGE_END",
+    "data": {
+      "type": "TEXT_MESSAGE_END",
+      "messageId": "msg-3"
+    }
+  },
+  {
+    "id": 20,
+    "event": "TOOL_CALL_END",
+    "data": {
+      "type": "TOOL_CALL_END",
+      "toolCallId": "c-glob"
+    }
+  },
+  {
+    "id": 21,
+    "event": "TOOL_CALL_RESULT",
+    "data": {
+      "type": "TOOL_CALL_RESULT",
+      "toolCallId": "c-glob",
+      "content": "<tool_result>\n{\"payload_version\": 1, \"tool\": \"glob\", \"pattern\": \"**/*.md\", \"count\": 1, \"truncated\": false, \"matches\": [{\"path\": \"notes/todo.md\", \"size\": 38}], \"text\": \"notes/todo.md\"}\n</tool_result>",
+      "role": "tool",
+      "isError": false
+    }
+  },
+  {
+    "id": 22,
+    "event": "TEXT_MESSAGE_START",
+    "data": {
+      "type": "TEXT_MESSAGE_START",
+      "messageId": "msg-4",
+      "role": "assistant"
+    }
+  },
+  {
+    "id": 23,
+    "event": "TEXT_MESSAGE_CONTENT",
+    "data": {
+      "type": "TEXT_MESSAGE_CONTENT",
+      "messageId": "msg-4",
+      "delta": ""
+    }
+  },
+  {
+    "id": 24,
+    "event": "TOOL_CALL_START",
+    "data": {
+      "type": "TOOL_CALL_START",
+      "toolCallId": "c-bash",
+      "toolCallName": "bash"
+    }
+  },
+  {
+    "id": 25,
+    "event": "TOOL_CALL_ARGS",
+    "data": {
+      "type": "TOOL_CALL_ARGS",
+      "toolCallId": "c-bash",
+      "delta": "{\"command\": \"echo record-ok\"}"
+    }
+  },
+  {
+    "id": 26,
+    "event": "TEXT_MESSAGE_END",
+    "data": {
+      "type": "TEXT_MESSAGE_END",
+      "messageId": "msg-4"
+    }
+  },
+  {
+    "id": 27,
+    "event": "TOOL_CALL_END",
+    "data": {
+      "type": "TOOL_CALL_END",
+      "toolCallId": "c-bash"
+    }
+  },
+  {
+    "id": 28,
+    "event": "TOOL_CALL_RESULT",
+    "data": {
+      "type": "TOOL_CALL_RESULT",
+      "toolCallId": "c-bash",
+      "content": "<tool_result>\n{\"payload_version\": 1, \"tool\": \"bash\", \"command\": \"echo record-ok\", \"cwd\": \".\", \"exit_code\": 0, \"stdout\": \"record-ok\\r\\n\", \"stderr\": \"\", \"duration_ms\": 16, \"truncated\": false, \"timed_out\": false, \"text\": \"$ echo record-ok\\nexit_code=0\\nrecord-ok\\r\\n\"}\n</tool_result>",
+      "role": "tool",
+      "isError": false
+    }
+  },
+  {
+    "id": 29,
+    "event": "TEXT_MESSAGE_START",
+    "data": {
+      "type": "TEXT_MESSAGE_START",
+      "messageId": "msg-5",
+      "role": "assistant"
+    }
+  },
+  {
+    "id": 30,
+    "event": "TEXT_MESSAGE_CONTENT",
+    "data": {
+      "type": "TEXT_MESSAGE_CONTENT",
+      "messageId": "msg-5",
+      "delta": ""
+    }
+  },
+  {
+    "id": 31,
+    "event": "TOOL_CALL_START",
+    "data": {
+      "type": "TOOL_CALL_START",
+      "toolCallId": "c-edit",
+      "toolCallName": "edit_file"
+    }
+  },
+  {
+    "id": 32,
+    "event": "TOOL_CALL_ARGS",
+    "data": {
+      "type": "TOOL_CALL_ARGS",
+      "toolCallId": "c-edit",
+      "delta": "{\"path\": \"src/app.py\", \"old_string\": \"'hello '\", \"new_string\": \"'hi, '\"}"
+    }
+  },
+  {
+    "id": 33,
+    "event": "TEXT_MESSAGE_END",
+    "data": {
+      "type": "TEXT_MESSAGE_END",
+      "messageId": "msg-5"
+    }
+  },
+  {
+    "id": 34,
+    "event": "TOOL_CALL_END",
+    "data": {
+      "type": "TOOL_CALL_END",
+      "toolCallId": "c-edit"
+    }
+  },
+  {
+    "id": 35,
+    "event": "TOOL_CALL_RESULT",
+    "data": {
+      "type": "TOOL_CALL_RESULT",
+      "toolCallId": "c-edit",
+      "content": "<tool_result>\n{\"payload_version\": 1, \"tool\": \"edit_file\", \"path\": \"src/app.py\", \"files\": [\"src/app.py\"], \"before\": \"def greet(name):\\n    return 'hello ' + name\\n\\ndef farewell():\\n    return 'bye'\\n\", \"after\": \"def greet(name):\\n    return 'hi, ' + name\\n\\ndef farewell():\\n    return 'bye'\\n\", \"unified_diff\": \"--- a/src/app.py\\n+++ b/src/app.py\\n@@ -1,5 +1,5 @@\\n def greet(name):\\n-    return 'hello ' + name\\n+    return 'hi, ' + name\\n \\n def farewell():\\n     return 'bye'\", \"created\": false, \"replacements\": 1, \"text\": \"--- a/src/app.py\\n+++ b/src/app.py\\n@@ -1,5 +1,5 @@\\n def greet(name):\\n-    return 'hello ' + name\\n+    return 'hi, ' + name\\n \\n def farewell():\\n     return 'bye'\"}\n</tool_result>",
+      "role": "tool",
+      "isError": false
+    }
+  },
+  {
+    "id": 36,
+    "event": "TEXT_MESSAGE_START",
+    "data": {
+      "type": "TEXT_MESSAGE_START",
+      "messageId": "msg-6",
+      "role": "assistant"
+    }
+  },
+  {
+    "id": 37,
+    "event": "TEXT_MESSAGE_CONTENT",
+    "data": {
+      "type": "TEXT_MESSAGE_CONTENT",
+      "messageId": "msg-6",
+      "delta": "五个工具"
+    }
+  },
+  {
+    "id": 38,
+    "event": "TEXT_MESSAGE_CONTENT",
+    "data": {
+      "type": "TEXT_MESSAGE_CONTENT",
+      "messageId": "msg-6",
+      "delta": "都跑完了"
+    }
+  },
+  {
+    "id": 39,
+    "event": "TEXT_MESSAGE_CONTENT",
+    "data": {
+      "type": "TEXT_MESSAGE_CONTENT",
+      "messageId": "msg-6",
+      "delta": ",任务完"
+    }
+  },
+  {
+    "id": 40,
+    "event": "TEXT_MESSAGE_CONTENT",
+    "data": {
+      "type": "TEXT_MESSAGE_CONTENT",
+      "messageId": "msg-6",
+      "delta": "成。"
+    }
+  },
+  {
+    "id": 41,
+    "event": "TEXT_MESSAGE_END",
+    "data": {
+      "type": "TEXT_MESSAGE_END",
+      "messageId": "msg-6"
+    }
+  },
+  {
+    "id": 42,
+    "event": "RUN_FINISHED",
+    "data": {
+      "type": "RUN_FINISHED",
+      "threadId": "run_c712015999234a828983747d3d0e23a7",
+      "runId": "run_c712015999234a828983747d3d0e23a7",
+      "result": "stop"
+    }
+  }
+]

@@ -20,7 +20,7 @@ export type AguiEvent =
   | { type: "TOOL_CALL_START"; toolCallId: string; toolCallName: string }
   | { type: "TOOL_CALL_ARGS"; toolCallId: string; delta: string }
   | { type: "TOOL_CALL_END"; toolCallId: string }
-  | { type: "TOOL_CALL_RESULT"; toolCallId: string; content: string; role: string }
+  | { type: "TOOL_CALL_RESULT"; toolCallId: string; content: string; role: string; isError: boolean }
   | { type: "CUSTOM"; name: string; value: Record<string, unknown> }
   | { type: "RUN_FINISHED"; threadId: string; runId: string; result: unknown }
   | { type: "RUN_ERROR"; message: string; code: string };
