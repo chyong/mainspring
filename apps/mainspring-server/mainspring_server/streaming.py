@@ -194,9 +194,17 @@ class RunRegistry:
             before = frozenset(self._channels)
             self._thread_hint = session.session_id if session is not None else None
             self._new_channel.clear()
-            task = asyncio.create_task(
-                runner.run(agent, message, session=session, deps=deps, cfg=cfg)
-            )
+
+            async def _drive() -> None:
+                # 消费 runner.stream:事件经 emitter 同时进 sink(FanoutSink)与 collector,
+                # 这里丢弃产出只负责驱动到终态——流式入口才有 llm_delta,AG-UI 文本
+                # 才能逐帧下发(T11-3 曾用 runner.run,文本只整段出现,M11 联调修正)。
+                async for _event in runner.stream(
+                    agent, message, session=session, deps=deps, cfg=cfg
+                ):
+                    pass
+
+            task = asyncio.create_task(_drive())
             try:
                 # Event 唤醒(无轮询延迟):get_or_create 只在建新 channel 时 set,
                 # 状态保持到下次 clear——await 前后的 set 不会丢窗口。锁内串行保证

@@ -1,0 +1,113 @@
+/**
+ * AG-UI 1.0 协议客户端(T12-1)。
+ *
+ * wire 形状以 server 侧 mainspring_server/agui.py 为唯一权威(ADR-016 冻结,
+ * 逐类型快照测试锁定),本文件按它手写最小客户端:
+ * - POST /runs 触发运行 → 拿 {runId, eventsUrl};
+ * - GET eventsUrl?cursor=N 收 SSE 帧(id 行 = 缓冲索引,断线重连从最后 id+1 续读);
+ * - 流生命周期绑定 run 终态(RUN_FINISHED / RUN_ERROR 后服务端关闭,不再重连)。
+ *
+ * 不引 CopilotKit / ag-ui SDK:其 runtime 契约(单端点流式 POST + /info 握手)与
+ * 本协议的两段式编排(run 触发 → run_id 认领 → SSE 订阅)+ 审批 REST 不同构,
+ * 硬接要么改协议要么加翻译层,见 T12-1 执行记录。
+ */
+
+export type AguiEvent =
+  | { type: "RUN_STARTED"; threadId: string; runId: string; protocolVersion: string }
+  | { type: "TEXT_MESSAGE_START"; messageId: string; role: string }
+  | { type: "TEXT_MESSAGE_CONTENT"; messageId: string; delta: string }
+  | { type: "TEXT_MESSAGE_END"; messageId: string }
+  | { type: "TOOL_CALL_START"; toolCallId: string; toolCallName: string }
+  | { type: "TOOL_CALL_ARGS"; toolCallId: string; delta: string }
+  | { type: "TOOL_CALL_END"; toolCallId: string }
+  | { type: "TOOL_CALL_RESULT"; toolCallId: string; content: string; role: string }
+  | { type: "CUSTOM"; name: string; value: Record<string, unknown> }
+  | { type: "RUN_FINISHED"; threadId: string; runId: string; result: unknown }
+  | { type: "RUN_ERROR"; message: string; code: string };
+
+export interface StartRunResult {
+  runId: string;
+  eventsUrl: string;
+  threadId: string;
+}
+
+/** 触发运行:202 返回 run_id + events_url(REST 语义,T11-3 冻结)。 */
+export async function startRun(message: string, sessionId?: string): Promise<StartRunResult> {
+  const res = await fetch("/runs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message, session_id: sessionId ?? null }),
+  });
+  if (!res.ok) {
+    const detail = await res.text();
+    throw new Error(`POST /runs 失败(${res.status}):${detail}`);
+  }
+  const body = (await res.json()) as { run_id: string; thread_id: string; events_url: string };
+  return { runId: body.run_id, eventsUrl: body.events_url, threadId: body.thread_id };
+}
+
+interface SseFrame {
+  id: number | null;
+  data: AguiEvent;
+}
+
+function parseFrame(frame: string): SseFrame | null {
+  let id: number | null = null;
+  let data: string | null = null;
+  for (const line of frame.split("\n")) {
+    if (line.startsWith("id:")) id = Number.parseInt(line.slice(3).trim(), 10);
+    else if (line.startsWith("data:")) data = line.slice(5).trim();
+  }
+  if (data === null) return null;
+  return { id, data: JSON.parse(data) as AguiEvent };
+}
+
+const TERMINAL: ReadonlySet<string> = new Set(["RUN_FINISHED", "RUN_ERROR"]);
+
+/**
+ * 订阅事件流直至 run 终态:断线用 cursor 自动续读,无重无丢(T11-3 游标语义)。
+ * 事件经 async generator 逐条吐出,消费方在 finally 里 abort 即可停止。
+ */
+export async function* streamEvents(
+  eventsUrl: string,
+  signal: AbortSignal,
+): AsyncGenerator<AguiEvent> {
+  let cursor = 0;
+  while (!signal.aborted) {
+    const sep = eventsUrl.includes("?") ? "&" : "?";
+    let res: Response;
+    try {
+      res = await fetch(`${eventsUrl}${sep}cursor=${cursor}`, { signal });
+    } catch {
+      return; // abort:正常取消,不是错误
+    }
+    if (!res.ok || res.body === null) {
+      throw new Error(`SSE 订阅失败(${res.status}):${eventsUrl}`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let sawTerminal = false;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx = buffer.indexOf("\n\n");
+        while (idx !== -1) {
+          const frame = parseFrame(buffer.slice(0, idx));
+          buffer = buffer.slice(idx + 2);
+          idx = buffer.indexOf("\n\n");
+          if (frame === null) continue;
+          if (frame.id !== null) cursor = frame.id + 1;
+          if (TERMINAL.has(frame.data.type)) sawTerminal = true;
+          yield frame.data;
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    if (sawTerminal) return; // 终态:服务端收尾,不重连
+    // 非终态断线(网络闪断 / 服务重启):cursor 从最后 id+1 续,重放段与实时段无缝
+  }
+}

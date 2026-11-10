@@ -38,3 +38,6 @@ evals/report.json
 /.trae-html-share-packages/mainspring-tech-implementation-deepdive.html.zip
 /.spec/spec.md
 /.spec/tasks.md
+
+# Node 前端(apps/web,T12-1)
+node_modules/
