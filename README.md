@@ -113,6 +113,25 @@ uv run python scripts/smoke_otel_jaeger.py                    # OTel → Jaeger 
 uv run python evals/run_eval.py --mode replay                  # 评测:功能集 + 对抗集(零 API,T3-10)
 ```
 
+## Server(apps 层)
+
+`apps/mainspring-server` 是把内核暴露为 HTTP 服务的应用层(不随 core 发版):AG-UI 事件流(SSE)+ 会话 REST + 审批端点,协议冻结见 `docs/adr/ADR-016-agui-protocol.md`。
+
+```bash
+uv run uvicorn mainspring_server.app:app --port 8900   # 骨架 ASGI:healthz 活,其余 501 占位
+```
+
+装配态(注入 runner / agent / deps)由宿主脚本调 `create_app(...)` 构造后交 uvicorn;装配对象与后端全部经参数注入,server 自身零业务逻辑。
+
+单机鉴权(本地回环默认可关):
+
+```bash
+MAINTSPRING_AUTH_TOKEN=your-token uv run uvicorn mainspring_server.app:app --port 8900
+# 设置即启用 Bearer:除 /healthz 外全部要求 Authorization: Bearer <token>,缺失或不符 401
+```
+
+令牌只经环境变量进进程,仓库零硬编码(守卫用例扫描);CORS 仅开发模式由装配显式注入(`create_app(cors_origins=["http://localhost:5173"])`),生产不默认放开。
+
 ## License
 
 MIT

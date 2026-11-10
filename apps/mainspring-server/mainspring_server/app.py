@@ -19,11 +19,14 @@
 
 from __future__ import annotations
 
+import hmac
 import json
-from collections.abc import AsyncIterator
+import os
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from mainspring.errors import AgentRunError
 from pydantic import BaseModel, Field
@@ -31,10 +34,14 @@ from starlette.responses import Response
 
 from .streaming import AppState
 
-__all__ = ["create_app"]
+__all__ = ["AUTH_TOKEN_ENV", "create_app"]
 
 APP_NAME = "mainspring-server"
 APP_VERSION = "0.1.0"
+
+# 单机令牌鉴权(T11-6)的环境变量名:令牌只经环境变量进进程,不进仓库;
+# 本地回环默认可关(未设 = 无鉴权)
+AUTH_TOKEN_ENV = "MAINTSPRING_AUTH_TOKEN"
 
 # 流终止事件:收到即结束 SSE(挂起 run 的流保持打开,等审批后续事件);
 # 流生命周期绑定 run 终态,也让 ASGI 测试传输(缓冲式交付)可工作——
@@ -340,6 +347,8 @@ def create_app(
     session_index_path: Any | None = None,
     previewer: Any | None = None,
     run_config: Any | None = None,
+    auth_token: str | None = None,
+    cors_origins: Sequence[str] | None = None,
 ) -> FastAPI:
     """构造 ASGI app;装配对象由注入方提供(None 保持骨架 501)。
 
@@ -347,6 +356,14 @@ def create_app(
     session_index_path 是 apps 层会话索引的持久化文件(None = 纯内存,测试档);
     previewer 渲染审批预览(T10-3 结构化 diff 的注入位);run_config 为每次 run 的
     RunConfig(如 approval_ttl,注入 RunConfig 实例即可)。
+
+    auth_token:单机 Bearer 令牌(T11-6)。显式参数优先;缺省读 AUTH_TOKEN_ENV;
+    未设 / 空 = 关闭鉴权(本地回环默认态)。启用后除 /healthz(存活探针)外全部
+    要求 ``Authorization: Bearer <token>``,缺失或不符一律 401(比较用
+    hmac.compare_digest,不泄露时序)。令牌经环境变量注入,仓库零硬编码。
+
+    cors_origins:开发模式的 CORS 放行名单(如 ["http://localhost:5173"]);
+    None = 不装 CORS 中间件,生产不默认放开。
     """
     app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url="/docs")
     app.state.ms = AppState(
@@ -357,6 +374,25 @@ def create_app(
         previewer=previewer,
         run_config=run_config,
     )
+    if cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(cors_origins),
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+    token = auth_token if auth_token is not None else (os.getenv(AUTH_TOKEN_ENV) or None)
+    if token:
+
+        @app.middleware("http")
+        async def bearer_guard(request: Request, call_next: Any) -> Any:
+            # /healthz 是存活探针,放行;其余路由缺令牌或不符一律 401
+            if request.url.path == "/healthz" or (
+                hmac.compare_digest(request.headers.get("authorization", ""), f"Bearer {token}")
+            ):
+                return await call_next(request)
+            return JSONResponse(status_code=401, content={"detail": "缺少或无效的 Bearer 令牌"})
+
     for router in (health_router, runs_router, sessions_router):
         app.include_router(router)
     return app

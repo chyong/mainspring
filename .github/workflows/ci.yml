@@ -93,8 +93,8 @@ jobs:
             # test_otel 也依赖 workflow(子 run 建树用例)
             ignores: --ignore=tests/test_workflow.py --ignore=tests/test_otel.py
           - extra: mainspring-session-sqlite
-            # HITL / 崩溃恢复用例拿 SQLite 后端当持久化底座
-            ignores: --ignore=tests/test_session_sqlite.py --ignore=tests/test_session_backends.py --ignore=tests/test_hitl.py --ignore=tests/test_resume.py
+            # HITL / 崩溃恢复 / server 会话与审批用例拿 SQLite 后端当持久化底座(T11-6)
+            ignores: --ignore=tests/test_session_sqlite.py --ignore=tests/test_session_backends.py --ignore=tests/test_hitl.py --ignore=tests/test_resume.py --ignore=tests/test_server_sessions.py --ignore=tests/test_server_approvals.py
           - extra: mainspring-session-redis
             ignores: --ignore=tests/test_session_backends.py
           - extra: mainspring-session-postgres
