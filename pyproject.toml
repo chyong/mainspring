@@ -103,8 +103,15 @@ files = ["core", "apps/mainspring-server"]
 # 无法被 mypy 静态解析;shim 目录做显式重导出(strict 禁 implicit reexport,故用
 # as 别名)。shim 只供 mypy 用,运行时不 import;覆盖面守卫在 test_server_skeleton。
 # "." 让 shim 里的 from core.types import ... 可解析。
-mypy_path = ["tools/mypy-shim", "."]
+# extras/mainspring-memory:T12-5 server 装配面 import 它,同因 dynamic finder 无法
+# 静态解析;路径只用于解析,下钻被 skip(extras 非 repo-strict 干净,M8 已知),
+# 调用面退为 Any——签名真值由外挂自身测试守护,不进本仓 strict 面。
+mypy_path = ["tools/mypy-shim", ".", "extras/mainspring-memory"]
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = "mainspring_memory.*"
+follow_imports = "skip"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

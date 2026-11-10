@@ -132,6 +132,14 @@ MAINTSPRING_AUTH_TOKEN=your-token uv run uvicorn mainspring_server.app:app --por
 
 令牌只经环境变量进进程,仓库零硬编码(守卫用例扫描);CORS 仅开发模式由装配显式注入(`create_app(cors_origins=["http://localhost:5173"])`),生产不默认放开。
 
+跨会话长期记忆(T12-5,可选,需安装 `mainspring-memory` 外挂):
+
+```bash
+uv run python -m mainspring_server --port 8900 --memory-db mainspring-memory.db
+# remember 工具进工具表(受审批/管控),召回片段注入 system 常量区;
+# 注入发生在请求视图组装期,Session 原文不落记忆内容(快照零污染)
+```
+
 ## License
 
 MIT

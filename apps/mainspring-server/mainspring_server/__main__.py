@@ -1,8 +1,11 @@
 """dev 装配入口:``python -m mainspring_server`` — 读 mainspring.yaml 装配并起服。
 
 装配全部走 core.config 公开面(load_config_file → build_agent / build_runner),
-server 自身零业务逻辑;模型 / 会话后端 / 预算只改 yaml(ADR-004)。T12-1 聊天
-骨架无工具无审批 hook;工具与 TodoBoard 随 M11 后续卡接入本入口。
+server 自身零业务逻辑;模型 / 会话后端 / 预算只改 yaml(ADR-004)。
+
+记忆接入(T12-5,可选):``--memory-db <path>`` 启用 mainspring-memory——remember
+工具进工具表,召回片段注入 system 常量区;显式启用而外挂缺失 = 硬失败不静默
+降级(与 M8 缺引擎不静默降级同口径)。
 """
 
 from __future__ import annotations
@@ -33,10 +36,25 @@ def main() -> None:
         default=None,
         help=f"Bearer 令牌(缺省读环境变量 {AUTH_TOKEN_ENV};均未设 = 关闭鉴权)",
     )
+    parser.add_argument(
+        "--memory-db",
+        default=None,
+        help="启用跨会话长期记忆(SQLite 记忆库路径;需安装 mainspring-memory 外挂)",
+    )
     args = parser.parse_args()
 
     config = load_config_file(args.config)
     agent = build_agent(config)
+    if args.memory_db is not None:
+        try:
+            from mainspring_memory import SqliteBackend
+        except ImportError as exc:  # 显式启用而外挂缺失:硬失败,不静默降级
+            raise SystemExit(
+                "--memory-db 需要 mainspring-memory 外挂;请 uv add mainspring-memory 后重试"
+            ) from exc
+        from .memory_assembly import attach_memory
+
+        agent = attach_memory(agent, SqliteBackend(args.memory_db))
     runner = build_runner(config)
     app = create_app(
         runner=runner,
