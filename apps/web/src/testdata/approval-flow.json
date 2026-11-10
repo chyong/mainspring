@@ -1,0 +1,310 @@
+{
+  "frames": [
+    {
+      "id": 0,
+      "event": "RUN_STARTED",
+      "data": {
+        "type": "RUN_STARTED",
+        "threadId": "run_aa4dc7350b4b496b9030d3b338a24d1b",
+        "runId": "run_aa4dc7350b4b496b9030d3b338a24d1b",
+        "protocolVersion": "1.0"
+      }
+    },
+    {
+      "id": 1,
+      "event": "TEXT_MESSAGE_START",
+      "data": {
+        "type": "TEXT_MESSAGE_START",
+        "messageId": "msg-1",
+        "role": "assistant"
+      }
+    },
+    {
+      "id": 2,
+      "event": "TEXT_MESSAGE_CONTENT",
+      "data": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "msg-1",
+        "delta": ""
+      }
+    },
+    {
+      "id": 3,
+      "event": "TOOL_CALL_START",
+      "data": {
+        "type": "TOOL_CALL_START",
+        "toolCallId": "c-write-1",
+        "toolCallName": "write_file"
+      }
+    },
+    {
+      "id": 4,
+      "event": "TOOL_CALL_ARGS",
+      "data": {
+        "type": "TOOL_CALL_ARGS",
+        "toolCallId": "c-write-1",
+        "delta": "{\"path\": \"a.txt\", \"content\": \"\\u7b2c\\u4e00\\u4efd\\n\"}"
+      }
+    },
+    {
+      "id": 5,
+      "event": "TEXT_MESSAGE_END",
+      "data": {
+        "type": "TEXT_MESSAGE_END",
+        "messageId": "msg-1"
+      }
+    },
+    {
+      "id": 6,
+      "event": "CUSTOM",
+      "data": {
+        "type": "CUSTOM",
+        "name": "mainspring.approval_pending",
+        "value": {
+          "call_id": "c-write-1",
+          "reason": "write_file 属于写 / 执行类工具,需人工确认后执行"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "event": "CUSTOM",
+      "data": {
+        "type": "CUSTOM",
+        "name": "mainspring.approval_resolved",
+        "value": {
+          "call_id": "c-write-1",
+          "decision": "approve",
+          "reason": null
+        }
+      }
+    },
+    {
+      "id": 8,
+      "event": "TOOL_CALL_END",
+      "data": {
+        "type": "TOOL_CALL_END",
+        "toolCallId": "c-write-1"
+      }
+    },
+    {
+      "id": 9,
+      "event": "TOOL_CALL_RESULT",
+      "data": {
+        "type": "TOOL_CALL_RESULT",
+        "toolCallId": "c-write-1",
+        "content": "<tool_result>\n{\"payload_version\": 1, \"tool\": \"write_file\", \"path\": \"a.txt\", \"files\": [\"a.txt\"], \"before\": \"\", \"after\": \"第一份\\n\", \"unified_diff\": \"--- a/a.txt\\n+++ b/a.txt\\n@@ -0,0 +1 @@\\n+第一份\", \"created\": true, \"replacements\": 1, \"text\": \"--- a/a.txt\\n+++ b/a.txt\\n@@ -0,0 +1 @@\\n+第一份\"}\n</tool_result>",
+        "role": "tool",
+        "isError": false
+      }
+    },
+    {
+      "id": 10,
+      "event": "RUN_STARTED",
+      "data": {
+        "type": "RUN_STARTED",
+        "threadId": "run_aa4dc7350b4b496b9030d3b338a24d1b",
+        "runId": "run_aa4dc7350b4b496b9030d3b338a24d1b",
+        "protocolVersion": "1.0"
+      }
+    },
+    {
+      "id": 11,
+      "event": "TEXT_MESSAGE_START",
+      "data": {
+        "type": "TEXT_MESSAGE_START",
+        "messageId": "msg-2",
+        "role": "assistant"
+      }
+    },
+    {
+      "id": 12,
+      "event": "TEXT_MESSAGE_CONTENT",
+      "data": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "msg-2",
+        "delta": ""
+      }
+    },
+    {
+      "id": 13,
+      "event": "TOOL_CALL_START",
+      "data": {
+        "type": "TOOL_CALL_START",
+        "toolCallId": "c-write-2",
+        "toolCallName": "write_file"
+      }
+    },
+    {
+      "id": 14,
+      "event": "TOOL_CALL_ARGS",
+      "data": {
+        "type": "TOOL_CALL_ARGS",
+        "toolCallId": "c-write-2",
+        "delta": "{\"path\": \"b.txt\", \"content\": \"\\u7b2c\\u4e8c\\u4efd\\n\"}"
+      }
+    },
+    {
+      "id": 15,
+      "event": "TEXT_MESSAGE_END",
+      "data": {
+        "type": "TEXT_MESSAGE_END",
+        "messageId": "msg-2"
+      }
+    },
+    {
+      "id": 16,
+      "event": "CUSTOM",
+      "data": {
+        "type": "CUSTOM",
+        "name": "mainspring.approval_pending",
+        "value": {
+          "call_id": "c-write-2",
+          "reason": "write_file 属于写 / 执行类工具,需人工确认后执行"
+        }
+      }
+    },
+    {
+      "id": 17,
+      "event": "CUSTOM",
+      "data": {
+        "type": "CUSTOM",
+        "name": "mainspring.approval_resolved",
+        "value": {
+          "call_id": "c-write-2",
+          "decision": "deny",
+          "reason": "这个文件不用写"
+        }
+      }
+    },
+    {
+      "id": 18,
+      "event": "TOOL_CALL_END",
+      "data": {
+        "type": "TOOL_CALL_END",
+        "toolCallId": "c-write-2"
+      }
+    },
+    {
+      "id": 19,
+      "event": "TOOL_CALL_RESULT",
+      "data": {
+        "type": "TOOL_CALL_RESULT",
+        "toolCallId": "c-write-2",
+        "content": "<tool_result>\n审批未通过:这个文件不用写\n</tool_result>",
+        "role": "tool",
+        "isError": true
+      }
+    },
+    {
+      "id": 20,
+      "event": "RUN_STARTED",
+      "data": {
+        "type": "RUN_STARTED",
+        "threadId": "run_aa4dc7350b4b496b9030d3b338a24d1b",
+        "runId": "run_aa4dc7350b4b496b9030d3b338a24d1b",
+        "protocolVersion": "1.0"
+      }
+    },
+    {
+      "id": 21,
+      "event": "TEXT_MESSAGE_START",
+      "data": {
+        "type": "TEXT_MESSAGE_START",
+        "messageId": "msg-3",
+        "role": "assistant"
+      }
+    },
+    {
+      "id": 22,
+      "event": "TEXT_MESSAGE_CONTENT",
+      "data": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "msg-3",
+        "delta": "好的,第"
+      }
+    },
+    {
+      "id": 23,
+      "event": "TEXT_MESSAGE_CONTENT",
+      "data": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "msg-3",
+        "delta": "二次写入"
+      }
+    },
+    {
+      "id": 24,
+      "event": "TEXT_MESSAGE_CONTENT",
+      "data": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "msg-3",
+        "delta": "已按你的"
+      }
+    },
+    {
+      "id": 25,
+      "event": "TEXT_MESSAGE_CONTENT",
+      "data": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "msg-3",
+        "delta": "意见跳过"
+      }
+    },
+    {
+      "id": 26,
+      "event": "TEXT_MESSAGE_CONTENT",
+      "data": {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "messageId": "msg-3",
+        "delta": "。"
+      }
+    },
+    {
+      "id": 27,
+      "event": "TEXT_MESSAGE_END",
+      "data": {
+        "type": "TEXT_MESSAGE_END",
+        "messageId": "msg-3"
+      }
+    },
+    {
+      "id": 28,
+      "event": "RUN_FINISHED",
+      "data": {
+        "type": "RUN_FINISHED",
+        "threadId": "run_aa4dc7350b4b496b9030d3b338a24d1b",
+        "runId": "run_aa4dc7350b4b496b9030d3b338a24d1b",
+        "result": "stop"
+      }
+    }
+  ],
+  "pending_previews": [
+    {
+      "run_id": "run_aa4dc7350b4b496b9030d3b338a24d1b",
+      "status": "pending",
+      "calls": [
+        {
+          "call_id": "c-write-1",
+          "name": "write_file",
+          "arguments": "{\"path\": \"a.txt\", \"content\": \"\\u7b2c\\u4e00\\u4efd\\n\"}",
+          "reason": "write_file 属于写 / 执行类工具,需人工确认后执行",
+          "preview": null
+        }
+      ]
+    },
+    {
+      "run_id": "run_aa4dc7350b4b496b9030d3b338a24d1b",
+      "status": "pending",
+      "calls": [
+        {
+          "call_id": "c-write-2",
+          "name": "write_file",
+          "arguments": "{\"path\": \"b.txt\", \"content\": \"\\u7b2c\\u4e8c\\u4efd\\n\"}",
+          "reason": "write_file 属于写 / 执行类工具,需人工确认后执行",
+          "preview": null
+        }
+      ]
+    }
+  ]
+}

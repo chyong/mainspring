@@ -9,9 +9,11 @@
 import { describe, expect, it } from "vitest";
 import { renderToString } from "react-dom/server";
 import recorded from "./testdata/five-cards.json";
+import approvalRecorded from "./testdata/approval-flow.json";
 import { parseToolResult, parseUnifiedDiff, summarizeArgs } from "./payload";
 import { itemsFromEvents, type ChatItem } from "./useChat";
 import { ToolCard } from "./ToolCard";
+import { ApprovalCard } from "./ApprovalCard";
 import type { AguiEvent } from "./agui";
 
 const events = recorded as { data: AguiEvent }[];
@@ -72,6 +74,65 @@ describe("五类工具卡片:录制回放 → 条目形状", () => {
 function render(item: ChatItem): string {
   return item.kind === "tool" ? renderToString(<ToolCard item={item} defaultOpen />) : "";
 }
+
+/* ------------------------------------------------------- 审批流(T12-3) */
+
+const approvalFrames = (approvalRecorded as { frames: { data: AguiEvent }[] }).frames;
+const approvalItems: ChatItem[] = itemsFromEvents(approvalFrames.map((frame) => frame.data));
+const approvalEntries = approvalItems.filter(
+  (item): item is Extract<ChatItem, { kind: "approval" }> => item.kind === "approval",
+);
+
+describe("审批交互:录制回放(挂起 → 裁决 → 继续)", () => {
+  it("两次挂起各产生一张审批卡,顺序与事件流一致", () => {
+    expect(approvalEntries.map((item) => item.id)).toEqual(["c-write-1", "c-write-2"]);
+    expect(approvalEntries.every((item) => item.reason !== "")).toBe(true);
+  });
+
+  it("裁决状态回放:第一个 approve、第二个 deny(reason 为空=默认裁决,与 HTTP 侧一致)", () => {
+    expect(approvalEntries[0]?.resolved).toBe("approve");
+    expect(approvalEntries[1]?.resolved).toBe("deny");
+  });
+
+  it("deny 后模型收到理由并改道回答(端到端回放断言)", () => {
+    const assistants = approvalItems.filter(
+      (item): item is Extract<ChatItem, { kind: "assistant" }> => item.kind === "assistant",
+    );
+    expect(assistants.at(-1)?.text).toBe("好的,第二次写入已按你的意见跳过。");
+  });
+
+  it("审批卡片渲染:待裁决按钮可用,裁决后锁定,过期态样式可辨", () => {
+    const pendingCard: Extract<ChatItem, { kind: "approval" }> = {
+      kind: "approval",
+      id: "c-x",
+      reason: "写操作需人工确认",
+      resolved: null,
+      expired: false,
+      detail: null,
+    };
+    const pending = renderToString(
+      <ApprovalCard item={pendingCard} onResolve={() => Promise.resolve()} />,
+    );
+    expect(pending).toContain("approval-approve");
+    expect(pending).toContain("待裁决");
+    expect(pending).not.toContain("disabled");
+
+    const resolvedCard = { ...pendingCard, resolved: "deny" as const };
+    const resolved = renderToString(
+      <ApprovalCard item={resolvedCard} onResolve={() => Promise.resolve()} />,
+    );
+    expect(resolved).toContain("已拒绝");
+    // 裁决后按钮区整个不渲染(比 disabled 更保守,杜绝重复提交入口)
+    expect(resolved).not.toContain("approval-buttons");
+
+    const expiredCard = { ...pendingCard, expired: true };
+    const expired = renderToString(
+      <ApprovalCard item={expiredCard} onResolve={() => Promise.resolve()} />,
+    );
+    expect(expired).toContain("approval-card expired");
+    expect(expired).toContain("审批窗已过期");
+  });
+});
 
 describe("五类工具卡片:SSR 渲染关键面", () => {
   it("read_file 卡片:行号表 + 行区间头", () => {

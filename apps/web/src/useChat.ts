@@ -1,17 +1,14 @@
 /**
- * 聊天会话 hook(T12-1/T12-2):AG-UI 事件 → 聊天条目流的唯一装配点。
+ * 审批交互状态(T12-3):CUSTOM(mainspring.approval_*)事件 → 审批条目。
  *
- * 状态模型与协议一一对应:TEXT_MESSAGE_* 按 messageId 聚合成 assistant 条目
- * (delta 追加 = 流式渲染,无整段突兀);TOOL_CALL_* 按 toolCallId 聚合成工具
- * 条目(isError 经 AG-UI 扩展字段透出,错误卡片样式据此分派);CUSTOM(approval)
- * T12-3 接手,本阶段忽略不丢。
- *
- * 事件 → 条目的变换是纯函数(itemsFromEvents),vitest 结构回归直接喂录制的
- * AG-UI 帧(testdata/five-cards.json),hook 只是给纯函数接上了 React 状态。
+ * 协议语义(ADR-016 第 3 条):挂起不终止 run——审批卡片出现后事件流保持打开,
+ * 裁决(POST approve/deny)后同一 run_id 续跑,续跑事件继续从同一流到达。
+ * 裁决走 T11-5 REST:纯转发内核;410 = TTL 过期(pending 已被内核收口),
+ * 409 = 重复裁决 / 状态不对,404 = run 不存在。
  */
 
-import { useCallback, useRef, useState } from "react";
 import { startRun, streamEvents, type AguiEvent } from "./agui";
+import { useCallback, useRef, useState } from "react";
 
 export type ChatItem =
   | { kind: "user"; text: string }
@@ -24,18 +21,29 @@ export type ChatItem =
       result: string | null;
       isError: boolean;
     }
+  | {
+      kind: "approval";
+      id: string; // call_id
+      reason: string;
+      resolved: "approve" | "deny" | null;
+      expired: boolean;
+      detail: { name: string; arguments: string; preview: unknown } | null;
+    }
   | { kind: "error"; text: string };
 
 export type RunState = "idle" | "running";
 
-/** 单事件应用到条目数组(纯变换):applyEvent 的数组版,测试与 hook 共用。 */
+const APPROVAL_PENDING = "mainspring.approval_pending";
+const APPROVAL_RESOLVED = "mainspring.approval_resolved";
+
+/** 单事件应用到条目数组(纯变换):测试与 hook 共用。 */
 export function applyEventTo(items: ChatItem[], event: AguiEvent): ChatItem[] {
   switch (event.type) {
     case "RUN_STARTED":
     case "TOOL_CALL_END":
       return items; // 框架锚点,条目状态已由 START/CONTENT 表达
     case "TEXT_MESSAGE_END":
-      // 收口锚点:关消息(流式光标消失)。重构时曾当锚点吞掉导致 streaming 永真,
+      // 收口锚点:关消息(流式光标消失)。曾当锚点吞掉导致 streaming 永真,
       // 结构回归(录制的 END 帧)当场揪出——纯函数化让这类语义丢失可测。
       return items.map((item) =>
         item.kind === "assistant" && item.id === event.messageId
@@ -53,7 +61,14 @@ export function applyEventTo(items: ChatItem[], event: AguiEvent): ChatItem[] {
     case "TOOL_CALL_START":
       return [
         ...items,
-        { kind: "tool", id: event.toolCallId, name: event.toolCallName, args: "", result: null, isError: false },
+        {
+          kind: "tool",
+          id: event.toolCallId,
+          name: event.toolCallName,
+          args: "",
+          result: null,
+          isError: false,
+        },
       ];
     case "TOOL_CALL_ARGS":
       return items.map((item) =>
@@ -68,12 +83,42 @@ export function applyEventTo(items: ChatItem[], event: AguiEvent): ChatItem[] {
           : item,
       );
     case "CUSTOM":
-      return items; // 审批 CUSTOM 事件:T12-3 交付审批 UI,本阶段不渲染不丢失
+      return applyCustom(items, event);
     case "RUN_FINISHED":
       return items;
     case "RUN_ERROR":
       return [...items, { kind: "error", text: `${event.code}: ${event.message}` }];
   }
+}
+
+function applyCustom(
+  items: ChatItem[],
+  event: Extract<AguiEvent, { type: "CUSTOM" }>,
+): ChatItem[] {
+  if (event.name === APPROVAL_PENDING) {
+    const callId = String(event.value.call_id ?? "");
+    return items.some((item) => item.kind === "approval" && item.id === callId)
+      ? items // 幂等:同一挂起的重复事件不产生第二张卡片(保守口径)
+      : [
+          ...items,
+          {
+            kind: "approval",
+            id: callId,
+            reason: String(event.value.reason ?? ""),
+            resolved: null,
+            expired: false,
+            detail: null,
+          },
+        ];
+  }
+  if (event.name === APPROVAL_RESOLVED) {
+    const callId = String(event.value.call_id ?? "");
+    const decision = event.value.decision === "deny" ? "deny" : "approve";
+    return items.map((item) =>
+      item.kind === "approval" && item.id === callId ? { ...item, resolved: decision } : item,
+    );
+  }
+  return items; // 未知 CUSTOM 扩展:忽略不丢(协议扩展点)
 }
 
 /** 事件序列 → 条目(纯函数):结构回归测试的入口(useChat 同款语义)。 */
@@ -83,10 +128,38 @@ export function itemsFromEvents(events: AguiEvent[]): ChatItem[] {
   return items;
 }
 
+export interface ResolveOutcome {
+  ok: boolean;
+  expired: boolean;
+  detail?: string;
+}
+
+/** 裁决 REST(T11-5):纯转发,错误按内核映射的状态码分派。 */
+export async function resolveApproval(
+  runId: string,
+  callId: string,
+  decision: "approve" | "deny",
+  reason?: string,
+): Promise<ResolveOutcome> {
+  const res = await fetch(`/runs/${runId}/${decision}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ call_id: callId, reason: reason || null }),
+  });
+  if (res.ok) return { ok: true, expired: false };
+  if (res.status === 410) return { ok: false, expired: true, detail: "审批窗已过期(TTL)" };
+  return {
+    ok: false,
+    expired: false,
+    detail: res.status === 409 ? "该调用已被裁决或状态不允许" : `裁决失败(${res.status})`,
+  };
+}
+
 export function useChat() {
   const [items, setItems] = useState<ChatItem[]>([]);
   const [runState, setRunState] = useState<RunState>("idle");
   const abortRef = useRef<AbortController | null>(null);
+  const runIdRef = useRef<string | null>(null);
 
   const send = useCallback(async (message: string, sessionId?: string) => {
     if (runState === "running") return;
@@ -95,9 +168,13 @@ export function useChat() {
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const { eventsUrl } = await startRun(message, sessionId);
+      const { eventsUrl, runId } = await startRun(message, sessionId);
+      runIdRef.current = runId;
       for await (const event of streamEvents(eventsUrl, controller.signal)) {
         setItems((prev) => applyEventTo(prev, event));
+        if (event.type === "CUSTOM" && event.name === APPROVAL_PENDING) {
+          void enrichPending(setItems, runId, String(event.value.call_id ?? ""));
+        }
       }
     } catch (err) {
       const text = err instanceof Error ? err.message : String(err);
@@ -112,9 +189,52 @@ export function useChat() {
     }
   }, [runState]);
 
+  const resolve = useCallback(
+    async (callId: string, decision: "approve" | "deny", reason?: string): Promise<ResolveOutcome> => {
+      const runId = runIdRef.current;
+      if (runId === null) return { ok: false, expired: false, detail: "没有进行中的 run" };
+      const outcome = await resolveApproval(runId, callId, decision, reason);
+      if (!outcome.ok && outcome.expired) {
+        setItems((prev) =>
+          prev.map((item) =>
+            item.kind === "approval" && item.id === callId ? { ...item, expired: true } : item,
+          ),
+        );
+      }
+      return outcome;
+    },
+    [],
+  );
+
   const stop = useCallback(() => {
     abortRef.current?.abort(); // 只断本地订阅:server 侧 run 继续跑完(断开即停推)
   }, []);
 
-  return { items, runState, send, stop };
+  return { items, runState, send, stop, resolve };
+}
+
+/** 挂起后拉 GET /runs/{id}/pending 填充卡片详情(T10-3 diff 预览);失败静默。 */
+async function enrichPending(
+  setItems: (updater: (prev: ChatItem[]) => ChatItem[]) => void,
+  runId: string,
+  callId: string,
+): Promise<void> {
+  try {
+    const res = await fetch(`/runs/${runId}/pending`);
+    if (!res.ok) return;
+    const body = (await res.json()) as {
+      calls: { call_id: string; name: string; arguments: string; preview: unknown }[];
+    };
+    const call = body.calls.find((item) => item.call_id === callId);
+    if (call === undefined) return;
+    setItems((prev) =>
+      prev.map((item) =>
+        item.kind === "approval" && item.id === callId
+          ? { ...item, detail: { name: call.name, arguments: call.arguments, preview: call.preview } }
+          : item,
+      ),
+    );
+  } catch {
+    // 预览拉取失败不阻塞审批主链路:卡片仍可凭 reason 裁决
+  }
 }

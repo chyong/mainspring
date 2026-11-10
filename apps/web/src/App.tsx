@@ -1,9 +1,10 @@
 import { useCallback, useRef, useState } from "react";
+import { ApprovalCard } from "./ApprovalCard";
 import { ToolCard } from "./ToolCard";
 import { useChat } from "./useChat";
 
 export default function App() {
-  const { items, runState, send, stop } = useChat();
+  const { items, runState, send, stop, resolve } = useChat();
   const [draft, setDraft] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -42,6 +43,8 @@ export default function App() {
               );
             case "tool":
               return <ToolCard key={i} item={item} />;
+            case "approval":
+              return <ApprovalCard key={i} item={item} onResolve={resolve} />;
             case "error":
               return (
                 <div key={i} className="bubble bubble-error">

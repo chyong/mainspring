@@ -360,12 +360,14 @@ class Runner:
         *,
         deps: Any | None = None,
         reason: str | None = None,
+        streaming: bool = False,
     ) -> RunResult | None:
         """批准单个待审批调用;pending 全部 resolved 后从快照恢复执行。
 
         返回 None 表示仍有待审批调用,run 保持挂起;返回 RunResult 即恢复后的终态。
         出错面:call_id 不在 pending、无快照、agent 不一致、TTL 过期均抛 AgentRunError。
         与 deny / resume 串行执行(_run_lock),不会与恢复路径交错写快照。
+        streaming 透传恢复路径:恢复后的模型轮发 llm_delta(流式前端逐帧可见)。
         """
         async with self._run_lock(run_id):
             snapshot = await self._decision_snapshot(run_id, agent)
@@ -390,7 +392,7 @@ class Runner:
             if snapshot.pending:
                 await self.checkpoint.save_step(run_id, snapshot)
                 return None
-            return await self._resume_snapshot(run_id, snapshot, agent, deps)
+            return await self._resume_snapshot(run_id, snapshot, agent, deps, streaming=streaming)
 
     async def deny(
         self,
@@ -400,12 +402,13 @@ class Runner:
         *,
         deps: Any | None = None,
         reason: str | None = None,
+        streaming: bool = False,
     ) -> RunResult | None:
         """拒绝单个待审批调用:按 Hook deny 同一语义转 is_error 回填,再继续循环。
 
         返回 None / RunResult 的语义同 approve;被拒的 reason 进 tool 消息,模型可见
         (教模型改走别的路径而不是卡死)。call_id 非法 / 状态不对 / TTL 过期抛
-        AgentRunError(见 _decision_snapshot)。
+        AgentRunError(见 _decision_snapshot)。streaming 语义同 approve。
         """
         async with self._run_lock(run_id):
             snapshot = await self._decision_snapshot(run_id, agent)
@@ -426,7 +429,7 @@ class Runner:
             if snapshot.pending:
                 await self.checkpoint.save_step(run_id, snapshot)
                 return None
-            return await self._resume_snapshot(run_id, snapshot, agent, deps)
+            return await self._resume_snapshot(run_id, snapshot, agent, deps, streaming=streaming)
 
     async def resume(
         self,
@@ -434,12 +437,14 @@ class Runner:
         agent: Agent,
         *,
         deps: Any | None = None,
+        streaming: bool = False,
     ) -> RunResult:
         """从最后快照重建循环继续执行(崩溃恢复);运行配置以快照内 config 为准。
 
         可恢复状态:running(步末快照)/ cancelled(优雅停机落库,重启后续跑正是其
         用途);状态为 pending 说明人还没裁定,直接恢复会绕过审批,故抛错——先
         approve / deny 再 resume。传入的 agent 只用于校验与装配,历史与配置全取自快照。
+        streaming 透传恢复路径(语义同 approve / deny)。
         """
         async with self._run_lock(run_id):
             # cancelled 也要能恢复:优雅停机(§2.6)落的就是 cancelled 快照,重启后续跑正是
@@ -452,7 +457,7 @@ class Runner:
                     f"run {run_id} 仍有 {len(snapshot.pending)} 个待审批调用,"
                     f"请先 approve / deny 后再 resume"
                 )
-            return await self._resume_snapshot(run_id, snapshot, agent, deps)
+            return await self._resume_snapshot(run_id, snapshot, agent, deps, streaming=streaming)
 
     def _run_lock(self, run_id: str) -> asyncio.Lock:
         """同 run_id 的 approve / deny / resume 互斥(v1 单进程,§2.11)。
@@ -527,11 +532,13 @@ class Runner:
         snapshot: RunSnapshot,
         agent: Agent,
         deps: Any,
+        streaming: bool = False,
     ) -> RunResult:
         """从快照重建执行态:先补齐已批准但仍未回填的调用,再进入同一循环。
 
         快照消息深拷贝后作为起点,循环对它的修改在 finally 里统一 append 回 Session;
         若本次恢复又挂起(suspended=True),Session 保持 active,等下一次审批动作收口。
+        streaming 与冷启动同一口径:True 时恢复后的模型轮发 llm_delta(前端逐帧可见)。
         """
         emitter = _decision_emitter(self.sink, run_id, snapshot)
         session = (
@@ -565,7 +572,7 @@ class Runner:
                     executed=True,
                     finish_reason=None,
                 )
-            return await self._loop(state, streaming=False)
+            return await self._loop(state, streaming)
         except _SuspendRun as signal:
             suspended = True
             return signal.result

@@ -360,6 +360,31 @@ async def test_ttl_expiry_across_process_denies_everything(tmp_path: Any) -> Non
     assert closed is not None and closed.status == "finished" and closed.pending == []
 
 
+async def test_approve_streaming_emits_llm_deltas_on_resume() -> None:
+    """恢复路径 streaming=True:恢复后的模型轮发 llm_delta(流式前端逐帧可见,T12-3)。
+
+    默认 streaming=False 保持旧行为(恢复轮无 llm_delta,CLI / 既有用例不受影响);
+    server 侧 approve/deny 传 True 与 spawn 的流式口径对齐。
+    """
+    sink = ListSink()
+    hook = RequireApproval({"echo"})
+    runner = Runner(sink=sink)
+    model = TestModel([_calls(("c1", "echo")), _text("已 echo")])
+    agent = _agent(model, hooks=[hook])
+
+    suspended = await runner.run(agent, "帮我 echo 一下")
+    sink.events.clear()
+    result = await runner.approve(suspended.run_id, "c1", agent, streaming=True)
+
+    assert isinstance(result, RunResult) and result.status == "finished"
+    text_deltas = [
+        event.payload["delta"].get("text", "")
+        for event in sink.of_type("llm_delta")
+        if event.payload.get("delta", {}).get("type") == "text"
+    ]
+    assert "".join(text_deltas) == "已 echo"
+
+
 async def test_deps_are_reinjected_through_approve() -> None:
     """审批侧不经原 run 的执行栈:依赖必须显式重注入,否则 post Hook 拿到 None。"""
     sink = ListSink()

@@ -325,7 +325,11 @@ async def _decide(
     deps = ms.deps_factory() if ms.deps_factory is not None else None
     method = ms.runner.approve if decision == "approve" else ms.runner.deny
     try:
-        result = await method(run_id, body.call_id, ms.agent, deps=deps, reason=body.reason)
+        # streaming=True:恢复后的模型轮发 llm_delta,前端同一 SSE 流逐帧可见——
+        # 与 spawn 的流式口径一致(内核默认 False,保持 CLI 等旧调用方行为不变)
+        result = await method(
+            run_id, body.call_id, ms.agent, deps=deps, reason=body.reason, streaming=True
+        )
     except AgentRunError as exc:
         raise _map_decision_error(exc, run_id) from exc
     # result None = 仍有 pending(快照已更新),剩余清单由 GET /pending 给出;
