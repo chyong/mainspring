@@ -110,7 +110,7 @@ def test_five_route_groups_are_registered_and_unimplemented_ones_are_501() -> No
         # T11-3 起带 RunRequest 校验,须合法 body 才进 501 分支
         ("POST", "/runs", {"json": {"message": "hi"}}),
         ("GET", "/runs/run_1/events", None),
-        ("POST", "/sessions", None),
+        ("POST", "/sessions", {"json": {}}),  # session_id 可选,空 body 即缺省登记
         ("GET", "/sessions", None),
         ("GET", "/sessions/s1", None),
         ("DELETE", "/sessions/s1", None),

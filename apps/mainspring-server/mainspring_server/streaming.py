@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from mainspring.agent import Agent
@@ -31,6 +32,7 @@ from mainspring.tracing import redact_event
 from mainspring.types import RunEvent
 
 from .agui import AguiEncoder
+from .sessions import SessionIndex
 
 __all__ = ["AppState", "FanoutSink", "RunChannel", "RunRegistry"]
 
@@ -46,11 +48,13 @@ class AppState:
         runner: Any | None = None,
         agent: Any | None = None,
         deps_factory: Callable[[], Any] | None = None,
+        session_index_path: Path | None = None,
     ) -> None:
         self.runner = runner
         self.agent = agent
         self.deps_factory = deps_factory
         self.registry = RunRegistry()
+        self.session_index = SessionIndex(session_index_path)
         if runner is not None:
             # 事件面接管:Runner 的 sink 换成 fan-out,终端原有消费方由装配层
             # 自行决定是否经 FanoutSink 转发(本卡直接替换,core 不动)
@@ -60,15 +64,16 @@ class AppState:
 class RunChannel:
     """单 run 的事件通道:RunEvent 记档 + AG-UI 缓冲 + 订阅队列广播。"""
 
-    def __init__(self, run_id: str) -> None:
+    def __init__(self, run_id: str, thread_id: str | None = None) -> None:
         self.run_id = run_id
-        self.thread_id = run_id  # T11-3 无会话语义,thread 绑定 run;T11-4 接 session
+        # AG-UI threadId = 会话语义:有会话的 run 绑 session_id,单轮绑 run_id
+        self.thread_id = thread_id or run_id
         self.raw_events: list[RunEvent] = []
         self.buffer: list[dict[str, Any]] = []
         self.subscribers: set[asyncio.Queue[tuple[int, dict[str, Any]]]] = set()
         self.task: asyncio.Task[Any] | None = None  # spawn 认领时回填
         self.task_exception: BaseException | None = None
-        self._encoder = AguiEncoder(thread_id=run_id)
+        self._encoder = AguiEncoder(thread_id=self.thread_id)
         self._appeared = asyncio.Event()
 
     @property
@@ -146,6 +151,8 @@ class RunRegistry:
         self._channels: dict[str, RunChannel] = {}
         self._spawn_lock = asyncio.Lock()
         self._new_channel = asyncio.Event()
+        # spawn 锁内的 thread 提示:创建 channel(RUN_STARTED 编码)前已知 session_id
+        self._thread_hint: str | None = None
 
     def get(self, run_id: str) -> RunChannel | None:
         return self._channels.get(run_id)
@@ -154,7 +161,8 @@ class RunRegistry:
         channel = self._channels.get(run_id)
         if channel is not None:
             return channel
-        channel = RunChannel(run_id)
+        channel = RunChannel(run_id, thread_id=self._thread_hint)
+        self._thread_hint = None  # 用后即清:hint 只服务下一个新 channel
         self._channels[run_id] = channel
         self._new_channel.set()
         return channel
@@ -166,13 +174,19 @@ class RunRegistry:
         message: str,
         *,
         deps: Any = None,
+        session: Any | None = None,
         timeout_s: float = 10.0,
     ) -> RunChannel:
-        """发起运行并认领 channel:返回时 run_started 已落缓冲,前端可立即订阅。"""
+        """发起运行并认领 channel:返回时 run_started 已落缓冲,前端可立即订阅。
+
+        session 传入则 thread_id 绑定其 session_id(RUN_STARTED 编码前生效——
+        channel 在首事件 publish 时才创建,hint 由 spawn 锁内预设)。
+        """
         async with self._spawn_lock:
             before = frozenset(self._channels)
+            self._thread_hint = session.session_id if session is not None else None
             self._new_channel.clear()
-            task = asyncio.create_task(runner.run(agent, message, deps=deps))
+            task = asyncio.create_task(runner.run(agent, message, session=session, deps=deps))
             try:
                 # Event 唤醒(无轮询延迟):get_or_create 只在建新 channel 时 set,
                 # 状态保持到下次 clear——await 前后的 set 不会丢窗口。锁内串行保证

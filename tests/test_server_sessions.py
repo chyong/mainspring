@@ -1,0 +1,196 @@
+"""T11-4:会话 REST + 持久化装配验收。
+
+三条硬验收:会话 CRUD 全链路;进程重启(重建 app,同一 sqlite 文件)后会话可列、
+历史可续(持久化);后端切换仅改配置(yaml backends 映射,memory↔sqlite 双档实跑)。
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from httpx import ASGITransport, AsyncClient
+from mainspring.agent import Agent
+from mainspring.config import build_runner, load_config
+from mainspring.model import ModelResponse, TestModel
+from mainspring.types import Message, ToolCall, Usage
+from mainspring_server import create_app
+
+
+def _calls_response(call_id: str, name: str, args: dict[str, Any]) -> ModelResponse:
+    return ModelResponse(
+        message=Message(
+            role="assistant",
+            content="",
+            tool_calls=[
+                ToolCall(id=call_id, name=name, arguments=json.dumps(args, ensure_ascii=False))
+            ],
+        ),
+        usage=Usage(),
+        finish_reason="tool_calls",
+    )
+
+
+def _make_app(tmp_path: Path, model_responses: list[Any]) -> tuple[Any, Any]:
+    """每卡独立装配:sqlite 落 tmp_path(真实持久化验收的底座)。"""
+    from mainspring_coding_tools import TodoBindingHook, TodoBoard, build_todo_tools
+    from mainspring_session_sqlite import open_sqlite
+
+    store, checkpoint = open_sqlite(tmp_path / "sessions.db")
+    model = TestModel(model_responses)
+    agent = Agent(
+        name="sessions-test",
+        instructions="测试助手",
+        model=model,
+        tools=build_todo_tools(),
+        hooks=[TodoBindingHook()],
+    )
+    from mainspring.runner import Runner
+
+    runner = Runner(store=store, checkpoint=checkpoint)
+    app = create_app(
+        runner=runner,
+        agent=agent,
+        deps_factory=TodoBoard,
+        session_index_path=tmp_path / "sessions.index.json",
+    )
+    return app, model
+
+
+async def test_session_crud_full_lifecycle(tmp_path: Path) -> None:
+    """CRUD 全链路:创建(幂等)→ 跑 run 贯通历史 → 详情 → 列表 → 删除 → 404。"""
+    app, model = _make_app(
+        tmp_path,
+        [
+            _calls_response("c1", "todo_add", {"title": "会话任务"}),
+            "第一条回答",
+            "第二条回答(应看到上一条历史)",
+        ],
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
+        created = await client.post("/sessions", json={"session_id": "sess_demo"})
+        assert created.status_code == 201, created.text
+        again = await client.post("/sessions", json={"session_id": "sess_demo"})
+        assert again.status_code == 201  # 幂等登记,不炸不重复
+        assert again.json()["created_at"] == created.json()["created_at"]
+
+        # 跑两轮 run:第二轮应载入第一轮历史(会话贯通)
+        run1 = await client.post("/runs", json={"message": "记任务", "session_id": "sess_demo"})
+        assert run1.status_code == 202, run1.text
+        assert run1.json()["thread_id"] == "sess_demo"  # AG-UI threadId 绑定会话
+        ch1 = app.state.ms.registry.get(run1.json()["run_id"])
+        await ch1.task  # 等终态:同会话并发 run 是 409(SessionBusy 前置)
+        run2 = await client.post("/runs", json={"message": "继续", "session_id": "sess_demo"})
+        assert run2.status_code == 202
+        ch2 = app.state.ms.registry.get(run2.json()["run_id"])
+        await ch2.task  # 等终态再断言历史(异步 run,POST 返回 ≠ 落库完成)
+
+        detail = await client.get("/sessions/sess_demo")
+        assert detail.status_code == 200
+        body = detail.json()
+        assert body["message_count"] >= 6  # 两轮:user+assistant(+tool) 全落库
+        roles = [m["role"] for m in body["messages"]]
+        assert (
+            roles[-1] == "assistant"
+            and body["messages"][-1]["content"] == "第二条回答(应看到上一条历史)"
+        )
+
+        listing = await client.get("/sessions")
+        assert listing.status_code == 200
+        assert listing.json()["count"] == 1
+        assert listing.json()["sessions"][0]["session_id"] == "sess_demo"
+
+        removed = await client.delete("/sessions/sess_demo")
+        assert removed.status_code == 200
+        gone = await client.get("/sessions/sess_demo")
+        assert gone.status_code == 404
+        empty = await client.get("/sessions")
+        assert empty.json()["count"] == 0
+
+    model.assert_exhausted()
+
+    # 未知会话直接发 run:404 显式拒绝
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
+        miss = await client.post("/runs", json={"message": "x", "session_id": "sess_ghost"})
+        assert miss.status_code == 404
+
+
+async def test_restart_session_listed_and_history_resumes(tmp_path: Path) -> None:
+    """持久化验收:进程「重启」(重建 app,同一 sqlite + 索引文件)后会话可列、历史续跑。"""
+    app, model = _make_app(
+        tmp_path,
+        [
+            _calls_response("c1", "todo_add", {"title": "重启前任务"}),
+            "重启前回答",
+        ],
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
+        await client.post("/sessions", json={"session_id": "sess_keep"})
+        first = await client.post("/runs", json={"message": "重启前", "session_id": "sess_keep"})
+        assert first.status_code == 202, first.text
+        ch = app.state.ms.registry.get(first.json()["run_id"])
+        await ch.task  # 等终态再关 client:run task 不因连接关闭被弃
+    model.assert_exhausted()
+
+    # ——进程重启:全新 app + 全新 model,同一 sqlite 文件与索引文件——
+    app2, model2 = _make_app(
+        tmp_path,
+        ["重启后回答(应能看到重启前历史)"],
+    )
+    async with AsyncClient(transport=ASGITransport(app=app2), base_url="http://t") as client:
+        listing = await client.get("/sessions")
+        assert listing.status_code == 200
+        assert [s["session_id"] for s in listing.json()["sessions"]] == ["sess_keep"]
+
+        detail = await client.get("/sessions/sess_keep")
+        assert detail.json()["message_count"] >= 3  # 重启前历史仍在 sqlite
+
+        run = await client.post("/runs", json={"message": "重启后", "session_id": "sess_keep"})
+        assert run.status_code == 202, run.text
+        ch = app2.state.ms.registry.get(run.json()["run_id"])
+        await ch.task
+    model2.assert_exhausted()
+
+
+async def test_backend_switch_is_config_only(tmp_path: Path) -> None:
+    """后端切换仅改 yaml:memory ↔ sqlite 双档实跑,redis 档验证「配置即注册面」。"""
+    memory_yaml = """
+model:
+  provider: ollama
+  model: test-model
+session:
+  backend: memory
+"""
+    sqlite_yaml = f"""
+model:
+  provider: ollama
+  model: test-model
+session:
+  backend: sqlite
+  path: {tmp_path / "switched.db"}
+"""
+    backends: dict[str, Any] = {}
+    try:
+        from mainspring_session_redis import backend_factory as redis_factory
+
+        backends["redis"] = redis_factory
+    except ImportError:  # redis 外挂未装:注册面断言退化为「工厂可注册即合规」
+        from mainspring_session_sqlite import backend_factory as sqlite_factory
+
+        backends["sqlite"] = sqlite_factory
+    from mainspring_session_sqlite import backend_factory as sqlite_factory
+
+    backends.setdefault("sqlite", sqlite_factory)
+
+    for yaml_text in (memory_yaml, sqlite_yaml):
+        config = load_config(yaml_text)
+        runner = build_runner(config, backends=backends)
+        assert runner.store is not None  # 仅改配置即换 store,零代码改动
+
+    # sqlite 档实写实读:切换后同一文件在新 runner 里可读回
+    config = load_config(sqlite_yaml)
+    runner = build_runner(config, backends=backends)
+    await runner.store.append("sess_switch", [Message(role="user", content="切换后写入", id="m1")])
+    loaded = await runner.store.load("sess_switch")
+    assert [m.content for m in loaded] == ["切换后写入"]

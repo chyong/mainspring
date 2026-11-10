@@ -49,9 +49,16 @@ sessions_router = APIRouter(prefix="/sessions", tags=["sessions"])
 
 
 class RunRequest(BaseModel):
-    """运行触发请求:T11-3 单轮无会话,thread 语义随 T11-4 会话组演进。"""
+    """运行触发请求:session_id 可选,传入则历史贯通且 AG-UI threadId 绑定会话。"""
 
     message: str = Field(min_length=1)
+    session_id: str | None = None
+
+
+class SessionRequest(BaseModel):
+    """会话创建请求:session_id 可选(缺省生成),幂等——重复创建返回既有登记。"""
+
+    session_id: str | None = Field(default=None, min_length=1)
 
 
 def _todo(card: str) -> JSONResponse:
@@ -78,14 +85,36 @@ async def create_run(request: RunRequest, http: Request) -> JSONResponse:
     ms = http.app.state.ms
     if ms.runner is None:
         return _todo("T11-3")
-    deps = ms.deps_factory() if ms.deps_factory is not None else None
+    deps = (
+        ms.deps_factory() if ms.deps_factory is not None else None
+    )  # deps 不落库,每 run 显式重注入
+    session = None
+    if request.session_id is not None:
+        if ms.session_index.get(request.session_id) is None:
+            raise HTTPException(
+                status_code=404, detail=f"未知会话:{request.session_id},请先 POST /sessions"
+            )
+        session = ms.runner.session(request.session_id)
+        if session.is_active:
+            # core 的 SessionBusy 在 run_started 之前抛出(无事件可认领),HTTP 层
+            # 前置为显式 409:并发 run 同会话必须等待或换会话,不吞成 504
+            raise HTTPException(
+                status_code=409,
+                detail=f"会话 {request.session_id} 已有活跃 run(含挂起)",
+            )
     try:
-        channel = await ms.registry.spawn(ms.runner, ms.agent, request.message, deps=deps)
+        channel = await ms.registry.spawn(
+            ms.runner, ms.agent, request.message, deps=deps, session=session
+        )
     except TimeoutError as exc:
         raise HTTPException(status_code=504, detail="运行未在超时内产出首事件") from exc
     return JSONResponse(
         status_code=202,
-        content={"run_id": channel.run_id, "events_url": f"/runs/{channel.run_id}/events"},
+        content={
+            "run_id": channel.run_id,
+            "thread_id": channel.thread_id,
+            "events_url": f"/runs/{channel.run_id}/events",
+        },
     )
 
 
@@ -137,25 +166,68 @@ async def stream_events(
 
 
 @sessions_router.post("")
-async def create_session() -> JSONResponse:
-    return _todo("T11-4")
+async def create_session(request: SessionRequest, http: Request) -> JSONResponse:
+    """创建(幂等登记)会话:内容容器在 store,登记在 apps 层索引。"""
+    ms = http.app.state.ms
+    if ms.runner is None:
+        return _todo("T11-4")
+    record = await ms.session_index.create(request.session_id)
+    return JSONResponse(status_code=201, content=record)
 
 
 @sessions_router.get("")
-async def list_sessions() -> JSONResponse:
-    return _todo("T11-4")
+async def list_sessions(http: Request) -> Response:
+    """列出全部已创建会话(创建序);历史消息数按 store 实况统计。"""
+    ms = http.app.state.ms
+    if ms.runner is None:
+        return _todo("T11-4")
+    items = []
+    for sid in ms.session_index.list_ids():
+        record = ms.session_index.get(sid) or {}
+        messages = await ms.runner.session(sid).load()
+        items.append(
+            {
+                **record,
+                "message_count": len(messages),
+                "active": (await _is_active(ms, sid)),
+            }
+        )
+    return JSONResponse(content={"sessions": items, "count": len(items)})
+
+
+async def _is_active(ms: Any, session_id: str) -> bool:
+    """活跃态探测:store 实例的 Session.is_active 语义(挂起视作活跃)。"""
+    from mainspring.session import Session
+
+    return session_id in Session._ACTIVE  # 类级注册表即权威语义
 
 
 @sessions_router.get("/{session_id}")
-async def get_session(session_id: str) -> JSONResponse:
-    del session_id
-    return _todo("T11-4")
+async def get_session(session_id: str, http: Request) -> JSONResponse:
+    ms = http.app.state.ms
+    if ms.runner is None:
+        return _todo("T11-4")
+    record = ms.session_index.get(session_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"未知会话:{session_id}")
+    messages = await ms.runner.session(session_id).load()
+    preview = [
+        {"id": m.id, "role": m.role, "content": m.content[:200]}
+        for m in messages[-5:]  # 尾部预览:最新对话上下文
+    ]
+    return JSONResponse(content={**record, "message_count": len(messages), "messages": preview})
 
 
 @sessions_router.delete("/{session_id}")
-async def delete_session(session_id: str) -> JSONResponse:
-    del session_id
-    return _todo("T11-4")
+async def delete_session(session_id: str, http: Request) -> JSONResponse:
+    ms = http.app.state.ms
+    if ms.runner is None:
+        return _todo("T11-4")
+    removed = await ms.session_index.delete(session_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"未知会话:{session_id}")
+    await ms.runner.session(session_id).delete()  # store 层对不存在静默
+    return JSONResponse(content={"deleted": session_id})
 
 
 @runs_router.get("/{run_id}/pending")
@@ -177,11 +249,24 @@ async def deny_call(run_id: str) -> JSONResponse:
 
 
 def create_app(
-    *, runner: Any | None = None, agent: Any | None = None, deps_factory: Any | None = None
+    *,
+    runner: Any | None = None,
+    agent: Any | None = None,
+    deps_factory: Any | None = None,
+    session_index_path: Any | None = None,
 ) -> FastAPI:
-    """构造 ASGI app;runner/agent/deps_factory 由装配层注入(None 保持骨架 501)。"""
+    """构造 ASGI app;装配对象由注入方提供(None 保持骨架 501)。
+
+    runner.store 即会话内容存储(后端可经 yaml / backends 映射切换,server 不感知);
+    session_index_path 是 apps 层会话索引的持久化文件(None = 纯内存,测试档)。
+    """
     app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url="/docs")
-    app.state.ms = AppState(runner=runner, agent=agent, deps_factory=deps_factory)
+    app.state.ms = AppState(
+        runner=runner,
+        agent=agent,
+        deps_factory=deps_factory,
+        session_index_path=session_index_path,
+    )
     for router in (health_router, runs_router, sessions_router):
         app.include_router(router)
     return app
