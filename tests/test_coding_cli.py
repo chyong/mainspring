@@ -449,6 +449,20 @@ def test_console_helpers_cover_utf8_and_resumable_query(
     assert list_resumable(tmp_path / "missing.db") == []
 
 
+def test_package_entrypoint_is_installed() -> None:
+    """P1-4:包已发 PyPI,安装后必须能直接运行(python -m / console script)。"""
+    import tomllib
+
+    from mainspring_coding_tools.__main__ import main
+
+    with pytest.raises(SystemExit) as exc:
+        main(["--help"])
+    assert exc.value.code == 0
+    package = ROOT / "extras" / "mainspring-coding-tools" / "pyproject.toml"
+    scripts = tomllib.loads(package.read_text(encoding="utf-8"))["project"]["scripts"]
+    assert scripts["mainspring-coder"] == "mainspring_coding_tools.__main__:main"
+
+
 def test_cli_assembly_injects_sandbox_engine() -> None:
     """P0-3:CLI 装配显式注入 M8 引擎,不让 bash 工具静默退回 LocalEngine。"""
     from examples.coding_cli import COMMAND_POLICY, build_command_engine
