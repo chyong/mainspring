@@ -39,6 +39,8 @@ dev = [
     "mainspring-memory",
     "mainspring-sandbox",
     "mainspring-coding-tools",
+    # 应用层(M10):workspace 成员,随裸 uv sync 装齐,但发布流不构建它
+    "mainspring-server",
 ]
 # T5-1 文档站:单独分组——默认 `uv sync` 不装,构建时 `uv sync --group docs`;
 # 文档依赖不进运行时依赖,也不污染 CI 的测速与安装体积。
@@ -59,6 +61,7 @@ mainspring-otel = { workspace = true }
 mainspring-memory = { workspace = true }
 mainspring-sandbox = { workspace = true }
 mainspring-coding-tools = { workspace = true }
+mainspring-server = { workspace = true }
 
 [build-system]
 # 包目录 core/ 与导入名 mainspring 不同名,uv_build 不支持模块目录改名,
@@ -73,7 +76,7 @@ package-dir = { mainspring = "core" }
 packages = ["mainspring", "mainspring.providers"]
 
 [tool.uv.workspace]
-members = ["extras/*"]
+members = ["extras/*", "apps/*"]
 
 # ---------------------------------------------------------------------------
 # 质量门禁(T0-2):ruff / mypy strict(core)/ pytest + 覆盖率 / import-linter
@@ -93,7 +96,7 @@ select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF"]
 [tool.mypy]
 python_version = "3.11"
 strict = true
-files = ["core"]
+files = ["core", "apps/mainspring-server"]
 plugins = ["pydantic.mypy"]
 
 [tool.pytest.ini_options]
@@ -118,6 +121,7 @@ root_packages = [
     "mainspring_memory",
     "mainspring_sandbox",
     "mainspring_coding_tools",
+    "mainspring_server",
 ]
 
 [[tool.importlinter.contracts]]
@@ -170,3 +174,21 @@ modules = [
     "mainspring.providers.gemini",
 ]
 # 名单漂移由 tests/test_provider_matrix.py 盯着:新增方言模块没进本契约即红
+
+[[tool.importlinter.contracts]]
+name = "core 与全部 extras 禁 import 应用层(M10:apps 单向依赖)"
+type = "forbidden"
+source_modules = [
+    "mainspring",
+    "mainspring_mcp",
+    "mainspring_workflow",
+    "mainspring_session_sqlite",
+    "mainspring_session_redis",
+    "mainspring_session_postgres",
+    "mainspring_otel",
+    "mainspring_memory",
+    "mainspring_sandbox",
+    "mainspring_coding_tools",
+]
+forbidden_modules = ["mainspring_server"]
+# 目录一致性由 tests/test_memory_backends.py 的守卫按 extras/* 与 apps/* 自动枚举盯住

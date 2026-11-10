@@ -1,0 +1,28 @@
+[project]
+name = "mainspring-server"
+version = "0.1.0"
+description = "mainspring 应用层:AG-UI 事件协议 / SSE / 会话与审批 REST(M10)"
+license = "MIT"
+requires-python = ">=3.11"
+# 应用层可以依赖多个外挂(与「外挂之间互不 import」不是同一层规则):
+# 它只 import 公开符号,由装配层把 SafetyPolicy / 后端工厂接起来。
+dependencies = [
+    "mainspring",
+    "mainspring-coding-tools",
+    "mainspring-session-sqlite",
+    "fastapi>=0.160,<0.170",
+    "uvicorn>=0.30,<1",
+]
+
+[tool.uv.sources]
+mainspring = { workspace = true }
+mainspring-coding-tools = { workspace = true }
+mainspring-session-sqlite = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<2"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "mainspring_server"
+module-root = ""

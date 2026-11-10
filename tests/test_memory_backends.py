@@ -159,8 +159,13 @@ async def test_concurrent_add_of_same_batch_is_idempotent(backend: MemoryBackend
 
 
 def test_import_linter_lists_track_extras_directory() -> None:
-    """F2 式守卫:extras/* 目录与 import-linter 三处名单(root_packages + 两条契约)
-    必须一致,新增外挂漏登记即红——手写名单必然漂移,靠这条用例盯着。
+    """F2 式守卫:extras/* 与 apps/* 目录和 import-linter 名单必须一致。
+
+    M10 引入 apps 层后,root_packages 不再「只有 core + extras」,第 4 条契约
+    (core / extras 禁 import apps)也随之出现。守卫改成**按目录自动枚举**:
+    extras 名单从目录名推导,apps 导入名从各自 pyproject 的 build-backend
+    module-name 读取(目录名带连字符,不能当 Python 包名猜)。手写名单必然漂移,
+    新增任何一层漏登记都得红。
     """
     config = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     extras = {
@@ -168,11 +173,23 @@ def test_import_linter_lists_track_extras_directory() -> None:
         for path in (REPO_ROOT / "extras").iterdir()
         if path.is_dir()
     }
+    apps_root = REPO_ROOT / "apps"
+    apps: set[str] = set()
+    if apps_root.exists():
+        for path in apps_root.iterdir():
+            manifest = path / "pyproject.toml"
+            if not (path.is_dir() and manifest.exists()):
+                continue
+            app_config = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            apps.add(app_config["tool"]["uv"]["build-backend"]["module-name"])
 
     linter = config["tool"]["importlinter"]
-    assert set(linter["root_packages"]) - {"mainspring"} == extras
+    assert set(linter["root_packages"]) == {"mainspring"} | extras | apps
     contracts = {c["name"]: c for c in linter["contracts"]}
     forbidden = contracts["core 不 import 任何外挂(M-1 红线)"]["forbidden_modules"]
     independent = contracts["外挂之间互不 import(T4-5:extras 只向 core 单向依赖)"]["modules"]
     assert set(forbidden) == extras
     assert set(independent) == extras
+    layer = contracts["core 与全部 extras 禁 import 应用层(M10:apps 单向依赖)"]
+    assert set(layer["forbidden_modules"]) == apps
+    assert set(layer["source_modules"]) == {"mainspring"} | extras
