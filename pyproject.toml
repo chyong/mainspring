@@ -77,8 +77,9 @@ packages = ["mainspring", "mainspring.providers"]
 
 [tool.uv.workspace]
 members = ["extras/*", "apps/*"]
-# apps/web 是 Node 前端(自有 npm 锁文件),不是 Python workspace 成员(T12-1)
-exclude = ["apps/web"]
+# apps/web 是 Node 前端(自有 npm 锁文件),不是 Python workspace 成员(T12-1);
+# apps/desktop 是 Tauri 壳(Rust + 静态配置),同口径排除(T13-1)
+exclude = ["apps/web", "apps/desktop"]
 
 # ---------------------------------------------------------------------------
 # 质量门禁(T0-2):ruff / mypy strict(core)/ pytest + 覆盖率 / import-linter

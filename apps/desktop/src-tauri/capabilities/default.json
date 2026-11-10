@@ -1,0 +1,7 @@
+{
+  "$schema": "gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "mainspring 壳最小能力:窗口创建与事件循环,无文件 / shell / 网络插件权限",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

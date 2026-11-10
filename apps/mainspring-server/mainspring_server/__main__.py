@@ -41,6 +41,11 @@ def main() -> None:
         default=None,
         help="启用跨会话长期记忆(SQLite 记忆库路径;需安装 mainspring-memory 外挂)",
     )
+    parser.add_argument(
+        "--web-dist",
+        default=None,
+        help="web 构建产物目录(apps/web/dist);注入后 server 自持 UI,桌面壳直接开窗",
+    )
     args = parser.parse_args()
 
     config = load_config_file(args.config)
@@ -61,6 +66,7 @@ def main() -> None:
         agent=agent,
         session_index_path=args.session_index,
         auth_token=args.auth_token,
+        static_dir=args.web_dist,
     )
     uvicorn.run(app, host=args.host, port=args.port)
 

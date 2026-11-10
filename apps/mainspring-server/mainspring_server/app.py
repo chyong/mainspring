@@ -387,6 +387,7 @@ def create_app(
     run_config: Any | None = None,
     auth_token: str | None = None,
     cors_origins: Sequence[str] | None = None,
+    static_dir: Any | None = None,
 ) -> FastAPI:
     """构造 ASGI app;装配对象由注入方提供(None 保持骨架 501)。
 
@@ -402,6 +403,10 @@ def create_app(
 
     cors_origins:开发模式的 CORS 放行名单(如 ["http://localhost:5173"]);
     None = 不装 CORS 中间件,生产不默认放开。
+
+    static_dir:web 构建产物目录(T13-1,可选)。注入后 server 自持 UI:
+    桌面壳(Tauri)只需拉起 server 并开窗指向它,web 端零改动。挂载在最后
+    (Mount "/"),API 路由优先匹配,静态面不遮蔽协议面。
     """
     app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url="/docs")
     app.state.ms = AppState(
@@ -433,6 +438,12 @@ def create_app(
 
     for router in (health_router, runs_router, sessions_router):
         app.include_router(router)
+    if static_dir is not None:
+        # 静态面挂最后:API 路由已注册在前,Mount "/" 只兜未匹配路径(html=True
+        # 让 "/" 落 index.html)。目录不存在 = 装配错误,显式失败不静默。
+        from fastapi.staticfiles import StaticFiles
+
+        app.mount("/", StaticFiles(directory=static_dir, html=True), name="web")
     return app
 
 

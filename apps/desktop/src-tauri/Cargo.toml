@@ -1,0 +1,20 @@
+[package]
+name = "mainspring-desktop"
+version = "0.1.0"
+description = "mainspring 桌面壳:server 生命周期粘合,零业务逻辑(T13-1)"
+license = "MIT"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# 壳层依赖刻意最小:serde 读 desktop.json,tauri 开窗;
+# server 拉起用 std::process,健康探活用 std::net TcpStream 裸 HTTP——
+# 不引 reqwest/壳插件,避免把传输层做成第二个应用。
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

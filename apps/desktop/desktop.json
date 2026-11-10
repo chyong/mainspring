@@ -1,0 +1,14 @@
+{
+  "mode": "local",
+  "server_url": "http://127.0.0.1:8900",
+  "server_command": [
+    "python",
+    "-m",
+    "mainspring_server",
+    "--port",
+    "8900",
+    "--web-dist",
+    "../web/dist"
+  ],
+  "health_timeout_s": 30
+}
