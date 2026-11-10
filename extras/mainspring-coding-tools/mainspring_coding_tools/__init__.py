@@ -42,18 +42,21 @@ from pathlib import Path
 
 from mainspring.tool import Tool
 
-from .files import build_file_tools
+from .files import build_file_tools, build_read_file_tools, build_write_tools
 from .payload import PAYLOAD_VERSION
-from .safety import SafetyPolicy, UnsafePath
+from .safety import ApprovalHook, SafetyPolicy, UnsafePath
 from .search import build_search_tools
 
 __all__ = [
     "PAYLOAD_VERSION",
+    "ApprovalHook",
     "SafetyPolicy",
     "UnsafePath",
     "build_file_tools",
+    "build_read_file_tools",
     "build_read_tools",
     "build_search_tools",
+    "build_write_tools",
 ]
 
 
@@ -64,4 +67,4 @@ def build_read_tools(root: Path | str | SafetyPolicy | None = None) -> list[Tool
     传路径或 None 时按该目录 / 当前工作目录构造。装配层只需造一次策略。
     """
     policy = root if isinstance(root, SafetyPolicy) else SafetyPolicy(Path(root or Path.cwd()))
-    return [*build_file_tools(policy), *build_search_tools(policy)]
+    return [*build_read_file_tools(policy), *build_search_tools(policy)]

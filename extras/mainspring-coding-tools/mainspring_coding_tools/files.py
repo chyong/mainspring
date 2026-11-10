@@ -35,6 +35,9 @@
 
 from __future__ import annotations
 
+import difflib
+import os
+from pathlib import Path
 from typing import Any
 
 from mainspring.tool import Tool, tool
@@ -42,7 +45,14 @@ from mainspring.tool import Tool, tool
 from .payload import base_payload, truncated_slice
 from .safety import SafetyPolicy
 
-__all__ = ["build_file_tools", "read_file_payload"]
+__all__ = [
+    "build_file_tools",
+    "build_read_file_tools",
+    "build_write_tools",
+    "edit_payload",
+    "read_file_payload",
+    "write_payload",
+]
 
 _DEFAULT_MAX_LINES = 2000
 
@@ -92,11 +102,124 @@ def read_file_payload(
     )
 
 
-def build_file_tools(policy: SafetyPolicy) -> list[Tool]:
-    """产出文件类工具(T10-2 只有 read_file;T10-3 在此追加 write / edit)。
+def _read_utf8(target: Path) -> str:
+    """读已有文件:通用换行归一成 LF,让 diff 只显示真实改动行(工具统一 LF 口径)。"""
+    return target.read_text(encoding="utf-8")
 
-    工具名 / 描述进请求指纹(录制回放 strict 比对工具名+描述+schema),改动须重录夹具。
+
+def _write_utf8(target: Path, text: str) -> None:
+    """写文件:UTF-8 + 显式 LF,自动建父目录;Windows 不把 \\n 悄悄变成 \\r\\n。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+
+
+def _unified_diff(relative: str, before: str, after: str) -> str:
+    """生成 git 风格 unified diff 文本;lineterm="" 让 join 不产生多余空行。"""
+    return "\n".join(
+        difflib.unified_diff(
+            before.splitlines(),
+            after.splitlines(),
+            fromfile=f"a/{relative}",
+            tofile=f"b/{relative}",
+            lineterm="",
+        )
+    )
+
+
+def _diff_payload(
+    name: str,
+    relative: str,
+    before: str,
+    after: str,
+    *,
+    created: bool,
+    replacements: int,
+) -> dict[str, Any]:
+    """write / edit 共用同一份 diff payload(T12-2 前冻结,前端直接消费)。
+
+    ``files`` 是涉及文件列表(当前单文件,留成列表是为了将来批量写不用改协议);
+    ``before`` / ``after`` 是改动前后全文,``unified_diff`` 是投影兼高亮数据源。
     """
+    diff = _unified_diff(relative, before, after)
+    return base_payload(
+        name,
+        path=relative,
+        files=[relative],
+        before=before,
+        after=after,
+        unified_diff=diff,
+        created=created,
+        replacements=replacements,
+        text=diff or "(无改动)",
+    )
+
+
+def write_payload(policy: SafetyPolicy, *, path: str, content: str) -> dict[str, Any]:
+    """write_file 纯逻辑:整文件写入 + diff payload;新文件自动建父目录。"""
+    target = policy.resolve(path)
+    created = not target.exists()
+    if target.exists() and not os.access(target, os.W_OK):
+        raise PermissionError(f"文件只读,拒绝写入:{path}")
+    before = "" if created else _read_utf8(target)
+    _write_utf8(target, content)
+    return _diff_payload(
+        "write_file",
+        policy.relative(target),
+        before,
+        content,
+        created=created,
+        replacements=1,
+    )
+
+
+def edit_payload(
+    policy: SafetyPolicy,
+    *,
+    path: str,
+    old_string: str,
+    new_string: str,
+    replace_all: bool = False,
+) -> dict[str, Any]:
+    """edit_file 纯逻辑:精确字符串替换 + diff payload,对齐 Claude Code 的 edit 语义。
+
+    ``old_string`` 不唯一即拒绝并要求附更多上下文——静默替换第一个命中会把
+    「模型以为改的是 A 处、实际改了 B 处」变成不可发现的错误。
+    """
+    if not old_string:
+        raise ValueError("old_string 不能为空:请给出要替换的精确文本")
+    target = policy.resolve(path)
+    if not target.is_file():
+        raise ValueError(f"文件不存在或不是普通文件:{path}")
+    if not os.access(target, os.W_OK):
+        raise PermissionError(f"文件只读,拒绝编辑:{path}")
+    before = _read_utf8(target)
+    count = before.count(old_string)
+    if count == 0:
+        raise ValueError(f"old_string 未在 {path} 中找到:请先用 read_file 确认原文")
+    if count > 1 and not replace_all:
+        raise ValueError(
+            f"old_string 在 {path} 中出现 {count} 次,不唯一;"
+            "请附更多上下文使其唯一,或显式 replace_all=True 批量替换"
+        )
+    after = (
+        before.replace(old_string, new_string)
+        if replace_all
+        else before.replace(old_string, new_string, 1)
+    )
+    _write_utf8(target, after)
+    return _diff_payload(
+        "edit_file",
+        policy.relative(target),
+        before,
+        after,
+        created=False,
+        replacements=count if replace_all else 1,
+    )
+
+
+def build_read_file_tools(policy: SafetyPolicy) -> list[Tool]:
+    """只读文件工具(T10-2 的 read_file)。"""
 
     def read_file(
         path: str,
@@ -133,3 +256,67 @@ def build_file_tools(policy: SafetyPolicy) -> list[Tool]:
             timeout=15.0,
         )
     ]
+
+
+def build_write_tools(policy: SafetyPolicy) -> list[Tool]:
+    """写类工具(T10-3):write_file / edit_file,均产出结构化 diff payload。
+
+    审批不在这里实现:工具只负责「怎么改」,「该不该改」由 ``ApprovalHook`` 经
+    core 的 HITL 挂起点裁决(M1 红线:循环体冻结,不改 Runner)。
+    """
+
+    def write_file(path: str, content: str) -> dict[str, Any]:
+        """整文件写入项目内文本文件(自动建父目录),返回改动前后与 unified diff。"""
+        return write_payload(policy, path=path, content=content)
+
+    def edit_file(
+        path: str,
+        old_string: str,
+        new_string: str,
+        replace_all: bool = False,
+    ) -> dict[str, Any]:
+        """精确字符串替换;old_string 不唯一时拒绝并要求附更多上下文或显式 replace_all。"""
+        return edit_payload(
+            policy,
+            path=path,
+            old_string=old_string,
+            new_string=new_string,
+            replace_all=replace_all,
+        )
+
+    write_file.__annotations__ = {"path": str, "content": str, "return": dict[str, Any]}
+    edit_file.__annotations__ = {
+        "path": str,
+        "old_string": str,
+        "new_string": str,
+        "replace_all": bool,
+        "return": dict[str, Any],
+    }
+    return [
+        tool(
+            write_file,
+            name="write_file",
+            description=(
+                "整文件写入项目内文本文件(自动建父目录),返回改动前后全文与 unified diff;"
+                "大改动优先用 edit_file 做精确替换。路径必须相对项目根。"
+            ),
+            strict=True,
+            timeout=15.0,
+        ),
+        tool(
+            edit_file,
+            name="edit_file",
+            description=(
+                "按精确字符串替换修改文件,返回改动前后全文与 unified diff;"
+                "old_string 不唯一会拒绝并要求附更多上下文,replace_all=True 才批量替换。"
+                "路径必须相对项目根。"
+            ),
+            strict=True,
+            timeout=15.0,
+        ),
+    ]
+
+
+def build_file_tools(policy: SafetyPolicy) -> list[Tool]:
+    """全部文件类工具:read_file / write_file / edit_file(共用同一份策略)。"""
+    return [*build_read_file_tools(policy), *build_write_tools(policy)]

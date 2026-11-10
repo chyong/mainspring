@@ -1,0 +1,14 @@
+{
+  "after": "发条供力\n擒纵控速\n",
+  "before": "",
+  "created": true,
+  "files": [
+    "src/发条.py"
+  ],
+  "path": "src/发条.py",
+  "payload_version": 1,
+  "replacements": 1,
+  "text": "--- a/src/发条.py\n+++ b/src/发条.py\n@@ -0,0 +1,2 @@\n+发条供力\n+擒纵控速",
+  "tool": "write_file",
+  "unified_diff": "--- a/src/发条.py\n+++ b/src/发条.py\n@@ -0,0 +1,2 @@\n+发条供力\n+擒纵控速"
+}

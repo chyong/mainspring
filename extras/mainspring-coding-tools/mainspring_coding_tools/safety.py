@@ -32,10 +32,14 @@ T10-2 先落地「路径白名单」这一格(读工具要用),T10-6 再补危�
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
-__all__ = ["SKIP_DIRS", "SafetyPolicy", "UnsafePath"]
+from mainspring.types import HookVerdict, RunContext, ToolCall, ToolResult
+
+__all__ = ["SKIP_DIRS", "ApprovalHook", "SafetyPolicy", "UnsafePath"]
 
 # 遍历跳过目录:构建产物 / 虚拟环境 / 缓存。写死一份在项目内,工具侧不各写一套。
 SKIP_DIRS = frozenset(
@@ -116,3 +120,33 @@ class SafetyPolicy:
     def _ensure_inside(self, target: Path, original: str) -> None:
         if not self.contains(target):
             raise UnsafePath(f"路径 {original} 越出项目根 {self.root}(解析为 {target})")
+
+
+class ApprovalHook:
+    """写 / 执行类工具的三态裁决 Hook(T10-3 起;T10-6 收口进 SafetyPolicy)。
+
+    core 的 ``PermissionHook`` 只做白名单(allow / deny),**不产 require_approval**;
+    挂起要经自定义 Hook 的 ``pre_tool_use`` 返回三态裁决,由 Runner 落 pending 快照。
+    ``enabled=False``(yaml 关掉审批开关)时整条挂起链消失,读类工具恒放行。
+
+    裁决异常不会被 HookPipeline 悄悄放过:它把任何异常按 deny 收口(fail-closed),
+    与本外挂的安全纪律一致。
+    """
+
+    name = "coding-approval"
+
+    def __init__(self, names: Sequence[str], *, enabled: bool = True) -> None:
+        self.names = frozenset(names)
+        self.enabled = enabled
+
+    async def pre_tool_use(self, call: ToolCall, ctx: RunContext[Any]) -> HookVerdict:
+        if self.enabled and call.name in self.names:
+            return HookVerdict(
+                action="require_approval",
+                reason=f"{call.name} 属于写 / 执行类工具,需人工确认后执行",
+            )
+        return HookVerdict(action="allow")
+
+    async def post_tool_use(self, call: ToolCall, result: ToolResult, ctx: RunContext[Any]) -> None:
+        """审批 Hook 不观察结果(审计由 tool_call 事件承担)。"""
+        return None
