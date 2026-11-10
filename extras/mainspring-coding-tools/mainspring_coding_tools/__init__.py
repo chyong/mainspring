@@ -42,6 +42,7 @@ from pathlib import Path
 
 from mainspring.tool import Tool
 
+from .coding import TodoBindingHook, TodoBoard, TodoItem, TodoStatus, build_todo_tools
 from .files import build_file_tools, build_read_file_tools, build_write_tools
 from .payload import PAYLOAD_VERSION
 from .safety import (
@@ -63,6 +64,10 @@ __all__ = [
     "CommandSafetyHook",
     "LocalEngine",
     "SafetyPolicy",
+    "TodoBindingHook",
+    "TodoBoard",
+    "TodoItem",
+    "TodoStatus",
     "UnsafeCommand",
     "UnsafePath",
     "build_file_tools",
@@ -70,6 +75,7 @@ __all__ = [
     "build_read_tools",
     "build_search_tools",
     "build_shell_tools",
+    "build_todo_tools",
     "build_write_tools",
     "check_command",
     "run_command",

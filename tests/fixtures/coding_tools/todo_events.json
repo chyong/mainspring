@@ -1,0 +1,64 @@
+[
+  {
+    "name": "todo_add",
+    "payload": {
+      "changed": {
+        "id": "t1",
+        "status": "pending",
+        "title": "读代码"
+      },
+      "count": 1,
+      "event": "added",
+      "items": [
+        {
+          "id": "t1",
+          "status": "pending",
+          "title": "读代码"
+        }
+      ],
+      "payload_version": 1,
+      "text": "[pending] t1 读代码",
+      "tool": "todo_add"
+    }
+  },
+  {
+    "name": "todo_update",
+    "payload": {
+      "changed": {
+        "id": "t1",
+        "status": "in_progress",
+        "title": "读代码"
+      },
+      "count": 1,
+      "event": "status_changed",
+      "items": [
+        {
+          "id": "t1",
+          "status": "in_progress",
+          "title": "读代码"
+        }
+      ],
+      "payload_version": 1,
+      "text": "[in_progress] t1 读代码",
+      "tool": "todo_update"
+    }
+  },
+  {
+    "name": "todo_list",
+    "payload": {
+      "changed": null,
+      "count": 1,
+      "event": "listed",
+      "items": [
+        {
+          "id": "t1",
+          "status": "in_progress",
+          "title": "读代码"
+        }
+      ],
+      "payload_version": 1,
+      "text": "[in_progress] t1 读代码",
+      "tool": "todo_list"
+    }
+  }
+]
