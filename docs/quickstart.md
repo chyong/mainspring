@@ -129,7 +129,7 @@ curl http://127.0.0.1:8900/healthz        # {"status":"ok",...}
 # server 自持 UI(把 web 构建产物直接发出来,桌面壳 / 无前端开发场景)
 uv run python -m mainspring_server --port 8900 --web-dist apps/web/dist
 # 单机 Bearer 鉴权(缺省关,令牌只经环境变量;静态 UI 仍可加载,页面顶部填令牌)
-MAINTSPRING_AUTH_TOKEN=xxx uv run python -m mainspring_server --port 8900
+MAINSPRING_AUTH_TOKEN=xxx uv run python -m mainspring_server --port 8900
 # 跨会话长期记忆(需 mainspring-memory 外挂)
 uv run python -m mainspring_server --port 8900 --memory-db mainspring-memory.db
 ```

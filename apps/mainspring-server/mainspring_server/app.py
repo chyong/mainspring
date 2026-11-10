@@ -41,7 +41,7 @@ APP_VERSION = "0.1.0"
 
 # 单机令牌鉴权(T11-6)的环境变量名:令牌只经环境变量进进程,不进仓库;
 # 本地回环默认可关(未设 = 无鉴权)
-AUTH_TOKEN_ENV = "MAINTSPRING_AUTH_TOKEN"
+AUTH_TOKEN_ENV = "MAINSPRING_AUTH_TOKEN"
 
 # 流终止事件:收到即结束 SSE(挂起 run 的流保持打开,等审批后续事件);
 # 流生命周期绑定 run 终态,也让 ASGI 测试传输(缓冲式交付)可工作——

@@ -138,7 +138,7 @@ uv run uvicorn mainspring_server.app:app --port 8900   # 骨架 ASGI:healthz 活
 单机鉴权(本地回环默认可关):
 
 ```bash
-MAINTSPRING_AUTH_TOKEN=your-token uv run uvicorn mainspring_server.app:app --port 8900
+MAINSPRING_AUTH_TOKEN=your-token uv run uvicorn mainspring_server.app:app --port 8900
 # 设置即启用 Bearer:协议面(/runs、/sessions)要求 Authorization: Bearer <token>,
 # 缺失或不符 401;/healthz、OpenAPI 文档与静态 UI 放行,浏览器端在页面顶部输入令牌即可
 ```

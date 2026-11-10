@@ -35,6 +35,11 @@ def test_missing_or_wrong_token_returns_401_and_healthz_passes() -> None:
     assert ok.status_code == 501  # 骨架态占位:鉴权已过,进到未实现路由
 
 
+def test_auth_env_name_is_correctly_spelled() -> None:
+    """P2-2:环境变量名拼写回归守卫(历史误写为 MAINTSPRING)。"""
+    assert AUTH_TOKEN_ENV == "MAINSPRING_AUTH_TOKEN"
+
+
 def test_static_ui_and_docs_load_without_token(tmp_path: Path) -> None:
     """P0-1:开鉴权后静态面必须可加载(否则 index.html 也 401),协议面仍拦。"""
     dist = tmp_path / "dist"
