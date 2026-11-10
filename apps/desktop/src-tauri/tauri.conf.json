@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "cn.mainspring.desktop",
   "build": {
-    "frontendDist": "../web/dist",
+    "frontendDist": "../../web/dist",
     "beforeBuildCommand": "npm run build --prefix ../web"
   },
   "app": {
@@ -14,8 +14,6 @@
     }
   },
   "bundle": {
-    "active": true,
-    "targets": ["nsis"],
-    "icon": []
+    "active": false
   }
 }
