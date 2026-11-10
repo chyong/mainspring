@@ -97,6 +97,11 @@ select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF"]
 python_version = "3.11"
 strict = true
 files = ["core", "apps/mainspring-server"]
+# mainspring(core/) 是 setuptools package-dir 映射的导入名,PEP 660 dynamic finder
+# 无法被 mypy 静态解析;shim 目录做显式重导出(strict 禁 implicit reexport,故用
+# as 别名)。shim 只供 mypy 用,运行时不 import;覆盖面守卫在 test_server_skeleton。
+# "." 让 shim 里的 from core.types import ... 可解析。
+mypy_path = ["tools/mypy-shim", "."]
 plugins = ["pydantic.mypy"]
 
 [tool.pytest.ini_options]
