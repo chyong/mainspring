@@ -32,6 +32,10 @@ T10-2 先落地「路径白名单」这一格(读工具要用),T10-6 再补危�
 
 from __future__ import annotations
 
+import json
+import os
+import re
+import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,7 +43,16 @@ from typing import Any
 
 from mainspring.types import HookVerdict, RunContext, ToolCall, ToolResult
 
-__all__ = ["SKIP_DIRS", "ApprovalHook", "SafetyPolicy", "UnsafePath"]
+__all__ = [
+    "DANGEROUS_COMMAND_PATTERNS",
+    "SKIP_DIRS",
+    "ApprovalHook",
+    "CommandSafetyHook",
+    "SafetyPolicy",
+    "UnsafeCommand",
+    "UnsafePath",
+    "check_command",
+]
 
 # 遍历跳过目录:构建产物 / 虚拟环境 / 缓存。写死一份在项目内,工具侧不各写一套。
 SKIP_DIRS = frozenset(
@@ -149,4 +162,81 @@ class ApprovalHook:
 
     async def post_tool_use(self, call: ToolCall, result: ToolResult, ctx: RunContext[Any]) -> None:
         """审批 Hook 不观察结果(审计由 tool_call 事件承担)。"""
+        return None
+
+
+class UnsafeCommand(ValueError):
+    """命令命中危险模式或含越界路径,不可执行(不可由审批开关放行)。"""
+
+
+# 危险命令模式表(T10-4):删除类 / 网络提权类 / 环境写类。
+# 命中即 deny,**不提供开关**——审批是给人看副作用,不是给危险命令开绿灯。
+# 模式是启发式而非语法解析器:拦的是最常见的高风险形态,强隔离仍靠注入的引擎。
+DANGEROUS_COMMAND_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"\brm\s+-[a-z]*[rf]", "递归 / 强制删除"),
+    (r"\brmdir\s+/[sq]\b|\bdel\s+/[sqf]\b", "Windows 递归删除"),
+    (r"\bdd\s+if=|\bmkfs\b|\bshutdown\b|\breboot\b", "块设备 / 关机类"),
+    (r"\bcurl\b|\bwget\b|\bssh\b|\bscp\b", "网络访问"),
+    (r"\bsudo\b|\bsu\b|\brunas\b", "提权"),
+    (r"\bgit\s+push\b|\buv\s+publish\b|\btwine\s+upload\b", "外发 / 发布"),
+    (r"\b(?:export|setx)\s+\w+\s*=|\bset\s+\w+\s*=", "环境变量写入"),
+    (r"\bchmod\b|\bchown\b|\bicacls\b", "权限变更"),
+    (r"\bpip\s+install\b|\buv\s+add\b|\bnpm\s+install\b", "依赖安装(隐含出网与写环境)"),
+)
+
+
+def check_command(policy: SafetyPolicy, command: str) -> None:
+    """命令执行前的安全检查:危险模式 + 项目根路径白名单(绝对路径 / ``..`` / 符号链接)。
+
+    路径判定沿用 ``SafetyPolicy.resolve``(先 ``Path.resolve()`` 再判根),
+    所以符号链接指向根外时按真实目标拒绝;``cwd`` 由执行侧强制设为项目根,
+    模型无法传参改它。检查是启发式:复杂 shell 拼接(变量展开 / 子 shell)不在
+    v1 的静态分析范围内,这一档对应 M8 的①防误伤,②防恶意靠注入强隔离引擎。
+    """
+    if not command.strip():
+        raise UnsafeCommand("命令不能为空")
+    for pattern, reason in DANGEROUS_COMMAND_PATTERNS:
+        if re.search(pattern, command, re.IGNORECASE):
+            raise UnsafeCommand(f"危险命令命中「{reason}」,不可执行:{command[:120]}")
+    try:
+        tokens = shlex.split(command, posix=os.name != "nt")
+    except ValueError:  # 引号不闭合:退化成空白切分,路径检查照样做
+        tokens = command.split()
+    for raw in tokens:
+        token = raw.strip("\"'")
+        if not token:
+            continue
+        if re.match(r"^[A-Za-z]:[\\/]", token) or token.startswith(("/", "\\")):
+            raise UnsafeCommand(f"拒绝绝对路径 {token}:命令路径必须相对项目根")
+        if ".." in Path(token).parts:
+            raise UnsafeCommand(f"拒绝含 .. 的路径 {token}")
+        if "/" in token or "\\" in token:
+            policy.resolve(token)  # 符号链接消解 + 根白名单(越界抛 UnsafePath)
+
+
+class CommandSafetyHook:
+    """命令执行的行为裁决 Hook(T10-4;T10-6 收口进 SafetyPolicy 总闸)。
+
+    Hook 侧裁决让 deny 落 ``hook`` 事件(可审计),工具侧再校验一次是纵深防御——
+    即使装配层漏挂 Hook,危险命令也不会真的落到 shell 里。任何解析 / 检查异常
+    一律按 deny 收口(fail-closed),绝不因为「看不懂」就放行。
+    """
+
+    name = "command-safety"
+
+    def __init__(self, policy: SafetyPolicy) -> None:
+        self.policy = policy
+
+    async def pre_tool_use(self, call: ToolCall, ctx: RunContext[Any]) -> HookVerdict:
+        if call.name != "bash":
+            return HookVerdict(action="allow")
+        try:
+            arguments = json.loads(call.arguments or "{}")
+            check_command(self.policy, str(arguments.get("command", "")))
+        except Exception as exc:  # fail-closed:看不懂的命令不放行
+            return HookVerdict(action="deny", reason=f"命令安全检查拒绝:{exc}")
+        return HookVerdict(action="allow")
+
+    async def post_tool_use(self, call: ToolCall, result: ToolResult, ctx: RunContext[Any]) -> None:
+        """命令侧不观察结果(审计由 hook / tool_call 事件承担)。"""
         return None

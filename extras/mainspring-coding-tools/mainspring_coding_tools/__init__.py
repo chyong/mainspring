@@ -44,19 +44,35 @@ from mainspring.tool import Tool
 
 from .files import build_file_tools, build_read_file_tools, build_write_tools
 from .payload import PAYLOAD_VERSION
-from .safety import ApprovalHook, SafetyPolicy, UnsafePath
+from .safety import (
+    ApprovalHook,
+    CommandSafetyHook,
+    SafetyPolicy,
+    UnsafeCommand,
+    UnsafePath,
+    check_command,
+)
 from .search import build_search_tools
+from .shell import CommandEngine, CommandPolicy, LocalEngine, build_shell_tools, run_command
 
 __all__ = [
     "PAYLOAD_VERSION",
     "ApprovalHook",
+    "CommandEngine",
+    "CommandPolicy",
+    "CommandSafetyHook",
+    "LocalEngine",
     "SafetyPolicy",
+    "UnsafeCommand",
     "UnsafePath",
     "build_file_tools",
     "build_read_file_tools",
     "build_read_tools",
     "build_search_tools",
+    "build_shell_tools",
     "build_write_tools",
+    "check_command",
+    "run_command",
 ]
 
 
