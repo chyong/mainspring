@@ -37,17 +37,32 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from mainspring.agent import Agent, StaticSkill
+from mainspring.model import ChatModel
 from mainspring.tool import Tool, tool
-from mainspring.types import HookVerdict, RunContext, ToolCall, ToolResult
+from mainspring.types import HookVerdict, RunConfig, RunContext, ToolCall, ToolResult
 
+from .files import build_file_tools
 from .payload import base_payload
+from .persona import CODING_PERSONA, PERSONA_NAME, PERSONA_VERSION
+from .safety import SafetyPolicy
+from .search import build_search_tools
+from .shell import CommandEngine, CommandPolicy, build_shell_tools
 
 __all__ = [
+    "CODING_AGENT_NAME",
+    "DEFAULT_INSTRUCTIONS",
+    "DEFAULT_MAX_TURNS",
+    "DEFAULT_TOKEN_BUDGET",
+    "PERSONA_VERSION",
     "TodoBindingHook",
     "TodoBoard",
     "TodoItem",
     "TodoStatus",
+    "build_coding_agent",
+    "build_coding_tools",
     "build_todo_tools",
+    "default_run_config",
 ]
 
 TodoStatus = Literal["pending", "in_progress", "completed"]
@@ -217,3 +232,78 @@ def build_todo_tools() -> list[Tool]:
             timeout=10.0,
         ),
     ]
+
+
+CODING_AGENT_NAME = "mainspring-coder"
+# instructions 是用户 / 宿主声明位,产品规范不塞这里(见 persona.py 的边界说明);
+# 默认给一句最短宿主声明,保持 system 常量区里「宿主意图」与「产品规范」两段可分。
+DEFAULT_INSTRUCTIONS = "你是项目仓库里的编码助手,按编码工作规范使用工具完成用户交代的改动。"
+# 预算默认档位:CLI 与 server 共用,不各写一份。token_budget 走 Usage.budget_tokens
+# 口径(input + output + cache 读写),不是单次调用的 context_window。
+DEFAULT_MAX_TURNS = 24
+DEFAULT_TOKEN_BUDGET = 120_000
+
+
+def build_coding_tools(
+    policy: SafetyPolicy,
+    *,
+    engine: CommandEngine | None = None,
+    command_policy: CommandPolicy | None = None,
+) -> list[Tool]:
+    """编码智能体的标准工具全集(T10-2 ~ T10-5),顺序即模型看到的工具清单顺序。
+
+    **顺序是协议的一部分**:core 的 strict 回放指纹 ``tools_digest`` 对工具名 +
+    描述 + 参数 schema 的整份列表取哈希,换顺序、改描述、增删工具都会让
+    ``tests/fixtures/coding_tools/coding_agent_replay.json`` 当场变红。重排前先想清楚
+    是否要联动重录夹具(见 T10-7 执行记录)。
+
+    引擎由装配层注入:本模块不 import ``mainspring_sandbox``,守住 extras
+    independence 契约;不注入时 ``build_shell_tools`` 落 LocalEngine(①防误伤档)。
+    """
+    return [
+        *build_file_tools(policy),
+        *build_search_tools(policy),
+        *build_shell_tools(policy, engine=engine, command_policy=command_policy),
+        *build_todo_tools(),
+    ]
+
+
+def build_coding_agent(
+    model: ChatModel,
+    tools: list[Tool],
+    policy: SafetyPolicy,
+    *,
+    instructions: str = DEFAULT_INSTRUCTIONS,
+    max_turns: int = DEFAULT_MAX_TURNS,
+) -> Agent:
+    """CLI(T10-8)与 server(T11-1 起)唯一的编码 Agent 装配入口,core 零改动。
+
+    三件事在这里一次做完,宿主不再逐项记「该配哪个 Hook」:
+
+    1. 编码 persona 经 ``StaticSkill`` 进 ``system_sources``(system 常量区,
+       享受 keep_system 永不压缩),不写进 ``instructions``、不改 ``Agent`` 本体;
+    2. ``policy.build_controls()`` 一次产出行为裁决 Hook(含审批与 todo 绑定)
+       与文本两阶段护栏,走 core 既有注册位;
+    3. 预算默认档位落在 ``Agent.max_turns``,显式运行预算由 ``default_run_config()``
+       提供——声明位与运行位分开,不互相覆盖。
+    """
+    hooks, guardrails = policy.build_controls()
+    return Agent(
+        name=CODING_AGENT_NAME,
+        instructions=instructions,
+        model=model,
+        tools=list(tools),
+        system_sources=[StaticSkill(name=PERSONA_NAME, text=CODING_PERSONA)],
+        hooks=hooks,
+        guardrails=guardrails,
+        max_turns=max_turns,
+    )
+
+
+def default_run_config() -> RunConfig:
+    """显式运行预算:max_turns 与声明位同值,token_budget 给出总配额。
+
+    ``RunConfig`` 是纯预算对象(可随快照落库),不含任何运行时引用;deps 仍由
+    Runner 每次重建重注入,不进这里(M10 server 侧同样遵守)。
+    """
+    return RunConfig(max_turns=DEFAULT_MAX_TURNS, token_budget=DEFAULT_TOKEN_BUDGET)

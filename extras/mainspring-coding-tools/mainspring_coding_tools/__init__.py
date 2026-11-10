@@ -27,13 +27,15 @@ core 零改动,外挂可整体卸载;与既有 extras 同规格(workspace 成员
    extras 之间产生依赖箭头,需要复用 M7~M8 沙箱资产时走**装配层注入**
    (同 core.config.backends 的间接装配口径),由 CLI / server 把引擎实例送进来。
 
-用法示例(T10-7 之后装配更完整,当前只读工具组已可用)::
+用法示例(T10-7 起:CLI 与 server 共用一处装配)::
 
-    from mainspring import Agent
-    from mainspring_coding_tools import SafetyPolicy, build_read_tools
+    from mainspring_coding_tools import (
+        SafetyPolicy, build_coding_agent, build_coding_tools, default_run_config,
+    )
 
     policy = SafetyPolicy(Path.cwd())
-    agent = Agent(..., tools=build_read_tools(policy))
+    agent = build_coding_agent(model, tools=build_coding_tools(policy), policy=policy)
+    result = await Runner().run(agent, "把 foo 重命名成 bar 并跑测试", cfg=default_run_config())
 """
 
 from __future__ import annotations
@@ -42,9 +44,23 @@ from pathlib import Path
 
 from mainspring.tool import Tool
 
-from .coding import TodoBindingHook, TodoBoard, TodoItem, TodoStatus, build_todo_tools
+from .coding import (
+    CODING_AGENT_NAME,
+    DEFAULT_INSTRUCTIONS,
+    DEFAULT_MAX_TURNS,
+    DEFAULT_TOKEN_BUDGET,
+    TodoBindingHook,
+    TodoBoard,
+    TodoItem,
+    TodoStatus,
+    build_coding_agent,
+    build_coding_tools,
+    build_todo_tools,
+    default_run_config,
+)
 from .files import build_file_tools, build_read_file_tools, build_write_tools
 from .payload import PAYLOAD_VERSION
+from .persona import CODING_PERSONA, PERSONA_NAME, PERSONA_VERSION
 from .safety import (
     ApprovalHook,
     CommandSafetyHook,
@@ -59,7 +75,14 @@ from .search import build_search_tools
 from .shell import CommandEngine, CommandPolicy, LocalEngine, build_shell_tools, run_command
 
 __all__ = [
+    "CODING_AGENT_NAME",
+    "CODING_PERSONA",
+    "DEFAULT_INSTRUCTIONS",
+    "DEFAULT_MAX_TURNS",
+    "DEFAULT_TOKEN_BUDGET",
     "PAYLOAD_VERSION",
+    "PERSONA_NAME",
+    "PERSONA_VERSION",
     "ApprovalHook",
     "CommandEngine",
     "CommandPolicy",
@@ -74,6 +97,8 @@ __all__ = [
     "TodoStatus",
     "UnsafeCommand",
     "UnsafePath",
+    "build_coding_agent",
+    "build_coding_tools",
     "build_file_tools",
     "build_read_file_tools",
     "build_read_tools",
@@ -82,6 +107,7 @@ __all__ = [
     "build_todo_tools",
     "build_write_tools",
     "check_command",
+    "default_run_config",
     "run_command",
 ]
 

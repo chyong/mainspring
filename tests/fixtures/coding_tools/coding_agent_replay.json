@@ -1,0 +1,122 @@
+{
+  "schema_version": 2,
+  "provider": "testmodel",
+  "model": "scripted",
+  "case": "coding-agent",
+  "recorded_at": "2026-11-10T04:41:37+00:00",
+  "interactions": [
+    {
+      "request": {
+        "messages_digest": "2687f31319fd3255",
+        "message_count": 2,
+        "tool_names": [
+          "read_file",
+          "write_file",
+          "edit_file",
+          "glob",
+          "grep",
+          "bash",
+          "todo_add",
+          "todo_update",
+          "todo_list"
+        ],
+        "tools_digest": "cc48d229ef0c096f"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "",
+          "thinking": null,
+          "thinking_signature": null,
+          "tool_calls": [
+            {
+              "id": "c1",
+              "name": "todo_list",
+              "arguments": "{}"
+            }
+          ],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "attempts": 1
+      }
+    },
+    {
+      "request": {
+        "messages_digest": "d86fa31d6d484f1c",
+        "message_count": 4,
+        "tool_names": [
+          "read_file",
+          "write_file",
+          "edit_file",
+          "glob",
+          "grep",
+          "bash",
+          "todo_add",
+          "todo_update",
+          "todo_list"
+        ],
+        "tools_digest": "cc48d229ef0c096f"
+      },
+      "response": {
+        "message": {
+          "schema_version": 1,
+          "id": null,
+          "role": "assistant",
+          "content": "清单为空,下一步先用 glob / read_file 看清代码。",
+          "thinking": null,
+          "thinking_signature": null,
+          "tool_calls": [],
+          "tool_call_id": null,
+          "tool_is_error": false,
+          "tool_untrusted": false,
+          "tool_handle": null
+        },
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_creation_tokens": 0,
+          "cache_read_tokens": 0,
+          "reasoning_tokens": 0
+        },
+        "finish_reason": "stop",
+        "attempts": 1
+      }
+    }
+  ],
+  "expected": {
+    "prompt": "列出当前会话的任务清单,然后用一句话说明下一步。",
+    "instructions": "你是项目仓库里的编码助手,按编码工作规范使用工具完成用户交代的改动。",
+    "temperature": null,
+    "event_types": [
+      "run_started",
+      "llm_call",
+      "hook",
+      "hook",
+      "tool_call",
+      "llm_call",
+      "run_finished"
+    ],
+    "total_usage": {
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cache_creation_tokens": 0,
+      "cache_read_tokens": 0,
+      "reasoning_tokens": 0
+    },
+    "finish_reason": "stop",
+    "message_text": "清单为空,下一步先用 glob / read_file 看清代码。"
+  }
+}
