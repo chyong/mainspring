@@ -4,12 +4,24 @@
 
 core 仅依赖 `pydantic + httpx`;多模型接入靠 provider 方言层(OpenAI 兼容系一份基类 + Anthropic / Gemini 原生方言);编排、MCP、会话后端、OTel 全部外挂化,可整体移除。
 
+## 产品端(三个开箱即用)
+
+| 端 | 一句话 | 上手 |
+|---|---|---|
+| CLI | 终端编码助手:工具卡片 + diff + 审批,`/new` `/resume` `/model` 三命令起步 | `uv run python examples/coding_cli.py` |
+| server | HTTP 协议面:AG-UI 事件流 + 会话/审批 REST,一键起服 | `uv run python -m mainspring_server --port 8900` |
+| web / desktop | 浏览器端(vite dev)与桌面壳(Tauri,server 自持 UI),前端零业务逻辑 | `apps/web`、`apps/desktop`,见 quickstart 产品端三章 |
+
+三条路径共同红线:零业务逻辑 / 零密钥 / 一切经协议(AG-UI + REST,ADR-016);
+quickstart 有逐步回放记录;发布口径见下文「应用交付与版本策略」。
+
 ## 仓库结构
 
 ```text
 core/                  # 核心包(目录名 core,导入名 mainspring):types / model / tool / agent / runner / session / hooks / tracing + providers/
-extras/                # 六个独立发版外挂:mcp / workflow / session-{sqlite,redis,postgres} / otel
+extras/                # 九个独立发版外挂:mcp / workflow / session-{sqlite,redis,postgres} / otel / memory / sandbox / coding-tools
 mainspring.yaml        # 配置切换层:换模型 / 存储 / 预算只改此文件
+apps/                  # 应用层(M10 起):mainspring-server(HTTP 协议面)/ web(React)/ desktop(Tauri 壳)
 ```
 
 ## 状态

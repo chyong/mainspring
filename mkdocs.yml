@@ -84,6 +84,8 @@ nav:
       - ADR-012 组合与异常: adr/ADR-012-composition-and-errors.md
       - ADR-013 工具执行隔离: adr/ADR-013-tool-execution-isolation.md
       - ADR-014 沙箱引擎可插拔: adr/ADR-014-pluggable-sandbox-engines.md
+      - ADR-015 应用层边界: adr/ADR-015-apps-layer-boundary.md
+      - ADR-016 AG-UI 协议: adr/ADR-016-agui-protocol.md
 
 markdown_extensions:
   - admonition

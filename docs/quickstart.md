@@ -85,3 +85,69 @@ uv run python examples/quickstart.py
 - 给危险操作加人工审批:[HITL 与审批](guides/hitl.md)
 - 看完整示例:`examples/hitl_approval.py`、`examples/guardrail_injection.py`、
   `examples/full_stack_demo.py`(MCP + workflow + OTel 联合演示)
+
+---
+
+# 产品端:三条上手路径
+
+框架 API 之外,mainspring 有三个开箱即用的产品端。它们共享同一份内核装配,
+换模型 / 后端 / 预算仍然只改 `mainspring.yaml`。
+
+## A. CLI 三命令起步(终端编码助手)
+
+```bash
+uv run python examples/coding_cli.py
+```
+
+REPL 内三个起步命令(`/help` 看全量,`/quit` 退出):
+
+| 命令 | 作用 |
+|---|---|
+| `/new` | 开新会话(工具卡片 + diff + 审批 y/n 全在终端里) |
+| `/resume` | 恢复中断的运行(崩溃 / 超时后接着跑) |
+| `/model <name>` | 切换模型(走 yaml 同款方言层) |
+
+> **回放记录(2026-11-11,Windows / qwen3:14b):** 启动即出 `mainspring-coder`
+> 提示符,`/quit` 干净退出。REPL 零业务逻辑——只渲染事件与转发输入,
+> 装配面在 `examples/coding_cli.py`。
+
+## B. server 一键起(HTTP 协议面)
+
+```bash
+uv run python -m mainspring_server --port 8900
+curl http://127.0.0.1:8900/healthz        # {"status":"ok",...}
+```
+
+一键即起:AG-UI 事件流(SSE)+ 会话与审批 REST,协议冻结见
+[ADR-016](adr/ADR-016-agui-protocol.md)。常用装配开关:
+
+```bash
+# server 自持 UI(把 web 构建产物直接发出来,桌面壳 / 无前端开发场景)
+uv run python -m mainspring_server --port 8900 --web-dist apps/web/dist
+# 单机 Bearer 鉴权(缺省关,令牌只经环境变量)
+MAINTSPRING_AUTH_TOKEN=xxx uv run python -m mainspring_server --port 8900
+# 跨会话长期记忆(需 mainspring-memory 外挂)
+uv run python -m mainspring_server --port 8900 --memory-db mainspring-memory.db
+```
+
+> **回放记录(2026-11-11):** 起服 + `/healthz` 探活一次通过;完整动线
+> (工具卡片 → 审批 → 断线续读 → 恢复)由 `scripts/demo_product_flow.py`
+> 机器回放,mock 与本机 Ollama 双模式全绿。
+
+## C. web 连接(浏览器端)
+
+```bash
+cd apps/web
+npm install
+npm run dev      # http://localhost:5173,vite 把 /runs /sessions 代理到 127.0.0.1:8900
+```
+
+浏览器端零业务逻辑:工具卡片 / diff 视图 / 审批交互 / 会话侧栏全部经协议渲染。
+注意:本机若有代理环境变量(`http_proxy` 全大小写),vite 代理与直连都会被劫持,
+先清掉再起(`unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY`)。
+
+## 产品端共同红线
+
+- 前端 / 壳 / REPL 零业务逻辑与零密钥:模型、工具、审批语义全部在内核与 server;
+- 一切经协议(AG-UI + REST,ADR-016 冻结);会话恢复走快照而非重放;
+- 发布口径见仓库 README「应用交付与版本策略」。
