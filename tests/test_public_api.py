@@ -194,6 +194,8 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
     "config": [
         "AgentConfig",
         "MainspringConfig",
+        "McpConfig",
+        "McpServerConfig",
         "ModelConfig",
         "ModelSettingsConfig",
         "RetryPolicyConfig",

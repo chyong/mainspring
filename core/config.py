@@ -22,7 +22,14 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, Protocol, cast
 
-from pydantic import BaseModel, ConfigDict, SecretStr, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from .agent import Agent
 from .context import ContextPolicy
@@ -53,6 +60,8 @@ from .types import RunConfig
 __all__ = [
     "AgentConfig",
     "MainspringConfig",
+    "McpConfig",
+    "McpServerConfig",
     "ModelConfig",
     "ModelSettingsConfig",
     "RetryPolicyConfig",
@@ -226,6 +235,39 @@ class TracingConfig(BaseModel):
     sink: str = "console"
 
 
+class McpServerConfig(BaseModel):
+    """单个 MCP server 的接入声明(T15-⑧):纯数据,协议实现在 mainspring-mcp 外挂。
+
+    command / url 二选一:command = stdio 传输(本地子进程 JSONL),url = Streamable
+    HTTP 传输;allow 是工具白名单(匹配 MCP 原始工具名或加前缀后的注册名,任一命中
+    即保留,None = 全部);prefix 是注册名前缀(None = 用 name,`{prefix}__{工具名}`
+    消歧)。core 对 MCP 零感知——本段只是 yaml 的声明面,连接与桥接全在装配层。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    command: list[str] | None = None
+    url: str | None = None
+    timeout: float = 60.0
+    allow: list[str] | None = None
+    prefix: str | None = None
+
+    @model_validator(mode="after")
+    def _check_transport(self) -> McpServerConfig:
+        if bool(self.command) == bool(self.url):
+            raise ValueError("command 与 url 必须二选一(stdio / Streamable HTTP 传输)")
+        return self
+
+
+class McpConfig(BaseModel):
+    """MCP 接入段:servers 为空 = 不接 MCP,装配层零开销(T15-⑧)。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    servers: list[McpServerConfig] = []
+
+
 class MainspringConfig(BaseModel):
     """yaml 根对象:纯数据,不持有任何运行时实例。"""
 
@@ -236,6 +278,7 @@ class MainspringConfig(BaseModel):
     run: RunSection = RunSection()
     session: SessionConfig = SessionConfig()
     tracing: TracingConfig = TracingConfig()
+    mcp: McpConfig = McpConfig()
 
 
 # ------------------------------------------------------------------ yaml 装载

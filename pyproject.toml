@@ -111,6 +111,7 @@ mypy_path = [
     "tools/mypy-shim",
     ".",
     "extras/mainspring-memory",
+    "extras/mainspring-mcp",
     "extras/mainspring-sandbox",
     "extras/mainspring-session-sqlite",
 ]
@@ -130,6 +131,11 @@ follow_imports = "skip"
 # extras/mainspring-session-sqlite:T15-②b 持久装配(open_sqlite 同源接线)同口径。
 [[tool.mypy.overrides]]
 module = "mainspring_session_sqlite.*"
+follow_imports = "skip"
+
+# extras/mainspring-mcp:T15-⑧ server 装配(build_mcp_tools)import 它,同口径。
+[[tool.mypy.overrides]]
+module = "mainspring_mcp.*"
 follow_imports = "skip"
 
 [tool.pytest.ini_options]

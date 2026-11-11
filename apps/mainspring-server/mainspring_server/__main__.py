@@ -14,11 +14,16 @@ server 自身零业务逻辑;模型 / 会话后端 / 预算只改 yaml(ADR-004)�
 ``.mainspring/memory.sqlite``,remember 工具进工具表、召回片段注入 system 常量区;
 ``--memory-db <path>`` 换库路径(外挂缺失 = 硬失败不静默降级),``--no-memory``
 显式关闭,默认档外挂缺失 = stderr 警告后继续(默认增强不绑架零依赖启动)。
+
+**MCP 接入(T15-⑧)**:yaml `mcp.servers` 配了才接(stdio / Streamable HTTP),
+连接与 uvicorn 同一事件循环;MCP 工具追加在编码工具集之后,**默认 require_approval**;
+外挂缺失或连接失败 = 硬失败不静默降级。
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -135,6 +140,7 @@ def build_general_agent(
     *,
     policy: SafetyPolicy,
     model: ChatModel | None = None,
+    extra_tools: list[Any] | None = None,
 ) -> tuple[Any, Any]:
     """带编码工具的通用装配(M15):与 build_coding_agent 同口径,审批 Hook 必挂。
 
@@ -145,8 +151,12 @@ def build_general_agent(
     构造真实模型);引擎由 ``mainspring-sandbox`` 提供(声明依赖,缺失即 import 失败,
     不静默降级到 LocalEngine)。**上下文压缩默认开启(T15-④)**:yaml `agent.context`
     段缺省 = 默认 ContextPolicy(阈值 0.8);显式 `enabled: false` 才关。
+
+    ``extra_tools``(T15-⑧):MCP 桥接工具等外部能力追加在编码工具集之后——
+    MCP 工具副作用不可预知,**默认 require_approval**(追加一个独立 ApprovalHook,
+    名单 = 注入的工具注册名):与「写 / 执行默认人审」同一纪律,不给外挂工具开旁路。
     """
-    from mainspring_coding_tools import build_coding_agent, build_coding_tools
+    from mainspring_coding_tools import ApprovalHook, build_coding_agent, build_coding_tools
 
     engine = build_command_engine()
     context_policy = (
@@ -159,16 +169,107 @@ def build_general_agent(
         engine=engine,
         command_policy=CommandPolicy(env_allowlist=("PATH",)),
     )
+    extra = list(extra_tools or [])
     chosen = model if model is not None else build_model(config.model)
     agent = build_coding_agent(
         chosen,
-        tools,
+        [*tools, *extra],
         policy,
         instructions=config.agent.instructions,
         max_turns=config.agent.max_turns,
         context_policy=context_policy,
     )
+    if extra:
+        agent.hooks.append(ApprovalHook([tool.spec.name for tool in extra]))
     return agent, lambda call: preview_diff_payload(policy, call)
+
+
+async def build_mcp_tools(config: MainspringConfig) -> tuple[list[Any], list[Any]]:
+    """按 yaml `mcp.servers` 连接 MCP server 并桥接工具(T15-⑧)。
+
+    - servers 为空 = 零开销返回(不 import 外挂、不建进程);
+    - 配了 servers 而 mainspring-mcp 外挂缺失 = **硬失败** SystemExit——点名要的
+      能力不静默降级(与 ``--memory-db`` 同口径);
+    - 连接失败(子进程起不来 / 握手失败)= **装配即红**,不带着残缺工具表面世。
+
+    返回 ``(clients, tools)``:clients 必须在 server 生命周期结束后 aclose(stdio
+    transport 持有子进程与事件循环资源),tools 直接进 ``build_general_agent``。
+    """
+    servers = config.mcp.servers
+    if not servers:
+        return [], []
+    try:
+        from mainspring_mcp import MCPToolBridge, http_client, stdio_client
+    except ImportError as exc:
+        raise SystemExit(
+            "yaml 配置了 mcp.servers,但 mainspring-mcp 外挂未安装;请 uv add mainspring-mcp 后重试"
+        ) from exc
+
+    clients: list[Any] = []
+    tools: list[Any] = []
+    for server in servers:
+        if server.command is not None:
+            client: Any = stdio_client(server.command, name=server.name, timeout=server.timeout)
+        else:
+            client = http_client(server.url or "", name=server.name, timeout=server.timeout)
+        try:
+            await client.connect()
+        except Exception as exc:
+            raise SystemExit(f"MCP server {server.name!r} 连接失败:{exc}") from exc
+        clients.append(client)
+        tools.extend(
+            await MCPToolBridge(
+                client,
+                prefix=server.prefix,
+                timeout=server.timeout,
+                allow=server.allow,
+            ).tools()
+        )
+    return clients, tools
+
+
+async def _serve(args: argparse.Namespace) -> None:
+    """装配并起服(T15-⑧ 拆分):MCP 连接与 uvicorn 必须同一事件循环——stdio
+    transport 持有 loop 绑定的子进程管道,跨 loop 即废;uvicorn.Server.serve()
+    在当前循环内跑,退出后统一 aclose 收尸。
+    """
+    config = load_config_file(args.config)
+    mcp_clients, mcp_tools = await build_mcp_tools(config)
+    try:
+        agent = build_agent(config)
+        previewer = None
+        # 安全边界根:编码工具与上传落盘共用(--no-tools 时 uploads 仍锚这里)
+        root = Path(args.root).resolve() if args.root is not None else Path.cwd()
+        if not args.no_tools:
+            agent, previewer = build_general_agent(
+                config, policy=SafetyPolicy(root), extra_tools=mcp_tools
+            )
+        elif mcp_tools:
+            # --no-tools 只关编码工具集;MCP 是独立能力,配了就注入,审批同样人审
+            from mainspring_coding_tools import ApprovalHook
+
+            agent.tools.extend(mcp_tools)
+            agent.hooks.append(ApprovalHook([tool.spec.name for tool in mcp_tools]))
+        backend = build_memory_backend(enabled=not args.no_memory, explicit_db=args.memory_db)
+        if backend is not None:
+            from .memory_assembly import attach_memory
+
+            agent = attach_memory(agent, backend)
+        runner = build_persistent_runner(config)
+        app = create_app(
+            runner=runner,
+            agent=agent,
+            session_index_path=None if args.memory_sessions else Path(args.session_index),
+            previewer=previewer,
+            auth_token=args.auth_token,
+            static_dir=args.web_dist,
+            run_config=build_run_budget(config),  # T15-④:运行预算默认开启,yaml 可覆盖
+            uploads_dir=root / "uploads",  # T15-⑤:上传落盘 <root>/uploads,read_file 可直读
+        )
+        await uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port)).serve()
+    finally:
+        for client in mcp_clients:
+            await client.aclose()
 
 
 def main() -> None:
@@ -224,29 +325,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    config = load_config_file(args.config)
-    agent = build_agent(config)
-    previewer = None
-    if not args.no_tools:
-        root = Path(args.root).resolve() if args.root is not None else Path.cwd()
-        agent, previewer = build_general_agent(config, policy=SafetyPolicy(root))
-    backend = build_memory_backend(enabled=not args.no_memory, explicit_db=args.memory_db)
-    if backend is not None:
-        from .memory_assembly import attach_memory
-
-        agent = attach_memory(agent, backend)
-    runner = build_persistent_runner(config)
-    app = create_app(
-        runner=runner,
-        agent=agent,
-        session_index_path=None if args.memory_sessions else Path(args.session_index),
-        previewer=previewer,
-        auth_token=args.auth_token,
-        static_dir=args.web_dist,
-        run_config=build_run_budget(config),  # T15-④:运行预算默认开启,yaml 可覆盖
-        uploads_dir=root / "uploads",  # T15-⑤:上传落盘 <root>/uploads,read_file 可直读
-    )
-    uvicorn.run(app, host=args.host, port=args.port)
+    asyncio.run(_serve(args))
 
 
 if __name__ == "__main__":

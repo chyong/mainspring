@@ -42,6 +42,19 @@ session:
   backend: sqlite
   path: .mainspring/sessions.sqlite
 
+# MCP 接入(T15-⑧):配了 servers 才接,stdlib stdio / Streamable HTTP 两种传输;
+# 工具以 `{name}__{工具名}` 注册进聊天框,默认逐次人工审批(副作用不可预知)。
+# 需要 mainspring-mcp 外挂在装;外挂缺失或连接失败 = 启动即红,不静默降级。
+# mcp:
+#   servers:
+#     - name: filesystem                         # stdio:本地子进程
+#       command: [npx, -y, "@modelcontextprotocol/server-filesystem", .]
+#     - name: remote                             # HTTP:远程 Streamable 端点
+#       url: http://127.0.0.1:9000/mcp
+#       timeout: 30.0                            # 单请求超时(秒),默认 60
+#       allow: [read_file, list_directory]       # 工具白名单;省略 = 全部接入
+#       prefix: rmt                              # 注册名前缀;省略 = 用 name
+
 # 运行预算(T2-4 四件套,全部生效):任一超限都以优雅终态收尾(status=finished),
 # run_finished 事件写明耗尽口径与数字;无进展另带 escalate_to_human=True
 run:

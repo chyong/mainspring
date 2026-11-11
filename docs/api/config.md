@@ -11,6 +11,8 @@ yaml 配置装载与 Agent / Runner 装配
       members:
         - AgentConfig
         - MainspringConfig
+        - McpConfig
+        - McpServerConfig
         - ModelConfig
         - ModelSettingsConfig
         - RetryPolicyConfig
