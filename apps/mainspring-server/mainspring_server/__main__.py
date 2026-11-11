@@ -8,7 +8,9 @@ server 自身零业务逻辑;模型 / 会话后端 / 预算只改 yaml(ADR-004)�
 **与 build_coding_agent 同口径,policy.build_controls() 的审批 Hook 必挂**——
 只注入 tools 不挂 Hook 会让写 / 执行类操作绕过 require_approval 直接落盘,
 那是安全链断路。安全边界 = 启动目录(``--root`` 可指定);``--no-tools`` 退回
-无工具的纯对话装配。记忆接入(T12-5,可选):``--memory-db <path>`` 启用
+无工具的纯对话装配。**状态持久化(T15-②)**:会话索引默认落盘
+``.mainspring/sessions.json``(重启后侧栏列表不丢;``--memory-sessions`` 退回
+纯内存档)。记忆接入(T12-5,可选):``--memory-db <path>`` 启用
 mainspring-memory——remember 工具进工具表,召回片段注入 system 常量区;显式
 启用而外挂缺失 = 硬失败不静默降级(与 M8 缺引擎不静默降级同口径)。
 """
@@ -32,6 +34,10 @@ from mainspring_coding_tools import CommandPolicy, SafetyPolicy, preview_diff_pa
 from mainspring_sandbox import SubprocessEngine
 
 from .app import AUTH_TOKEN_ENV, create_app
+
+# 会话索引默认落盘(T15-②a):JSON 登记表,进程重启后侧栏会话列表不丢;
+# 会话内容本就在 core store(SQLite),登记表恢复后历史照常读回。
+DEFAULT_SESSION_INDEX = Path(".mainspring") / "sessions.json"
 
 
 def build_general_agent(
@@ -89,8 +95,13 @@ def main() -> None:
     )
     parser.add_argument(
         "--session-index",
-        default=None,
-        help="会话索引持久化文件(缺省纯内存;进程重启后会话列表丢失)",
+        default=str(DEFAULT_SESSION_INDEX),
+        help=f"会话索引持久化文件(默认 {DEFAULT_SESSION_INDEX};重启后侧栏列表不丢)",
+    )
+    parser.add_argument(
+        "--memory-sessions",
+        action="store_true",
+        help="会话索引退回纯内存档(重启即丢列表;一次性试验用)",
     )
     parser.add_argument(
         "--auth-token",
@@ -129,7 +140,7 @@ def main() -> None:
     app = create_app(
         runner=runner,
         agent=agent,
-        session_index_path=args.session_index,
+        session_index_path=None if args.memory_sessions else Path(args.session_index),
         previewer=previewer,
         auth_token=args.auth_token,
         static_dir=args.web_dist,
