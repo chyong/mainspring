@@ -25,6 +25,11 @@ struct ShellConfig {
     mode: String,
     /// server 基地址(含端口),如 http://127.0.0.1:8900
     server_url: String,
+    /// server 子进程工作目录(相对 desktop.json 所在目录);缺省即配置目录。
+    /// T15-⑦ 接线补强:server_command 里的相对路径(--web-dist ../web/dist)
+    /// 以此为锚——打包态 cwd 不可控,不锚定就解析到错目录
+    #[serde(default)]
+    server_cwd: Option<String>,
     /// mode=local 时的启动命令(如 ["python","-m","mainspring_server","--port","8900","--web-dist","../web/dist"])
     #[serde(default)]
     server_command: Option<Vec<String>>,
@@ -37,8 +42,9 @@ fn default_health_timeout() -> u64 {
     30
 }
 
-fn load_config() -> ShellConfig {
-    // 配置查找顺序:可执行文件旁 → 当前目录(开发态)
+fn load_config() -> (ShellConfig, std::path::PathBuf) {
+    // 配置查找顺序:可执行文件旁 → 当前目录(开发态);返回配置与其所在目录,
+    // 目录即 server_command 相对路径的解析锚(server_cwd 的基准)
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -50,8 +56,13 @@ fn load_config() -> ShellConfig {
         if path.exists() {
             let text = std::fs::read_to_string(path)
                 .unwrap_or_else(|e| panic!("读取 {} 失败:{e}", path.display()));
-            return serde_json::from_str(&text)
+            let config: ShellConfig = serde_json::from_str(&text)
                 .unwrap_or_else(|e| panic!("{} 格式错误:{e}", path.display()));
+            let dir = path
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_default();
+            return (config, dir);
         }
     }
     panic!("找不到 desktop.json(找过:{candidates:?})");
@@ -77,10 +88,17 @@ fn healthz_once(base: &str) -> bool {
     }
 }
 
-fn spawn_server(command: &[String]) -> Child {
+fn spawn_server(command: &[String], cwd: Option<&str>, config_dir: &std::path::Path) -> Child {
     let (exe, args) = command.split_first().expect("server_command 不能为空");
     let mut cmd = Command::new(exe);
     cmd.args(args);
+    // 相对路径锚:server_cwd(相对配置目录再解析),缺省即配置目录——
+    // 打包态进程 cwd 不可控,不显式锚定 --web-dist 这类相对路径必错
+    let base = match cwd {
+        Some(rel) => config_dir.join(rel),
+        None => config_dir.to_path_buf(),
+    };
+    cmd.current_dir(base);
     #[cfg(windows)]
     {
         // CREATE_NO_WINDOW:后台子进程不弹控制台窗(壳无 UI 噪音)
@@ -98,7 +116,7 @@ fn kill_quiet(child: &mut Child) {
 }
 
 fn main() {
-    let config = load_config();
+    let (config, config_dir) = load_config();
     let mut server: Option<Child> = None;
 
     match config.mode.as_str() {
@@ -106,7 +124,7 @@ fn main() {
             let command = config.server_command.expect(
                 "mode=local 需要 server_command(拉起 server,--web-dist 指向 web 构建产物)",
             );
-            let child = spawn_server(&command);
+            let child = spawn_server(&command, config.server_cwd.as_deref(), &config_dir);
             println!(
                 "server 已拉起(pid={}),探活 {} …",
                 child.id(),

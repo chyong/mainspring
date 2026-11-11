@@ -10,7 +10,12 @@ Tauri 壳:server 生命周期粘合,零业务逻辑。UI 就是 apps/web 的构�
   server 子进程 → 裸 HTTP 轮询 /healthz → 开主窗 → 退出杀子进程(无孤儿)。
   不引 reqwest / 壳插件:传输层不做第二个应用。
 - `desktop.json` — 壳配置(随可执行文件分发):`mode=local|remote`、
-  `server_url`、`server_command`(local 模式的启动命令)、`health_timeout_s`。
+  `server_url`、`server_cwd`(server 子进程工作目录,相对 desktop.json 所在
+  目录,缺省即配置目录;T15-⑦ 补强——server_command 里的相对路径
+  `--web-dist ../web/dist` 以它为锚,打包态进程 cwd 不可控,不锚定必错)、
+  `server_command`(local 模式的启动命令;裸 `python` 需在装好
+  mainspring-server 的环境里,开发态先激活 venv 或用 `uv run --no-sync python …`)、
+  `health_timeout_s`。
 - `src-tauri/tauri.conf.json` — Tauri v2 配置;`frontendDist` 指向
   `../../web/dist`(`apps/web/dist`,相对 src-tauri 解析),供 tauri build 打包;
   运行时窗口不加载本地资产,而是开窗指向 server URL。
