@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -86,11 +87,27 @@ class RunChannel:
         self.task_exception: BaseException | None = None
         self._encoder = AguiEncoder(thread_id=self.thread_id, run_id=self.run_id)
         self._appeared = asyncio.Event()
+        # 回收起算点(⑩):首次观察到 run 收口的单调时钟戳;None = 尚未收口
+        self._ended_since: float | None = None
 
     @property
     def finished(self) -> bool:
         """缓冲里已见终态事件(RUN_FINISHED / RUN_ERROR)。"""
         return any(item["type"] in _FINISHED for item in self.buffer)
+
+    @property
+    def ended(self) -> bool:
+        """run 已收口:缓冲见终态,或驱动 task 已结束。
+
+        task 结束但无终态事件(取消 / 异常先于事件)也是死通道,同样纳入回收;
+        挂起 run 的 task 活着等审批,永不满足本条件。
+        """
+        return self.finished or (self.task is not None and self.task.done())
+
+    def _mark_ended(self) -> None:
+        """收口起算:首次收口时刻起算 TTL;重复调用幂等。"""
+        if self._ended_since is None:
+            self._ended_since = time.monotonic()
 
     @property
     def failed(self) -> bool:
@@ -109,6 +126,8 @@ class RunChannel:
         for item in encoded:
             index = len(self.buffer)
             self.buffer.append(item)
+            if item["type"] in _FINISHED:
+                self._mark_ended()  # 终态事件落缓冲即起算回收 TTL(⑩)
             for queue in self.subscribers:
                 queue.put_nowait((index, item))
 
@@ -156,16 +175,54 @@ class RunRegistry:
     run_id 由 core 在 ``runner.run`` 内部生成,POST /runs 拿到它靠「首事件认领」:
     spawn 在锁内发起 task 并等待新 channel 出现(run_started 必是首个事件)。
     锁把「快照 before → 认领」的临界区串行化,并发 POST 各认各的。
+
+    回收(⑩):``_channels`` 此前只增不减,每个通道永久持有 raw_events 与 AG-UI
+    缓冲,长驻进程下无界增长。sweep 双闸回收**已收口**的通道——TTL 到期
+    (默认 1 小时,重连 cursor 补发的窗口)与数量上限(默认保留最近 100 条,
+    最老先走);挂起 run(等审批)与活跃 run 永不回收。触发点在 ``spawn`` 与
+    ``get``:spawn 保证增长有界,get 保证查询路径也清陈旧。
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_finished: int = 100, finished_ttl_s: float = 3600.0) -> None:
         self._channels: dict[str, RunChannel] = {}
         self._spawn_lock = asyncio.Lock()
         self._new_channel = asyncio.Event()
         # spawn 锁内的 thread 提示:创建 channel(RUN_STARTED 编码)前已知 session_id
         self._thread_hint: str | None = None
+        # 回收双闸:已收口 run 的保留时长与最大保留条数
+        self.max_finished = max_finished
+        self.finished_ttl_s = finished_ttl_s
+
+    def _sweep(self) -> None:
+        """回收已收口通道:挂起 / 活跃 run 永不回收;双闸 = TTL + 数量上限。"""
+        if not self._channels:
+            return
+        now = time.monotonic()
+        ended: list[tuple[float, str]] = []
+        for run_id, channel in self._channels.items():
+            if not channel.ended:
+                continue
+            if channel._ended_since is None:
+                channel._ended_since = now  # 首见兜底:task 结束无终态事件也有起算点
+            ended.append((channel._ended_since, run_id))
+        if not ended:
+            return
+        dead: set[str] = set()
+        survivors: list[tuple[float, str]] = []
+        for stamp, run_id in ended:
+            if now - stamp >= self.finished_ttl_s:  # >=:TTL 即最小保留窗,同 tick 也算到期
+                dead.add(run_id)
+            else:
+                survivors.append((stamp, run_id))
+        overflow = len(survivors) - self.max_finished
+        if overflow > 0:
+            survivors.sort()  # 上限超编:最老的先走
+            dead.update(run_id for _, run_id in survivors[:overflow])
+        for run_id in dead:
+            del self._channels[run_id]
 
     def get(self, run_id: str) -> RunChannel | None:
+        self._sweep()
         return self._channels.get(run_id)
 
     def get_or_create(self, run_id: str) -> RunChannel:
@@ -195,6 +252,7 @@ class RunRegistry:
         channel 在首事件 publish 时才创建,hint 由 spawn 锁内预设)。
         """
         async with self._spawn_lock:
+            self._sweep()  # 新 run 进场前先清陈旧:增长有界的第一道闸
             before = frozenset(self._channels)
             self._thread_hint = session.session_id if session is not None else None
             self._new_channel.clear()
@@ -225,9 +283,11 @@ class RunRegistry:
                     await task
                 raise
             channel.task = task
-            task.add_done_callback(
-                lambda done: (
-                    channel.record_exception(done.exception()) if not done.cancelled() else None
-                )
-            )
+
+            def _on_done(done: asyncio.Task[Any]) -> None:
+                if not done.cancelled():
+                    channel.record_exception(done.exception())
+                channel._mark_ended()  # 取消 / 异常无终态事件也要有回收起算点(⑩)
+
+            task.add_done_callback(_on_done)
             return channel
