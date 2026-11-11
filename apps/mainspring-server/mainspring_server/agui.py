@@ -35,8 +35,11 @@ RESOLVED_EVENT = "mainspring.approval_resolved"
 _AUDIT_ONLY = frozenset({"llm_call", "hook", "guardrail", "model_fallback", "context_compact"})
 
 
-def _message_id(n: int) -> str:
-    return f"msg-{n}"
+def _message_id(run_id: str, n: int) -> str:
+    # messageId 必须跨 run 唯一:前端聊天区按 id 匹配追加文本,若每个 run 都从
+    # msg-1 起计,第二次交互的 delta 会同时命中两次 run 的同 id 气泡(实测_bug:
+    # 回答追加在第一次回答气泡后)。以 run_id 为命名空间是 AG-UI 唯一性语义的正解。
+    return f"{run_id}-msg-{n}"
 
 
 class _ToolFrame:
@@ -57,8 +60,9 @@ class AguiEncoder:
     序稳定排序——挂起恢复路径 seq 会重排,不做全局唯一假设(core §2.4 口径)。
     """
 
-    def __init__(self, *, thread_id: str) -> None:
+    def __init__(self, *, thread_id: str, run_id: str) -> None:
         self._thread = thread_id
+        self._run_id = run_id
         self._msg_count = 0
         self._message_open = False
         self._frames: list[_ToolFrame] = []
@@ -82,7 +86,9 @@ class AguiEncoder:
         if not self._message_open:
             return []
         self._message_open = False
-        return [{"type": "TEXT_MESSAGE_END", "messageId": _message_id(self._msg_count)}]
+        return [
+            {"type": "TEXT_MESSAGE_END", "messageId": _message_id(self._run_id, self._msg_count)}
+        ]
 
     def _ensure_started(self, frame: _ToolFrame) -> list[dict[str, Any]]:
         if frame.started or frame.id is None or frame.name is None:
@@ -164,19 +170,19 @@ class AguiEncoder:
                 self._message_open = True
                 start: dict[str, Any] = {
                     "type": "TEXT_MESSAGE_START",
-                    "messageId": _message_id(self._msg_count),
+                    "messageId": _message_id(self._run_id, self._msg_count),
                     "role": "assistant",
                 }
                 content: dict[str, Any] = {
                     "type": "TEXT_MESSAGE_CONTENT",
-                    "messageId": _message_id(self._msg_count),
+                    "messageId": _message_id(self._run_id, self._msg_count),
                     "delta": text,
                 }
                 return [start, content]
             return [
                 {
                     "type": "TEXT_MESSAGE_CONTENT",
-                    "messageId": _message_id(self._msg_count),
+                    "messageId": _message_id(self._run_id, self._msg_count),
                     "delta": text,
                 }
             ]
@@ -243,10 +249,13 @@ def encode_run(events: Iterable[RunEvent], *, thread_id: str) -> list[dict[str, 
     """批量回放入口:按 (step_id, seq) 稳定排序后逐事件编码。
 
     乱序注入安全:输入顺序不影响输出(同键按出现序);这是协议硬约束——
-    SSE 断线重连的游标回放走的也是这条路径。
+    SSE 断线重连的游标回放走的也是这条路径。run_id 取自事件本身(RunEvent
+    全员携带),messageId 以它为命名空间保证跨 run 唯一。
     """
     ordered = sorted(events, key=lambda item: (item.step_id, item.seq))
-    encoder = AguiEncoder(thread_id=thread_id)
+    if not ordered:
+        return []
+    encoder = AguiEncoder(thread_id=thread_id, run_id=ordered[0].run_id)
     out: list[dict[str, Any]] = []
     for event in ordered:
         out.extend(encoder.encode(event))

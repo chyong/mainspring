@@ -80,7 +80,7 @@ class RunChannel:
         self.subscribers: set[asyncio.Queue[tuple[int, dict[str, Any]]]] = set()
         self.task: asyncio.Task[Any] | None = None  # spawn 认领时回填
         self.task_exception: BaseException | None = None
-        self._encoder = AguiEncoder(thread_id=self.thread_id)
+        self._encoder = AguiEncoder(thread_id=self.thread_id, run_id=self.run_id)
         self._appeared = asyncio.Event()
 
     @property

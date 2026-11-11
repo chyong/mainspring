@@ -17,8 +17,8 @@ from mainspring_server.agui import AguiEncoder, encode_run
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _ev(step: int, seq: int, kind: str, **payload: Any) -> RunEvent:
-    return RunEvent(run_id="r1", step_id=step, seq=seq, type=kind, payload=payload)  # type: ignore[arg-type]
+def _ev(step: int, seq: int, kind: str, run_id: str = "r1", **payload: Any) -> RunEvent:
+    return RunEvent(run_id=run_id, step_id=step, seq=seq, type=kind, payload=payload)  # type: ignore[arg-type]
 
 
 def _types(events: list[dict[str, Any]]) -> list[str]:
@@ -38,10 +38,10 @@ def test_snapshot_lifecycle_and_text_stream() -> None:
     ]
     assert encode_run(events, thread_id="th1") == [
         {"type": "RUN_STARTED", "threadId": "th1", "runId": "r1", "protocolVersion": "1.0"},
-        {"type": "TEXT_MESSAGE_START", "messageId": "msg-1", "role": "assistant"},
-        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "msg-1", "delta": "第"},
-        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "msg-1", "delta": "一"},
-        {"type": "TEXT_MESSAGE_END", "messageId": "msg-1"},
+        {"type": "TEXT_MESSAGE_START", "messageId": "r1-msg-1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "r1-msg-1", "delta": "第"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "r1-msg-1", "delta": "一"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "r1-msg-1"},
         {
             "type": "RUN_FINISHED",
             "threadId": "th1",
@@ -184,7 +184,7 @@ def test_snapshot_audit_only_events_map_to_empty() -> None:
 
 
 def test_unmapped_event_type_fails_closed() -> None:
-    encoder = AguiEncoder(thread_id="th")
+    encoder = AguiEncoder(thread_id="th", run_id="r1")
     event = _ev(1, 0, "hook", hook_name="h", verdict="allow")
     del event  # 占位:直接构造未覆盖类型需绕过 Literal,用 monkeypatch 注入
     import mainspring_server.agui as agui
@@ -231,11 +231,34 @@ def test_out_of_order_input_is_stably_sorted() -> None:
 
 def test_encoder_is_reusable_across_messages() -> None:
     """messageId 确定性序号:跨步多消息单调递增,框架不串。"""
-    encoder = AguiEncoder(thread_id="th")
+    encoder = AguiEncoder(thread_id="th", run_id="r1")
     first = encoder.encode(_ev(1, 0, "llm_delta", delta={"type": "text", "text": "一"}))
     encoder.encode(_ev(1, 1, "llm_delta", delta={"type": "finish", "finish_reason": "stop"}))
     second = encoder.encode(_ev(2, 0, "llm_delta", delta={"type": "text", "text": "二"}))
-    assert first[0]["messageId"] == "msg-1" and second[0]["messageId"] == "msg-2"
+    assert first[0]["messageId"] == "r1-msg-1" and second[0]["messageId"] == "r1-msg-2"
+
+
+def test_message_ids_unique_across_runs() -> None:
+    """回归:两次交互各自从 msg-1 起计,前端按 id 匹配会把第二轮 delta 追加进
+    第一轮气泡(实测 bug)。messageId 以 run_id 为命名空间,跨 run 必不撞。"""
+    first = encode_run(
+        [
+            _ev(1, 0, "llm_delta", run_id="run-a", delta={"type": "text", "text": "第一次回答"}),
+            _ev(1, 1, "run_finished", run_id="run-a", finish_reason="stop"),
+        ],
+        thread_id="th",
+    )
+    second = encode_run(
+        [
+            _ev(1, 0, "llm_delta", run_id="run-b", delta={"type": "text", "text": "第二次回答"}),
+            _ev(1, 1, "run_finished", run_id="run-b", finish_reason="stop"),
+        ],
+        thread_id="th",  # 同会话 thread:两次交互的常态
+    )
+    first_ids = {e["messageId"] for e in first if "messageId" in e}
+    second_ids = {e["messageId"] for e in second if "messageId" in e}
+    assert first_ids == {"run-a-msg-1"} and second_ids == {"run-b-msg-1"}
+    assert first_ids.isdisjoint(second_ids)
 
 
 # ------------------------------------------------------------ mypy shim 守卫

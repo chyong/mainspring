@@ -101,6 +101,44 @@ describe("审批交互:录制回放(挂起 → 裁决 → 继续)", () => {
     expect(assistants.at(-1)?.text).toBe("好的,第二次写入已按你的意见跳过。");
   });
 
+  it("两次交互各自独立气泡:第二轮 delta 不得追加进第一轮回答(实测 bug 回归)", () => {
+    // 服务端已用 run_id 给 messageId 加命名空间(run-a-msg-1 / run-b-msg-1);
+    // 此用例锁定前端契约:CONTENT 只命中同 id 条目,跨 id 绝不串气泡。
+    const runA: AguiEvent[] = [
+      { type: "RUN_STARTED", threadId: "t", runId: "run-a", protocolVersion: "1.0" },
+      { type: "TEXT_MESSAGE_START", messageId: "run-a-msg-1", role: "assistant" },
+      { type: "TEXT_MESSAGE_CONTENT", messageId: "run-a-msg-1", delta: "第一次回答" },
+      { type: "TEXT_MESSAGE_END", messageId: "run-a-msg-1" },
+      { type: "RUN_FINISHED", threadId: "t", runId: "run-a", result: "stop", usage: null },
+    ];
+    const runB: AguiEvent[] = [
+      { type: "RUN_STARTED", threadId: "t", runId: "run-b", protocolVersion: "1.0" },
+      { type: "TEXT_MESSAGE_START", messageId: "run-b-msg-1", role: "assistant" },
+      { type: "TEXT_MESSAGE_CONTENT", messageId: "run-b-msg-1", delta: "第二次回答" },
+      { type: "TEXT_MESSAGE_END", messageId: "run-b-msg-1" },
+      { type: "RUN_FINISHED", threadId: "t", runId: "run-b", result: "stop", usage: null },
+    ];
+    const items = itemsFromEvents([...runA, ...runB]);
+    const assistants = items.filter(
+      (item): item is Extract<ChatItem, { kind: "assistant" }> => item.kind === "assistant",
+    );
+    expect(assistants.map((item) => item.id)).toEqual(["run-a-msg-1", "run-b-msg-1"]);
+    expect(assistants.map((item) => item.text)).toEqual(["第一次回答", "第二次回答"]);
+  });
+
+  it("未知 messageId 的 CONTENT 是 no-op:不创建条目、不污染既有气泡", () => {
+    const items = itemsFromEvents([
+      { type: "TEXT_MESSAGE_START", messageId: "m-1", role: "assistant" },
+      { type: "TEXT_MESSAGE_CONTENT", messageId: "m-1", delta: "hello" },
+      { type: "TEXT_MESSAGE_CONTENT", messageId: "m-ghost", delta: "不应出现" },
+    ]);
+    const assistants = items.filter(
+      (item): item is Extract<ChatItem, { kind: "assistant" }> => item.kind === "assistant",
+    );
+    expect(assistants).toHaveLength(1);
+    expect(assistants[0]?.text).toBe("hello");
+  });
+
   it("审批卡片渲染:待裁决按钮可用,裁决后锁定,过期态样式可辨", () => {
     const pendingCard: Extract<ChatItem, { kind: "approval" }> = {
       kind: "approval",
