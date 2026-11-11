@@ -4,6 +4,8 @@
 
     存储层(backend.py)   MemoryScope / MemoryRecord / MemoryBackend Protocol /
                           InMemoryBackend / SqliteBackend
+    语义检索(semantic.py) SemanticBackend:任意 MemoryBackend 的向量召回装饰器
+                          (⑫,Embedder 由宿主注入,零依赖默认不绑架)
     召回装配(recall.py)  MemoryRecall:core SystemFragmentSource 的记忆领域包装
                           (T7-2 正名,原 MemorySkill),resolve 时检索注入 system
                           常量区(享受 keep_system 永不压缩)
@@ -19,14 +21,17 @@ from .backend import (
     SqliteBackend,
 )
 from .recall import MemoryRecall
+from .semantic import Embedder, SemanticBackend
 from .tools import build_memory_tools
 
 __all__ = [
+    "Embedder",
     "InMemoryBackend",
     "MemoryBackend",
     "MemoryRecall",
     "MemoryRecord",
     "MemoryScope",
+    "SemanticBackend",
     "SqliteBackend",
     "build_memory_tools",
 ]
