@@ -53,6 +53,8 @@ EXPECTED_TOOLS = [
     "edit_file",
     "glob",
     "grep",
+    "web_search",  # T15-⑥ web 工具包:出网通道(搜索 / 抓取)
+    "web_fetch",
     "bash",
     "todo_add",
     "todo_update",

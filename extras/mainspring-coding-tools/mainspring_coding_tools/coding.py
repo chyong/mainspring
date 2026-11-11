@@ -49,6 +49,7 @@ from .persona import CODING_PERSONA, PERSONA_NAME, PERSONA_VERSION
 from .safety import SafetyPolicy
 from .search import build_search_tools
 from .shell import CommandEngine, CommandPolicy, build_shell_tools
+from .web import build_web_tools
 
 __all__ = [
     "CODING_AGENT_NAME",
@@ -266,6 +267,7 @@ def build_coding_tools(
     return [
         *build_file_tools(policy),
         *build_search_tools(policy),
+        *build_web_tools(),
         *build_shell_tools(policy, engine=engine, command_policy=command_policy),
         *build_todo_tools(),
     ]

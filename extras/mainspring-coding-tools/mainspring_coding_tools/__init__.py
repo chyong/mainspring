@@ -9,6 +9,7 @@ core 零改动,外挂可整体卸载;与既有 extras 同规格(workspace 成员
 
     files.py    读 / 写工具:read_file、write_file、edit_file(T10-2 / T10-3)
     search.py   只读检索:glob、grep(T10-2)
+    web.py      出网工具:web_search、web_fetch(stdlib urllib + SSRF 防线,T15-⑥)
     shell.py    命令执行:bash,沙箱引擎经装配层注入(T10-4)
     coding.py   todo 任务清单工具 + 编码 Agent 装配工厂(T10-5 / T10-7)
     safety.py   SafetyPolicy:项目根白名单 / 危险命令表 / 审批默认值(T10-6)
@@ -79,6 +80,7 @@ from .safety import (
 )
 from .search import build_search_tools
 from .shell import CommandEngine, CommandPolicy, LocalEngine, build_shell_tools, run_command
+from .web import build_web_tools, web_fetch_payload, web_search_payload
 
 __all__ = [
     "CODING_AGENT_NAME",
@@ -113,6 +115,7 @@ __all__ = [
     "build_search_tools",
     "build_shell_tools",
     "build_todo_tools",
+    "build_web_tools",
     "build_write_tools",
     "check_command",
     "default_run_config",
@@ -120,6 +123,8 @@ __all__ = [
     "render_event",
     "render_pending",
     "run_command",
+    "web_fetch_payload",
+    "web_search_payload",
 ]
 
 
