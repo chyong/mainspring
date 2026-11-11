@@ -3,14 +3,20 @@
 两条硬验收线:DDG 结果页解析(含重定向 uddg 还原)与 SSRF 防线(私网 /
 回环 / 链路本地一律在 urlopen 之前拒绝——防线在解析层,不在 HTTP 层)。
 网络出口经 monkeypatch urlopen / getaddrinfo 替换,CI 无网可跑。
+T15-⑪ REST 重试:瞬时故障(网络异常 / 5xx / 429)抛 ToolRetryError,
+配合幂等声明由 core 执行管道按 RetryPolicy 退避重试;4xx 永久故障不重试。
 """
 
 from __future__ import annotations
 
+import importlib
 import socket
+import urllib.error
 from typing import Any
 
 import pytest
+from mainspring.errors import ToolRetryError
+from mainspring.types import ToolCall
 from mainspring_coding_tools import (
     SafetyPolicy,
     build_coding_tools,
@@ -163,3 +169,95 @@ def test_web_tools_registered_in_coding_toolset(tmp_path: Any) -> None:
     assert "web_search" in names and "web_fetch" in names
     tools = build_web_tools()
     assert [item.spec.name for item in tools] == ["web_search", "web_fetch"]
+
+
+# ---------------------------------------------------------------- ⑪ REST 重试
+
+
+def _urlopen_raises(monkeypatch: pytest.MonkeyPatch, exc: Exception) -> dict[str, int]:
+    """urlopen 替身:每次调用抛预置异常,返回调用计数。"""
+    calls = {"n": 0}
+
+    def handler(request: Any, timeout: float = 0.0) -> _FakeResponse:
+        calls["n"] += 1
+        raise exc
+
+    monkeypatch.setattr("urllib.request.urlopen", handler)
+    return calls
+
+
+def test_transient_network_failure_raises_retry_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """网络异常(URLError)是瞬时故障:抛 ToolRetryError,交幂等管道重试。"""
+    calls = _urlopen_raises(monkeypatch, urllib.error.URLError("connection reset"))
+    with pytest.raises(ToolRetryError, match="瞬时故障"):
+        web_search_payload(query="x")
+    assert calls["n"] == 1  # payload 层只分类不重试,重试是 core 执行管道的职责
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+def test_retryable_http_status_raises_retry_error(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """5xx / 429 是瞬时故障:值得按 RetryPolicy 退避重来。"""
+    _urlopen_raises(
+        monkeypatch,
+        urllib.error.HTTPError("https://html.duckduckgo.com/html/", status, "err", None, None),
+    )
+    with pytest.raises(ToolRetryError, match=f"HTTP {status}"):
+        web_search_payload(query="x")
+
+
+def test_permanent_http_status_not_retryable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """404 等 4xx 是永久故障:折算 ValueError,不浪费重试。"""
+    calls = _urlopen_raises(
+        monkeypatch,
+        urllib.error.HTTPError("https://html.duckduckgo.com/html/", 404, "nope", None, None),
+    )
+    with pytest.raises(ValueError, match="HTTP 404"):
+        web_search_payload(query="x")
+    assert calls["n"] == 1
+
+
+async def test_tool_execute_retries_transient_then_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """端到端:幂等声明下 core 执行管道真重试——前两次瞬时失败,第三次成功。"""
+    attempts = {"n": 0}
+
+    def flaky(request: Any, timeout: float = 0.0) -> _FakeResponse:
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            raise urllib.error.URLError("conn reset")
+        return _FakeResponse(_DDG_HTML.encode("utf-8"))
+
+    monkeypatch.setattr("urllib.request.urlopen", flaky)
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    # mainspring.tool 属性被包内同名 tool 函数遮蔽,这里要的是模块本体
+    core_tool = importlib.import_module("mainspring.tool")
+    monkeypatch.setattr(core_tool.asyncio, "sleep", fake_sleep)  # 退避不真等
+
+    tool = build_web_tools()[0]
+    assert tool.spec.idempotent is True
+    result = await tool.execute(ToolCall(id="c1", name="web_search", arguments='{"query": "x"}'))
+    assert result.is_error is False
+    assert attempts["n"] == 3  # RetryPolicy 默认 max_attempts=3
+    assert len(sleeps) == 2  # 两次退避间隔
+    assert "Example A" in result.content
+
+
+async def test_permanent_failure_fills_error_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """端到端:永久故障(404)一次即回填 is_error,不触发退避重试。"""
+    calls = _urlopen_raises(
+        monkeypatch,
+        urllib.error.HTTPError("https://html.duckduckgo.com/html/", 404, "nope", None, None),
+    )
+    tool = build_web_tools()[0]
+    result = await tool.execute(ToolCall(id="c1", name="web_search", arguments='{"query": "x"}'))
+    assert result.is_error is True
+    assert calls["n"] == 1  # 未重试

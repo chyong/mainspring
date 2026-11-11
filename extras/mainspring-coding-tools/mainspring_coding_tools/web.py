@@ -15,8 +15,11 @@
 - **输出结构化**:与文件工具同口径走 ``base_payload``;搜索结果剥成
   title / url / snippet,fetch 剥 script/style 后的纯文本带 truncated 标志,
   超大响应(>4MB)硬顶截断。
-- 错误路径(私网地址 / DNS 失败 / 网络异常)一律 ValueError,由 core 工具执行
-  管道收口成 ``is_error=True`` 的 ToolResult,不向 run 抛异常。
+- 错误路径分两类(⑪ REST 重试):瞬时故障(网络异常 / 超时 / 5xx / 429)抛
+  ``ToolRetryError``——两工具是只读 GET,声明 ``idempotent=True`` 后由 core 工具
+  执行管道按 RetryPolicy 指数退避重试(默认 3 次);永久故障(4xx、SSRF 拒绝、
+  参数非法)仍抛 ValueError,由 core 收口成 ``is_error=True`` 的 ToolResult,
+  不向 run 抛异常,也不浪费重试。
 
 用法示例::
 
@@ -37,6 +40,7 @@ import urllib.request
 from html.parser import HTMLParser
 from typing import Any
 
+from mainspring.errors import ToolRetryError
 from mainspring.tool import Tool, tool
 
 from .payload import base_payload
@@ -54,6 +58,9 @@ DEFAULT_FETCH_MAX_CHARS = 20_000
 _FETCH_TIMEOUT_S = 15.0
 _FETCH_MAX_BYTES = 4 * 1024 * 1024  # 响应体硬顶:防超大响应吃满内存
 _USER_AGENT = "mainspring-agent/0.1 (web-tools)"
+
+# 瞬时 HTTP 状态(⑪):值得按 RetryPolicy 退避重试;其余 4xx 是永久故障,不重试
+_RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 
 # DuckDuckGo HTML 版端点:无 key、返回稳定的服务端渲染结果页(⑥ 选型依据)
 _SEARCH_ENDPOINT = "https://html.duckduckgo.com/html/"
@@ -236,15 +243,37 @@ def web_fetch_payload(*, url: str, max_chars: int = DEFAULT_FETCH_MAX_CHARS) -> 
     )
 
 
+def _request_failure(exc: Exception) -> Exception:
+    """网络异常分类(⑪):瞬时故障抛 ToolRetryError,永久故障折算 ValueError。
+
+    HTTPError 是 URLError 子类,必须先捕:5xx / 429 是瞬时的值得重来,4xx
+    (403 / 404 …)重试也不会好,归 ValueError。网络层异常(URLError 包着的
+    socket 错误 / 超时 / 连接中断)统一视为瞬时——DNS 硬失败多试两次也无害,
+    不做更细的错误形状猜测,重试资格只按这层显式分类。
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code in _RETRYABLE_STATUS:
+            raise ToolRetryError(f"HTTP {exc.code},瞬时故障,值得重试") from exc
+        raise ValueError(f"请求失败:HTTP {exc.code}") from exc
+    raise ToolRetryError(f"请求失败(瞬时故障):{exc}") from exc
+
+
 def _urlopen_text(request: urllib.request.Request) -> str:
-    """发请求读响应体(文本);网络异常统一折算 ValueError 给工具管道收口。"""
+    """发请求读响应体(文本);异常按瞬时 / 永久分类后交工具管道处置。"""
     try:
         with urllib.request.urlopen(request, timeout=_FETCH_TIMEOUT_S) as response:
             body = response.read(_FETCH_MAX_BYTES)  # urllib 无类型桩,read 返回 Any
             text: str = body.decode("utf-8", errors="replace")
             return text
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        raise ValueError(f"请求失败:{exc}") from exc
+    except (
+        urllib.error.HTTPError,
+        urllib.error.URLError,
+        TimeoutError,
+        ConnectionError,
+        OSError,
+    ) as exc:
+        _request_failure(exc)
+        raise  # 不可达:_request_failure 必抛,类型检查器安抚
 
 
 def _urlopen_full(request: urllib.request.Request) -> tuple[str, str, str]:
@@ -255,8 +284,15 @@ def _urlopen_full(request: urllib.request.Request) -> tuple[str, str, str]:
             raw = response.read(_FETCH_MAX_BYTES)
             final_url = response.geturl()
             content_type = headers.get("Content-Type", "")
-    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-        raise ValueError(f"请求失败:{exc}") from exc
+    except (
+        urllib.error.HTTPError,
+        urllib.error.URLError,
+        TimeoutError,
+        ConnectionError,
+        OSError,
+    ) as exc:
+        _request_failure(exc)
+        raise  # 不可达:_request_failure 必抛,类型检查器安抚
     charset = "utf-8"
     match = re.search(r"charset=([\w-]+)", content_type)
     if match:
@@ -297,6 +333,7 @@ def build_web_tools() -> list[Tool]:
             ),
             strict=True,
             timeout=30.0,
+            idempotent=True,  # 只读 GET:瞬时故障按 RetryPolicy 退避重试(⑪)
         ),
         tool(
             web_fetch,
@@ -307,5 +344,6 @@ def build_web_tools() -> list[Tool]:
             ),
             strict=True,
             timeout=30.0,
+            idempotent=True,  # 只读 GET:瞬时故障按 RetryPolicy 退避重试(⑪)
         ),
     ]
