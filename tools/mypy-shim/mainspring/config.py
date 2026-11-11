@@ -24,6 +24,9 @@ from core.config import (
     build_model as build_model,
 )
 from core.config import (
+    build_run_config as build_run_config,
+)
+from core.config import (
     build_runner as build_runner,
 )
 from core.config import (
@@ -43,6 +46,7 @@ __all__ = [
     "SessionConfig",
     "build_agent",
     "build_model",
+    "build_run_config",
     "build_runner",
     "build_sink",
     "build_store",

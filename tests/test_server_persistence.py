@@ -198,6 +198,57 @@ async def test_build_persistent_runner_wires_sqlite_checkpoint(tmp_path: Path) -
     assert build_persistent_runner(memory_config).checkpoint is not None  # 内核内存默认档
 
 
+# ------------------------------------------------- ④:压缩与预算默认开启
+
+
+async def test_general_agent_enables_context_compression_by_default(
+    tmp_path: Path,
+) -> None:
+    """T15-④ yaml `agent.context` 段缺省 = 压缩默认开(阈值 0.8);显式 false 才关。"""
+    from mainspring.config import AgentConfig, ContextSection
+
+    base = MainspringConfig(model=ModelConfig(provider="openai", model="test-model"))
+    agent, _previewer = build_general_agent(
+        base, policy=SafetyPolicy(tmp_path), model=TestModel([])
+    )
+    assert agent.context_policy is not None
+    assert agent.context_policy.compact_threshold == 0.8
+
+    explicit_off = MainspringConfig(
+        model=ModelConfig(provider="openai", model="test-model"),
+        agent=AgentConfig(context=ContextSection(enabled=False)),
+    )
+    agent_off, _ = build_general_agent(
+        explicit_off, policy=SafetyPolicy(tmp_path), model=TestModel([])
+    )
+    assert agent_off.context_policy is None
+
+
+async def test_run_budget_defaults_on_and_yaml_overrides() -> None:
+    """T15-④ 运行预算默认档(24 轮 / 120k tokens);yaml 显式给预算则完整按 yaml。"""
+    from mainspring.config import RunSection
+    from mainspring.types import RunConfig
+    from mainspring_server.__main__ import build_run_budget
+
+    default = build_run_budget(
+        MainspringConfig(model=ModelConfig(provider="openai", model="test-model"))
+    )
+    assert isinstance(default, RunConfig)
+    assert default.max_turns == 24
+    assert default.token_budget == 120_000
+
+    explicit = build_run_budget(
+        MainspringConfig(
+            model=ModelConfig(provider="openai", model="test-model"),
+            run=RunSection(max_turns=5, token_budget=1000, wall_clock="90s"),
+        )
+    )
+    assert isinstance(explicit, RunConfig)
+    assert explicit.max_turns == 5
+    assert explicit.token_budget == 1000
+    assert explicit.wall_clock is not None and explicit.wall_clock.total_seconds() == 90.0
+
+
 # --------------------------------------------------------- ③c:bash 引擎平台选型
 
 

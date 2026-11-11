@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from mainspring.agent import Agent, StaticSkill
+from mainspring.context import ContextPolicy
 from mainspring.model import ChatModel
 from mainspring.tool import Tool, tool
 from mainspring.types import HookVerdict, RunConfig, RunContext, ToolCall, ToolResult
@@ -277,6 +278,7 @@ def build_coding_agent(
     *,
     instructions: str = DEFAULT_INSTRUCTIONS,
     max_turns: int = DEFAULT_MAX_TURNS,
+    context_policy: ContextPolicy | None = None,
 ) -> Agent:
     """CLI(T10-8)与 server(T11-1 起)唯一的编码 Agent 装配入口,core 零改动。
 
@@ -288,6 +290,9 @@ def build_coding_agent(
        与文本两阶段护栏,走 core 既有注册位;
     3. 预算默认档位落在 ``Agent.max_turns``,显式运行预算由 ``default_run_config()``
        提供——声明位与运行位分开,不互相覆盖。
+
+    ``context_policy`` 是上下文压缩的声明位(T3-7):None = 不压缩(既有行为不变);
+    装配层要默认开启压缩时传 ``ContextPolicy()``,不必绕过本工厂手改 Agent。
     """
     hooks, guardrails = policy.build_controls()
     return Agent(
@@ -299,6 +304,7 @@ def build_coding_agent(
         hooks=hooks,
         guardrails=guardrails,
         max_turns=max_turns,
+        context_policy=context_policy,
     )
 
 

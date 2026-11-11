@@ -27,9 +27,11 @@ from mainspring.config import (
     MainspringConfig,
     build_agent,
     build_model,
+    build_run_config,
     build_runner,
     load_config_file,
 )
+from mainspring.context import ContextPolicy
 from mainspring.model import ChatModel
 from mainspring_coding_tools import CommandPolicy, SafetyPolicy, preview_diff_payload
 from mainspring_sandbox import SubprocessEngine
@@ -81,6 +83,22 @@ def build_command_engine() -> Any:
     return engine
 
 
+def build_run_budget(config: MainspringConfig) -> Any:
+    """每次 run 的运行预算(T15-④):yaml run 段显式给了预算才按 yaml,否则默认档。
+
+    ADR-004 说 yaml 表达预算,但通用智能体的默认态是「开着」而不是「没配就没兜底」:
+    run 段整体缺省(或 max_turns / token_budget 均未写)→ 落 coding 工具的
+    ``default_run_config()``(max_turns=24, token_budget=120k);yaml 只要显式
+    写了任一预算字段,就完整走 ``build_run_config``——部分字段缺省回 RunConfig()
+    的内置缺省,不与默认档混拼。
+    """
+    if config.run.max_turns is None and config.run.token_budget is None:
+        from mainspring_coding_tools import default_run_config
+
+        return default_run_config()
+    return build_run_config(config.run)
+
+
 def build_general_agent(
     config: MainspringConfig,
     *,
@@ -94,11 +112,17 @@ def build_general_agent(
     就在这里挂上**)与文本两阶段护栏、预算档位进声明位。返回 ``(agent, previewer)``,
     previewer 渲染审批 diff 预览(T10-3)。``model`` 是测试注入位(None = 按配置
     构造真实模型);引擎由 ``mainspring-sandbox`` 提供(声明依赖,缺失即 import 失败,
-    不静默降级到 LocalEngine)。
+    不静默降级到 LocalEngine)。**上下文压缩默认开启(T15-④)**:yaml `agent.context`
+    段缺省 = 默认 ContextPolicy(阈值 0.8);显式 `enabled: false` 才关。
     """
     from mainspring_coding_tools import build_coding_agent, build_coding_tools
 
     engine = build_command_engine()
+    context_policy = (
+        config.agent.context.to_policy()
+        if config.agent.context is not None
+        else ContextPolicy()  # 缺省即默认开启;yaml enabled:false 时 to_policy() 返回 None
+    )
     tools = build_coding_tools(
         policy,
         engine=engine,
@@ -111,6 +135,7 @@ def build_general_agent(
         policy,
         instructions=config.agent.instructions,
         max_turns=config.agent.max_turns,
+        context_policy=context_policy,
     )
     return agent, lambda call: preview_diff_payload(policy, call)
 
@@ -184,6 +209,7 @@ def main() -> None:
         previewer=previewer,
         auth_token=args.auth_token,
         static_dir=args.web_dist,
+        run_config=build_run_budget(config),  # T15-④:运行预算默认开启,yaml 可覆盖
     )
     uvicorn.run(app, host=args.host, port=args.port)
 
