@@ -107,11 +107,18 @@ files = ["core", "apps/mainspring-server", "extras/mainspring-coding-tools"]
 # extras/mainspring-memory:T12-5 server 装配面 import 它,同因 dynamic finder 无法
 # 静态解析;路径只用于解析,下钻被 skip(extras 非 repo-strict 干净,M8 已知),
 # 调用面退为 Any——签名真值由外挂自身测试守护,不进本仓 strict 面。
-mypy_path = ["tools/mypy-shim", ".", "extras/mainspring-memory"]
+mypy_path = ["tools/mypy-shim", ".", "extras/mainspring-memory", "extras/mainspring-sandbox"]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
 module = "mainspring_memory.*"
+follow_imports = "skip"
+
+# extras/mainspring-sandbox:M15 dev 装配入口(SubprocessEngine 注入)import 它,
+# 同 mainspring_memory 口径——非 repo-strict 干净,调用面退为 Any,
+# 签名真值由外挂自身测试守护。
+[[tool.mypy.overrides]]
+module = "mainspring_sandbox.*"
 follow_imports = "skip"
 
 [tool.pytest.ini_options]

@@ -10,6 +10,7 @@ dependencies = [
     "mainspring",
     "mainspring-coding-tools",
     "mainspring-session-sqlite",
+    "mainspring-sandbox",
     "fastapi>=0.160,<0.170",
     "uvicorn>=0.30,<1",
 ]
@@ -18,6 +19,7 @@ dependencies = [
 mainspring = { workspace = true }
 mainspring-coding-tools = { workspace = true }
 mainspring-session-sqlite = { workspace = true }
+mainspring-sandbox = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8,<2"]

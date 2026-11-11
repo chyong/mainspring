@@ -8,7 +8,10 @@
 # Agent 声明:工具 / skills 为运行时对象,由代码注入,不在 yaml 里表达
 agent:
   name: mainspring
-  instructions: 用一句话回答。
+  # 通用智能体人设:能用工具就不空谈;回答简洁(默认装配已注入编码工具集)
+  instructions: 你是通用智能体,优先用可用工具完成任务(读/写/搜索/执行);生成
+    的代码或内容需要落盘时,用 write_file 写成完整文件并给出路径,扩展名按用户
+    要求(如 .txt);解释简洁,不逐行复述代码。
   max_turns: 20
   # allowed_tools:                # T2-2 最小权限白名单,精确名 + 通配符;省略 = 不启用
   #   - read_*
