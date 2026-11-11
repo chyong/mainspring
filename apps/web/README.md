@@ -26,6 +26,11 @@ server 地址可用 `MAINTSPRING_SERVER_URL` 环境变量覆盖;鉴权见仓库 
 - `src/App.tsx` — 聊天页:侧栏(会话列表/新建/恢复/删除)+ 发送 / 流式气泡 / 工具条目 /
   审批卡片 / todo 面板 / 用量徽标。
 - `src/SessionSidebar.tsx`、`src/TodoPanel.tsx` — T12-4 侧栏与三态面板。
+- `src/index.css` — Tailwind v4 + shadcn/ui 设计令牌(light);`components.json`
+  是 shadcn CLI 配置,后续 `npx shadcn@latest add <name>` 直接把组件源码生成到
+  `src/components/ui/`;`@/` 别名由 `vite.config.ts` 与 `tsconfig.json` 同步声明。
+- `src/components/ui/*` — shadcn 组件源码(button / badge / input / textarea /
+  card / alert / switch),业务组件只做组合,不再写散装样式。
 - `scripts/record_*.py` — fixture 录制(TestModel 驱动真工具实跑,经 server 路径采集),
   `src/testdata/*.json` 为录制产物,vitest 回放做结构回归。
 
@@ -35,3 +40,6 @@ server 地址可用 `MAINTSPRING_SERVER_URL` 环境变量覆盖;鉴权见仓库 
 - 依赖装在本目录 `package-lock.json`,不进 Python workspace。
 - 会话恢复走「快照而非重放」:经 GET /sessions/{id}/history 的持久化投影重建条目,
   不重放事件流(重放会再执行工具,副作用风险设计层面禁死)。
+- **结构回归锚点**:`bubble` / `tool-card done` / `diff-line diff-add` /
+  `sidebar-item active` 等旧语义 class 一律保留——vitest 的 SSR 断言锁的是结构,
+  换视觉时只改 Tailwind 类与组件,不要顺手删这些类名。

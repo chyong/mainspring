@@ -1,5 +1,5 @@
 /**
- * 产品动线装配(T12-1 骨架 + T12-4 侧栏 / todo / 用量)。
+ * 产品动线装配(T12-1 骨架 + T12-4 侧栏 / todo / 用量;T16 视觉层换 shadcn/ui)。
  *
  * 布局:左侧会话侧栏 + 右侧聊天主区;todo 面板挂在主区顶部(有清单才出现),
  * 用量显示在头部(最近一次 RUN_FINISHED,口径 = 内核 budget_tokens)。
@@ -7,9 +7,33 @@
  * 会话口径:发送时无活跃会话则先自动创建(POST /runs 对未知 session_id
  * 显式 404,server 不做隐式建会话);恢复走历史快照(restore → itemsFromHistory),
  * 整批替换条目,运行中锁操作与审批卡片同口径。
+ *
+ * 视觉层:布局 / 令牌 / 组件全部走 Tailwind v4 + shadcn/ui(src/components/ui)。
+ * 旧语义 class(bubble / chat-state / attach-chip 等)保留作结构回归锚点,
+ * 不是样式来源——vitest 的 SSR 断言锁的是结构,不是像素。
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Bot,
+  Coins,
+  Globe,
+  KeyRound,
+  Loader2,
+  Paperclip,
+  Send,
+  Sparkles,
+  Square,
+  X,
+} from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import { ApprovalCard } from "./ApprovalCard";
 import { SessionSidebar } from "./SessionSidebar";
 import { TodoPanel } from "./TodoPanel";
@@ -135,7 +159,7 @@ export default function App() {
   }, [draft, pendingFiles, busy, activeId, send, refreshSessions, showNotice, webEnabled]);
 
   return (
-    <div className="shell">
+    <div className="shell flex h-dvh w-full overflow-hidden bg-background">
       <SessionSidebar
         sessions={sessions}
         activeId={activeId}
@@ -144,137 +168,222 @@ export default function App() {
         onCreate={newSession}
         onDelete={removeSession}
       />
-      <div className="chat">
-        <header className="chat-header">
-          <span className="chat-title">mainspring</span>
-          <TokenInput />
-          <UsageBadge usage={usage} />
-          <span className={`chat-state chat-state-${runState}`}>
-            {runState === "running" ? "运行中" : "空闲"}
-          </span>
+      <main className="chat flex min-w-0 flex-1 flex-col">
+        <header className="chat-header flex h-14 shrink-0 items-center gap-3 border-b bg-card/80 px-5 backdrop-blur-sm">
+          <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm">
+            <Bot className="size-4" />
+          </div>
+          <div className="flex flex-col leading-tight">
+            <span className="chat-title text-sm font-semibold tracking-tight">mainspring</span>
+            <span className="text-[10px] text-muted-foreground">Agent 工作台</span>
+          </div>
+          <Badge variant="outline" className="ml-1 hidden font-code text-[10px] sm:inline-flex">
+            AG-UI 1.0
+          </Badge>
+          <div className="ml-auto flex items-center gap-2">
+            <UsageBadge usage={usage} />
+            <TokenInput />
+            <Badge
+              variant={runState === "running" ? "default" : "secondary"}
+              className={cn("chat-state", `chat-state-${runState}`, "gap-1.5 font-normal")}
+            >
+              <span
+                className={cn(
+                  "size-1.5 rounded-full",
+                  runState === "running"
+                    ? "animate-pulse bg-primary-foreground"
+                    : "bg-muted-foreground",
+                )}
+              />
+              {runState === "running" ? "运行中" : "空闲"}
+            </Badge>
+          </div>
         </header>
+
         {notice !== null && (
-          <div className="chat-notice" role="alert">
-            {notice}
-            <button
+          <Alert variant="destructive" className="chat-notice mx-5 mt-3 py-2">
+            <AlertTriangle className="size-4" />
+            <AlertDescription className="flex-1">{notice}</AlertDescription>
+            <Button
               type="button"
-              className="chat-notice-close"
+              variant="ghost"
+              size="icon"
+              className="chat-notice-close size-6 shrink-0"
               onClick={() => setNotice(null)}
               aria-label="关闭提示"
             >
-              ✕
-            </button>
-          </div>
+              <X className="size-3.5" />
+            </Button>
+          </Alert>
         )}
-        <div className="chat-items" ref={listRef}>
-          {items.map((item, i) => {
-            switch (item.kind) {
-              case "user":
-                return (
-                  <div key={i} className="bubble bubble-user">
-                    {item.text}
-                  </div>
-                );
-              case "assistant":
-                return (
-                  <div
-                    key={i}
-                    className={`bubble bubble-assistant${item.streaming ? " streaming" : ""}`}
-                  >
-                    {item.text}
-                    {item.streaming && <span className="cursor" />}
-                  </div>
-                );
-              case "tool":
-                return <ToolCard key={i} item={item} />;
-              case "approval":
-                return <ApprovalCard key={i} item={item} onResolve={resolve} />;
-              case "error":
-                return (
-                  <div key={i} className="bubble bubble-error">
-                    {item.text}
-                  </div>
-                );
-            }
-          })}
-        </div>
-        <TodoPanel todos={todos} />
-        <footer className="chat-input">
-          {pendingFiles.length > 0 && (
-            <div className="attach-chips">
-              {pendingFiles.map((file, i) => (
-                <span key={`${file.name}-${i}`} className="attach-chip">
-                  {file.name}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPendingFiles((prev) => prev.filter((_, j) => j !== i))
-                    }
-                    aria-label={`移除 ${file.name}`}
-                  >
-                    ✕
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-          <label className="attach-button" title="附加文件(发送时上传到工作区)">
-            附件
-            <input
-              type="file"
-              multiple
-              hidden
-              onChange={(e) => {
-                const picked = Array.from(e.target.files ?? []);
-                if (picked.length > 0) setPendingFiles((prev) => [...prev, ...picked]);
-                e.target.value = ""; // 允许重复选同一个文件
-              }}
-            />
-          </label>
-          <button
-            type="button"
-            className={`web-toggle${webEnabled ? " on" : ""}`}
-            aria-pressed={webEnabled}
-            title={
-              webEnabled
-                ? "联网搜索:开(点击关闭;--no-web 启动时服务端仍会拒绝)"
-                : "联网搜索:关(本次发送不带 web_search / web_fetch)"
-            }
-            onClick={toggleWeb}
-          >
-            {webEnabled ? "联网:开" : "联网:关"}
-          </button>
-          <textarea
-            value={draft}
-            placeholder={
-              activeId === null
-                ? "输入消息(将自动新建会话),Enter 发送,Shift+Enter 换行"
-                : "输入消息,Enter 发送,Shift+Enter 换行"
-            }
-            rows={2}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                submit();
+
+        <div className="chat-items scroll-slim flex-1 overflow-y-auto px-5 py-6" ref={listRef}>
+          <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-4">
+            {items.length === 0 && (
+              <div className="flex flex-1 flex-col items-center justify-center gap-4 py-10 text-center">
+                <div className="flex size-14 items-center justify-center rounded-2xl border bg-card shadow-sm">
+                  <Sparkles className="size-7 text-primary" />
+                </div>
+                <div>
+                  <p className="text-base font-semibold">开始一段新对话</p>
+                  <p className="mt-1 max-w-sm text-sm leading-relaxed text-muted-foreground">
+                    描述任务,mainspring 会调用工具逐步完成,并把每一步过程摊开给你看
+                  </p>
+                </div>
+              </div>
+            )}
+            {items.map((item, i) => {
+              switch (item.kind) {
+                case "user":
+                  return (
+                    <div key={i} className="flex justify-end">
+                      <div className="bubble bubble-user max-w-[78%] rounded-2xl rounded-tr-sm bg-primary px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words text-primary-foreground shadow-sm">
+                        {item.text}
+                      </div>
+                    </div>
+                  );
+                case "assistant":
+                  return (
+                    <div key={i} className="flex items-start gap-2.5">
+                      <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg border bg-card text-primary shadow-sm">
+                        <Bot className="size-4" />
+                      </div>
+                      <div
+                        className={cn(
+                          "bubble bubble-assistant",
+                          item.streaming && "streaming",
+                          "max-w-[78%] rounded-2xl rounded-tl-sm border bg-card px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words shadow-sm",
+                        )}
+                      >
+                        {item.text}
+                        {item.streaming && (
+                          <span className="cursor streaming-caret ml-0.5 inline-block h-[1em] w-0.5 translate-y-0.5 rounded-full bg-primary" />
+                        )}
+                      </div>
+                    </div>
+                  );
+                case "tool":
+                  return <ToolCard key={i} item={item} />;
+                case "approval":
+                  return <ApprovalCard key={i} item={item} onResolve={resolve} />;
+                case "error":
+                  return (
+                    <Alert key={i} variant="destructive" className="bubble bubble-error">
+                      <AlertTriangle className="size-4" />
+                      <AlertDescription>{item.text}</AlertDescription>
+                    </Alert>
+                  );
               }
-            }}
-          />
-          {runState === "running" ? (
-            <button type="button" onClick={stop}>
-              断开
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={submit}
-              disabled={(draft.trim() === "" && pendingFiles.length === 0) || uploading}
-            >
-              {uploading ? "上传中" : "发送"}
-            </button>
-          )}
+            })}
+          </div>
+        </div>
+
+        <TodoPanel todos={todos} />
+
+        <footer className="chat-input shrink-0 border-t bg-card/60 px-5 py-4">
+          <div className="mx-auto w-full max-w-3xl">
+            <div className="overflow-hidden rounded-xl border bg-card shadow-sm transition-shadow focus-within:ring-2 focus-within:ring-ring/25">
+              {pendingFiles.length > 0 && (
+                <div className="attach-chips flex flex-wrap gap-2 border-b bg-muted/30 px-3 py-2.5">
+                  {pendingFiles.map((file, i) => (
+                    <span
+                      key={`${file.name}-${i}`}
+                      className="attach-chip inline-flex items-center gap-1.5 rounded-full border bg-card px-2.5 py-1 text-xs"
+                    >
+                      <Paperclip className="size-3 text-muted-foreground" />
+                      {file.name}
+                      <button
+                        type="button"
+                        className="cursor-pointer text-muted-foreground transition-colors hover:text-destructive"
+                        onClick={() =>
+                          setPendingFiles((prev) => prev.filter((_, j) => j !== i))
+                        }
+                        aria-label={`移除 ${file.name}`}
+                      >
+                        <X className="size-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <Textarea
+                className="min-h-[92px] w-full resize-none rounded-none border-0 bg-transparent px-4 py-3 shadow-none focus-visible:ring-0"
+                value={draft}
+                placeholder={
+                  activeId === null
+                    ? "输入消息(将自动新建会话),Enter 发送,Shift+Enter 换行"
+                    : "输入消息,Enter 发送,Shift+Enter 换行"
+                }
+                rows={2}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    submit();
+                  }
+                }}
+              />
+              <div className="flex flex-wrap items-center gap-2 border-t bg-muted/30 px-2.5 py-2">
+                <label
+                  className="attach-button inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                  title="附加文件(发送时上传到工作区)"
+                >
+                  <Paperclip className="size-3.5" />
+                  附件
+                  <input
+                    type="file"
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                      const picked = Array.from(e.target.files ?? []);
+                      if (picked.length > 0) setPendingFiles((prev) => [...prev, ...picked]);
+                      e.target.value = ""; // 允许重复选同一个文件
+                    }}
+                  />
+                </label>
+                <div className="flex items-center gap-2 rounded-md px-1.5 py-1 text-xs text-muted-foreground">
+                  <Globe className={cn("size-3.5", webEnabled && "text-primary")} />
+                  <span>联网</span>
+                  <Switch
+                    className="web-toggle"
+                    checked={webEnabled}
+                    onCheckedChange={() => toggleWeb()}
+                    aria-label="联网搜索"
+                    title={
+                      webEnabled
+                        ? "联网搜索:开(点击关闭;--no-web 启动时服务端仍会拒绝)"
+                        : "联网搜索:关(本次发送不带 web_search / web_fetch)"
+                    }
+                  />
+                </div>
+                <span className="ml-auto hidden text-[11px] text-muted-foreground sm:block">
+                  Enter 发送 · Shift+Enter 换行
+                </span>
+                {runState === "running" ? (
+                  <Button type="button" size="sm" variant="outline" className="h-8 gap-1.5 px-3" onClick={stop}>
+                    <Square className="size-3 fill-current" />
+                    断开
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-8 gap-1.5 px-3"
+                    onClick={submit}
+                    disabled={(draft.trim() === "" && pendingFiles.length === 0) || uploading}
+                  >
+                    {uploading ? <Loader2 className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
+                    {uploading ? "上传中" : "发送"}
+                  </Button>
+                )}
+              </div>
+            </div>
+            <p className="mt-2 text-center text-[11px] text-muted-foreground">
+              工具调用、审批与用量都来自 AG-UI 事件流 · 令牌仅存本地
+            </p>
+          </div>
         </footer>
-      </div>
+      </main>
     </div>
   );
 }
@@ -283,9 +392,14 @@ export default function App() {
 function UsageBadge({ usage }: { usage: UsageInfo | null }) {
   if (usage === null) return null;
   return (
-    <span className="usage-badge" title="最近一次 run 的用量(内核口径)">
+    <Badge
+      variant="secondary"
+      className="usage-badge gap-1 font-code font-normal"
+      title="最近一次 run 的用量(内核口径)"
+    >
+      <Coins className="size-3" />
       {usage.budget.toLocaleString()} tok
-    </span>
+    </Badge>
   );
 }
 
@@ -296,16 +410,19 @@ function UsageBadge({ usage }: { usage: UsageInfo | null }) {
 function TokenInput() {
   const [value, setValue] = useState<string>(() => getToken() ?? "");
   return (
-    <input
-      type="password"
-      className="token-input"
-      placeholder="Bearer 令牌(可选)"
-      aria-label="Bearer 令牌"
-      value={value}
-      onChange={(e) => {
-        setValue(e.target.value);
-        setToken(e.target.value.trim());
-      }}
-    />
+    <div className="relative hidden md:block">
+      <KeyRound className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+      <Input
+        type="password"
+        className="token-input h-8 w-[170px] pl-8 text-xs"
+        placeholder="Bearer 令牌(可选)"
+        aria-label="Bearer 令牌"
+        value={value}
+        onChange={(e) => {
+          setValue(e.target.value);
+          setToken(e.target.value.trim());
+        }}
+      />
+    </div>
   );
 }

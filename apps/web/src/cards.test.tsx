@@ -187,7 +187,8 @@ describe("审批交互:录制回放(挂起 → 裁决 → 继续)", () => {
     );
     expect(pending).toContain("approval-approve");
     expect(pending).toContain("待裁决");
-    expect(pending).not.toContain("disabled");
+    // shadcn/ui 基础类含 `disabled:` utility,断言改为锁定 disabled 属性本身。
+    expect(pending).not.toContain('disabled=""');
 
     const resolvedCard = { ...pendingCard, resolved: "deny" as const };
     const resolved = renderToString(

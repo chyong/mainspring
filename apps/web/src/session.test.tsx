@@ -297,7 +297,9 @@ describe("侧栏与 todo 面板:SSR 渲染关键面", () => {
     expect(html).toContain("s-abc");
     expect(html).toContain("sidebar-item active");
     expect(html).toContain("9 条");
-    expect(html).not.toContain("disabled");
+    // shadcn/ui 基础类含 `disabled:` utility(出现在 class 里),断言锁的是
+    // 「按钮未被禁用」这个属性,而不是 HTML 里有没有 disabled 这个子串。
+    expect(html).not.toContain('disabled=""');
   });
 
   it("侧栏:运行中锁全部操作按钮;空列表有占位文案", () => {
