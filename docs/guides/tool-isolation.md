@@ -73,6 +73,7 @@ def write_report_unsafe(path: str, text: str) -> str:
 |---|---|---|---|---|---|
 | ① 防误伤 | LLM 误删文件、工具跑飞 | `SubprocessEngine`(默认) | Python audit hook | 全平台 | 已交付,零依赖 |
 | ② 防恶意 | 工具代码主动逃逸 / 提权 | `BwrapEngine` / `SeatbeltEngine` | 内核 namespace / TrustedBSD MAC | Linux / macOS | 命令层已交付,**真机拦截待补** |
+| ② 防恶意(Windows) | 子进程树失控 / fork 炸弹 / 孤儿泄漏 | `WindowsJobEngine` | 内核 Job Object(KILL_ON_JOB_CLOSE) | Windows 10+ | 已交付,本机真机验收 |
 | ③ 任意代码 | 跑 LLM 生成的不可信代码 | `MicroVMEngine`(v2 规划位) | 独立 guest 内核 | 生产 Linux | **不写实现**,见下方 v2 路线 |
 
 默认引擎的检查点在 Python 层,挡得住纯 Python 代码,挡不住 C 扩展 / ctypes 直接走
@@ -91,13 +92,31 @@ def write_report(path: str, text: str) -> str:
 启动命令加了 bwrap / sandbox-exec 前缀。平台缺引擎时**注册期**抛 `UnsupportedEngine`,
 绝不静默降级到更弱的引擎(与 M2 能力标志同一纪律)。
 
+### Windows:Job Object 进程树熔断(attach/release 句柄型引擎)
+
+bwrap / seatbelt 都是 POSIX 阵营;Windows 的 `cmd /c` 只能整串执行,**没有前缀形态**,
+前缀型强隔离引擎在 Windows 上无法落地。`WindowsJobEngine` 换了一条路——不改造启动
+命令,而是改造进程的生命周期约束:
+
+- 命令执行工具 Popen 之后经可选 **`attach(proc)`** 钩子把子进程挂进 Job Object
+  (KILL_ON_JOB_CLOSE + 活动进程数上限 + 进程内存上限,均可配置);
+- 命令生命周期结束(正常退出或超时杀)时统一 **`release(handle)`** 关句柄——
+  树内残留进程被**内核强杀**,「孙进程持有 stdout 导致 `communicate()` 挂死、
+  `taskkill /T` 收不干净」的经典泄漏由内核兜底;
+- ctypes 纯 stdlib 零第三方依赖;Windows 10+ 支持嵌套 job(宿主已在 job 内时
+  assign 仍可用);真失败(如 OpenProcess 被拒)抛 `UnsupportedEngine`,不静默降级。
+
+装配接线:dev server(`python -m mainspring_server`)在 Windows 上自动选 Job 档
+(POSIX 保持 `SubprocessEngine`);编码 CLI `--engine job` 显式选。这是**进程树熔断**
+(失控约束),不是文件系统笼子——Windows 上文件级隔离需要 AppContainer,另算代价。
+
 ### 平台能力矩阵
 
-| 平台 | ① 默认 | ② Bwrap | ② Seatbelt | 说明 |
-|---|---|---|---|---|
-| Windows | 可用 | 不可用 | 不可用 | 无 Linux namespace / TrustedBSD,只能走默认引擎 |
-| Linux | 可用 | 需 `bwrap` + user namespace | 不可用 | CI ubuntu 格具备条件时可补真机验收 |
-| macOS | 可用 | 不可用 | 需 `sandbox-exec` | CI 无 macOS 格,profile `allow` 集合未真机调通 |
+| 平台 | ① 默认 | ② Bwrap | ② Seatbelt | ② Job Object | 说明 |
+|---|---|---|---|---|---|
+| Windows | 可用 | 不可用 | 不可用 | **可用**(dev server 自动选) | 进程树熔断;文件级隔离需 AppContainer,未交付 |
+| Linux | 可用 | 需 `bwrap` + user namespace | 不可用 | 不可用 | CI ubuntu 格具备条件时可补真机验收 |
+| macOS | 可用 | 不可用 | 需 `sandbox-exec` | 不可用 | CI 无 macOS 格,profile `allow` 集合未真机调通 |
 
 ### 策略语义差异(不许静默放宽)
 
@@ -113,6 +132,9 @@ def write_report(path: str, text: str) -> str:
 
 ### 真机验收状态(如实登记)
 
+- **Windows Job Object 真机验收:已交付**(开发机 Windows 实测)。release 后
+  `ping -n 60` 的进程树 5s 内被内核收掉(wait 不超时);run_command 正常路径 /
+  超时路径经 attach 钩子真跑验收(测试文件在 Windows 上整文件真跑,非 Windows skip)。
 - **Linux bwrap 真机拦截:待补**。需 Linux runner 预装 `bwrap` 且 user namespace 可用。
   值得单独跑的理由:mock 只能证明命令拼装正确,证明不了内核真拦住了越权 open/connect
   (M7 的教训是单测形态永远踩不到实跑 bug)。复跑命令:

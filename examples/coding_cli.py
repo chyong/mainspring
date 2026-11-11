@@ -54,7 +54,7 @@ _RESUMABLE = ("running", "pending", "cancelled")
 # coding-tools 自身不 import sandbox(extras independence 红线),引擎实例只能
 # 从这里送进去;传到 bash 工具的引擎决定「能干什么」的隔离档位。
 # sandbox 是可选外挂:延迟到选型时 import,本文件在未装沙箱的环境仍可被引用。
-_ENGINE_NAMES = ("bwrap", "local", "seatbelt", "subprocess")
+_ENGINE_NAMES = ("bwrap", "job", "local", "seatbelt", "subprocess")
 
 # 沙箱引擎的最小环境不继承宿主变量;bash 工具要能找到 python / pytest / git,
 # 因此在装配层显式白名单透传 PATH(强隔离引擎同样需要,否则命令一律 not found)。
@@ -69,6 +69,12 @@ def build_command_engine(name: str) -> Any:
     """
     if name == "local":
         return LocalEngine()
+    if name == "job":
+        from mainspring_sandbox import WindowsJobEngine
+
+        engine: Any = WindowsJobEngine()
+        engine.check_available()
+        return engine
     from mainspring_sandbox import BwrapEngine, SeatbeltEngine, SubprocessEngine
 
     factories: dict[str, Any] = {
@@ -166,7 +172,10 @@ def main(argv: list[str] | None = None) -> int:
         "--engine",
         default="subprocess",
         choices=list(_ENGINE_NAMES),
-        help="bash 工具的沙箱引擎(默认 subprocess ①防误伤;bwrap/seatbelt 为强隔离档)",
+        help=(
+            "bash 工具的沙箱引擎(默认 subprocess ①防误伤;bwrap/seatbelt 为强隔离档,"
+            "job 为 Windows Job Object 进程树熔断档,仅 Windows)"
+        ),
     )
     parser.add_argument("--no-ansi", action="store_true", help="关闭颜色转义")
     args = parser.parse_args(argv)

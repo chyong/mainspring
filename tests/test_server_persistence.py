@@ -196,3 +196,32 @@ async def test_build_persistent_runner_wires_sqlite_checkpoint(tmp_path: Path) -
 
     memory_config = MainspringConfig(model=ModelConfig(provider="openai", model="test-model"))
     assert build_persistent_runner(memory_config).checkpoint is not None  # 内核内存默认档
+
+
+# --------------------------------------------------------- ③c:bash 引擎平台选型
+
+
+async def test_command_engine_platform_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """T15-③ Windows 自动选 Job Object 引擎,POSIX 保持 SubprocessEngine。
+
+    两档返回前都 check_available:能力缺失装配即红,不静默降级(本机 Windows
+    真跑 Job 档;POSIX 分支经 monkeypatch 真跑选型,不依赖 CI 矩阵)。
+    """
+    import os as _os
+
+    from mainspring_sandbox import SubprocessEngine
+    from mainspring_server.__main__ import build_command_engine
+
+    engine = build_command_engine()
+    if _os.name == "nt":
+        from mainspring_sandbox import WindowsJobEngine
+
+        assert isinstance(engine, WindowsJobEngine)
+    else:
+        assert isinstance(engine, SubprocessEngine)
+
+    # POSIX 分支显式验证:即便在 Windows 上,os.name=posix 也必须选默认档
+    from mainspring_server import __main__ as entry
+
+    monkeypatch.setattr(_os, "name", "posix")
+    assert isinstance(entry.build_command_engine(), SubprocessEngine)

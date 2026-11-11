@@ -18,6 +18,7 @@ mainspring-memory——remember 工具进工具表,召回片段注入 system 常
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,27 @@ def build_persistent_runner(config: MainspringConfig) -> Any:
     return build_runner(config)
 
 
+def build_command_engine() -> Any:
+    """bash 工具引擎按平台选型(T15-③):Windows 用 Job Object,POSIX 用默认档。
+
+    - Windows:``WindowsJobEngine``——cmd /c 整串形态无前缀可加,约束走
+      attach/release 句柄生命周期(KILL_ON_JOB_CLOSE 内核级杀整棵树 + 进程数 /
+      内存上限)。ctypes 纯 stdlib,Windows 10+ 的嵌套 job 环境直接可用;
+    - POSIX:``SubprocessEngine``(① 防误伤档);要 ② 强隔离档在 examples/coding_cli.py
+      用 ``--engine bwrap`` 显式选,server 装配不做平台探测式的静默换挡。
+
+    两档都在返回前 ``check_available()``:能力缺失装配即红,不静默降级。
+    """
+    if os.name == "nt":
+        from mainspring_sandbox import WindowsJobEngine
+
+        engine: Any = WindowsJobEngine()
+    else:
+        engine = SubprocessEngine()
+    engine.check_available()
+    return engine
+
+
 def build_general_agent(
     config: MainspringConfig,
     *,
@@ -76,8 +98,7 @@ def build_general_agent(
     """
     from mainspring_coding_tools import build_coding_agent, build_coding_tools
 
-    engine = SubprocessEngine()
-    engine.check_available()  # 注册期能力探测:缺引擎装配即红,不静默降级
+    engine = build_command_engine()
     tools = build_coding_tools(
         policy,
         engine=engine,
