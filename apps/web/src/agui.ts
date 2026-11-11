@@ -126,6 +126,27 @@ export async function startRun(message: string, sessionId?: string): Promise<Sta
   return { runId: body.run_id, eventsUrl: body.events_url, threadId: body.thread_id };
 }
 
+/** 上传结果:server 落盘后的模型可用相对路径(uploads/<name>,⑤)。 */
+export interface UploadedFile {
+  name: string;
+  path: string;
+  size: number;
+}
+
+/** 上传附件(⑤):multipart 多文件,201 返回逐文件落盘信息,失败抛错带 detail。 */
+export async function uploadFiles(files: File[]): Promise<UploadedFile[]> {
+  if (files.length === 0) return [];
+  const form = new FormData();
+  for (const file of files) form.append("files", file, file.name);
+  const res = await apiFetch("/uploads", { method: "POST", body: form });
+  if (!res.ok) {
+    const detail = await res.text();
+    throw new Error(`POST /uploads 失败(${res.status}):${detail}`);
+  }
+  const body = (await res.json()) as { files: UploadedFile[] };
+  return body.files;
+}
+
 interface SseFrame {
   id: number | null;
   data: AguiEvent;

@@ -14,7 +14,15 @@ import { ApprovalCard } from "./ApprovalCard";
 import { SessionSidebar } from "./SessionSidebar";
 import { TodoPanel } from "./TodoPanel";
 import { ToolCard } from "./ToolCard";
-import { createSession, deleteSession, getToken, listSessions, setToken, type SessionSummary } from "./agui";
+import {
+  createSession,
+  deleteSession,
+  getToken,
+  listSessions,
+  setToken,
+  type SessionSummary,
+  uploadFiles,
+} from "./agui";
 import { extractTodos, useChat, type UsageInfo } from "./useChat";
 
 export default function App() {
@@ -23,8 +31,11 @@ export default function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  // 附件暂存(⑤):选中未发送;发送时先 POST /uploads 落盘,相对路径拼进消息头
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  const [uploading, setUploading] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
-  const busy = runState === "running";
+  const busy = runState === "running" || uploading;
   const todos = extractTodos(items);
 
   const refreshSessions = useCallback(() => {
@@ -79,8 +90,11 @@ export default function App() {
 
   const submit = useCallback(() => {
     const text = draft.trim();
-    if (text === "" || busy) return;
+    if ((text === "" && pendingFiles.length === 0) || busy) return;
     setDraft("");
+    const files = pendingFiles;
+    setPendingFiles([]);
+    if (files.length > 0) setUploading(true);
     // 无活跃会话先补建:POST /runs 对未知 session_id 是显式 404,不做隐式建会话
     const ensure = activeId !== null ? Promise.resolve(activeId) : createSession().then((created) => {
       setActiveId(created.session_id);
@@ -88,13 +102,27 @@ export default function App() {
       return created.session_id;
     });
     void ensure
-      .then((sessionId) => send(text, sessionId))
+      .then((sessionId) => {
+        if (files.length === 0) return { sessionId, message: text };
+        // 附件先落盘(POST /uploads),相对路径拼进消息头——模型用 read_file 直读
+        return uploadFiles(files).then((uploaded) => {
+          const note = `[附件: ${uploaded.map((f) => f.path).join("、")}]`;
+          return { sessionId, message: text === "" ? note : `${note}\n${text}` };
+        });
+      })
+      .then(({ sessionId, message }) => send(message, sessionId))
       .then(() => {
         listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
         refreshSessions(); // 消息数与活跃态变了
       })
-      .catch(showNotice);
-  }, [draft, busy, activeId, send, refreshSessions, showNotice]);
+      .catch((err: unknown) => {
+        // 上传/发送失败:附件与草稿都还原,不让用户重敲
+        setPendingFiles((prev) => [...files, ...prev]);
+        if (text !== "") setDraft((prev) => (prev === "" ? text : prev));
+        showNotice(err);
+      })
+      .finally(() => setUploading(false));
+  }, [draft, pendingFiles, busy, activeId, send, refreshSessions, showNotice]);
 
   return (
     <div className="shell">
@@ -162,6 +190,37 @@ export default function App() {
         </div>
         <TodoPanel todos={todos} />
         <footer className="chat-input">
+          {pendingFiles.length > 0 && (
+            <div className="attach-chips">
+              {pendingFiles.map((file, i) => (
+                <span key={`${file.name}-${i}`} className="attach-chip">
+                  {file.name}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPendingFiles((prev) => prev.filter((_, j) => j !== i))
+                    }
+                    aria-label={`移除 ${file.name}`}
+                  >
+                    ✕
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <label className="attach-button" title="附加文件(发送时上传到工作区)">
+            附件
+            <input
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                const picked = Array.from(e.target.files ?? []);
+                if (picked.length > 0) setPendingFiles((prev) => [...prev, ...picked]);
+                e.target.value = ""; // 允许重复选同一个文件
+              }}
+            />
+          </label>
           <textarea
             value={draft}
             placeholder={
@@ -178,13 +237,17 @@ export default function App() {
               }
             }}
           />
-          {busy ? (
+          {runState === "running" ? (
             <button type="button" onClick={stop}>
               断开
             </button>
           ) : (
-            <button type="button" onClick={submit} disabled={draft.trim() === ""}>
-              发送
+            <button
+              type="button"
+              onClick={submit}
+              disabled={(draft.trim() === "" && pendingFiles.length === 0) || uploading}
+            >
+              {uploading ? "上传中" : "发送"}
             </button>
           )}
         </footer>

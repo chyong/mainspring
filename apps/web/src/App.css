@@ -718,9 +718,55 @@ body {
 
 .chat-input {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 12px 16px;
   border-top: 1px solid #e5e7eb;
+}
+
+/* 附件(⑤):入口按钮 + 已选文件 chips(chips 行占满整行) */
+.attach-button {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  background: #f9fafb;
+  color: #374151;
+  font-size: 13px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.attach-button:hover {
+  background: #f3f4f6;
+}
+
+.attach-chips {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid #d1d5db;
+  border-radius: 999px;
+  background: #f9fafb;
+  font-size: 12px;
+}
+
+.attach-chip button {
+  border: none;
+  background: none;
+  padding: 0;
+  color: #6b7280;
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .chat-input textarea {
