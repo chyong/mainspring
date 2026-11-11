@@ -9,7 +9,11 @@
     "--port",
     "8900",
     "--web-dist",
-    "../web/dist"
+    "../web/dist",
+    "--config",
+    "../../mainspring.yaml",
+    "--root",
+    "../.."
   ],
   "health_timeout_s": 30
 }
