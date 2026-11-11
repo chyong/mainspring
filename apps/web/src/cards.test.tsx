@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { renderToString } from "react-dom/server";
 import recorded from "./testdata/five-cards.json";
 import approvalRecorded from "./testdata/approval-flow.json";
-import { parseToolResult, parseUnifiedDiff, summarizeArgs } from "./payload";
+import { parseToolResult, parseUnifiedDiff, downloadTarget, summarizeArgs } from "./payload";
 import { itemsFromEvents, type ChatItem } from "./useChat";
 import { ToolCard } from "./ToolCard";
 import { ApprovalCard } from "./ApprovalCard";
@@ -68,6 +68,40 @@ describe("五类工具卡片:录制回放 → 条目形状", () => {
   it("参数摘要:JSON 取首键值,截断带省略号", () => {
     expect(summarizeArgs(toolItems[0].args)).toBe("path=src/app.py");
     expect(summarizeArgs("这不是 JSON")).toBe("这不是 JSON");
+  });
+});
+
+/* --------------------------------------------- 文件取回入口(T15 下载按钮) */
+
+describe("写/编辑卡片下载:payload.after → 本地另存", () => {
+  const writePayload = {
+    tool: "write_file",
+    payload_version: 1,
+    path: "out/snippet.txt",
+    after: "def add(a, b):\n    return a + b\n",
+    unified_diff: "--- a/out/snippet.txt\n+++ b/out/snippet.txt\n@@ -0,0 +1,2 @@\n+def add(a, b):",
+  };
+
+  it("downloadTarget:after 全文 + 路径 basename(/ 与 \\ 都兼容)", () => {
+    expect(downloadTarget(writePayload)).toEqual({
+      name: "snippet.txt",
+      content: "def add(a, b):\n    return a + b\n",
+    });
+    expect(downloadTarget({ ...writePayload, path: "docs\\notes\\report.md" })).toMatchObject({
+      name: "report.md",
+    });
+  });
+
+  it("after 缺失(旧快照/非 diff 类)→ null,卡片不渲染下载按钮", () => {
+    expect(downloadTarget({ tool: "read_file", payload_version: 1 })).toBeNull();
+    const withoutAfter = render(
+      toolItems[0], // read_file 卡,无 after
+    );
+    expect(withoutAfter).not.toContain("tool-download");
+  });
+
+  it("真实录制数据的 edit_file 卡渲染下载按钮(协议带 after)", () => {
+    expect(render(toolItems[4])).toContain("tool-download");
   });
 });
 

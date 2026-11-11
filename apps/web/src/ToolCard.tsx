@@ -8,6 +8,7 @@
 
 import { useState } from "react";
 import {
+  downloadTarget,
   parseToolResult,
   parseUnifiedDiff,
   summarizeArgs,
@@ -179,11 +180,22 @@ function DiffCardBody({ payload }: { payload: ToolPayload }) {
   const lines: DiffLine[] = diff === "" ? [] : parseUnifiedDiff(diff);
   const added = lines.filter((line) => line.kind === "add").length;
   const removed = lines.filter((line) => line.kind === "del").length;
+  const download = downloadTarget(payload);
   return (
     <div className="tool-table">
       <div className="tool-table-head">
         {String(payload.path)}
         {payload.created === true ? " · 新建" : ""}
+        {download !== null && (
+          <button
+            type="button"
+            className="tool-download"
+            onClick={() => saveAsLocalFile(download.name, download.content)}
+            title="把写入后的内容另存到本地"
+          >
+            下载
+          </button>
+        )}
         <span className="tool-diff-stat">
           <span className="diff-add">+{added}</span> <span className="diff-del">-{removed}</span>
         </span>
@@ -198,4 +210,14 @@ function DiffCardBody({ payload }: { payload: ToolPayload }) {
       <TruncatedHint payload={payload} />
     </div>
   );
+}
+
+/** after 全文 → Blob 另存:服务端落在自己的磁盘上,浏览器侧唯一取回通道。 */
+function saveAsLocalFile(name: string, content: string): void {
+  const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
+  URL.revokeObjectURL(url);
 }

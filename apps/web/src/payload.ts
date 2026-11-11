@@ -70,3 +70,20 @@ export function summarizeArgs(args: string, max = 60): string {
   }
   return summary.length > max ? `${summary.slice(0, max)}...` : summary;
 }
+
+/**
+ * 写 / 编辑类卡片的本地下载目标(T15 文件取回入口)。
+ *
+ * payload.after 是写入后的全文(write/edit 共用 _diff_payload,协议保证),
+ * 落盘发生在用户磁盘的服务端侧,浏览器够不着那个文件——取回的唯一正解是
+ * 把 after 变成 Blob 让用户「另存」。文件名取路径 basename(/ 与 \ 都兼容,
+ * Windows 相对路径也进得来);after 缺失(旧快照 / 非 diff 类)返回 null,
+ * 卡片相应不渲染下载按钮。
+ */
+export function downloadTarget(payload: ToolPayload): { name: string; content: string } | null {
+  const content = payload.after;
+  if (typeof content !== "string") return null;
+  const path = typeof payload.path === "string" ? payload.path : "";
+  const name = path.split(/[\\/]/).pop() ?? "";
+  return { name: name === "" ? "file.txt" : name, content };
+}

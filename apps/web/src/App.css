@@ -456,6 +456,23 @@ body {
   color: #b3261e;
 }
 
+/* 写/编辑卡片的「下载」按钮(T15 文件取回):轻量胶囊,hover 反色 */
+.tool-download {
+  font-size: 12px;
+  padding: 1px 10px;
+  border-radius: 999px;
+  border: 1px solid #d0d7de;
+  background: #fff;
+  color: #0969da;
+  cursor: pointer;
+}
+
+.tool-download:hover {
+  background: #0969da;
+  border-color: #0969da;
+  color: #fff;
+}
+
 .tool-truncated {
   margin-top: 6px;
   font-size: 12px;
