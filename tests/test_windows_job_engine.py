@@ -5,14 +5,20 @@
 非零——这正是「cmd /c 孙进程持有 stdout 导致 communicate 挂死」的内核级兜底,
 此前 Windows 只有 taskkill /T 的 best effort。非 Windows 平台整文件 skip
 (bwrap/seatbelt 的 mock 契约用例模式不适用于 ctypes 直调)。
+
+run_command 集成验收(attach/release 钩子真跑)也在此文件:命令执行工具与
+sandbox 外挂互不 import,集成面只能由测试装配。
 """
 
 from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
+from typing import Any
 
 import pytest
+from mainspring_coding_tools import SafetyPolicy, build_shell_tools
 from mainspring_sandbox import WindowsJobEngine
 from mainspring_sandbox.errors import UnsupportedEngine
 
@@ -67,3 +73,37 @@ def test_limits_are_configurable() -> None:
     engine = WindowsJobEngine(active_process_limit=8, process_memory_mb=256)
     assert engine._active_process_limit == 8
     assert engine._process_memory_mb == 256
+
+
+def test_build_shell_tools_accepts_job_engine(tmp_path: Path) -> None:
+    """装配期:Job 引擎经 shell_prefix(空前缀) 通过形状校验,bash 工具可注册。"""
+    tools = build_shell_tools(SafetyPolicy(tmp_path), engine=WindowsJobEngine())
+    assert len(tools) == 1 and tools[0].spec.name == "bash"
+
+
+def test_run_command_normal_path_loses_nothing(tmp_path: Path) -> None:
+    """集成硬验收:attach 钩子真跑——命令挂进 job,正常路径结果与 ① 档无异。"""
+    from mainspring_coding_tools.shell import run_command
+
+    payload: dict[str, Any] = run_command(
+        SafetyPolicy(tmp_path), 'python -c "print(1)"', engine=WindowsJobEngine()
+    )
+    assert payload["exit_code"] == 0
+    assert "1" in payload["stdout"]
+    assert payload["timed_out"] is False
+
+
+def test_run_command_timeout_releases_job(tmp_path: Path) -> None:
+    """超时路径:terminate → communicate → release;release 的 KILL_ON_JOB_CLOSE
+    兜底杀树,run_command 本身按时返回。"""
+    from mainspring_coding_tools import CommandPolicy
+    from mainspring_coding_tools.shell import run_command
+
+    payload: dict[str, Any] = run_command(
+        SafetyPolicy(tmp_path),
+        'python -c "import time; time.sleep(30)"',
+        engine=WindowsJobEngine(),
+        command_policy=CommandPolicy(timeout_s=1.0),
+    )
+    assert payload["timed_out"] is True
+    assert payload["exit_code"] != 0

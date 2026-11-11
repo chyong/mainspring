@@ -30,6 +30,14 @@
 ``LocalEngine`` 通过 ``shell_prefix(policy)`` 返回空前缀。装配层把引擎实例送进来,
 外挂侧不出现任何 ``mainspring_sandbox`` 字样——import-linter 的 extras
 independence 契约因此仍是 KEPT。
+
+**attach/release 可选钩子**:Windows 的 Job Object 约束(②档的 Windows 兑现)
+不是前缀形态——``cmd /c`` 只能整串执行,无前缀可加。带句柄生命周期约束的引擎
+可另选提供 ``attach(proc) -> handle``(Popen 后挂约束)与 ``release(handle)``
+(命令生命周期结束时收约束)。本模块对二者只做鸭子类型探测:有 ``attach``
+就在 Popen 后调用(失败即杀掉刚起的进程并原样上抛,不留孤儿),收尾时统一
+``release``。``WindowsJobEngine`` 的 KILL_ON_JOB_CLOSE 在 release 时内核级
+杀整棵树,散兵孙进程被内核兜底。
 """
 
 from __future__ import annotations
@@ -78,7 +86,12 @@ class CommandPolicy:
 
 @runtime_checkable
 class CommandEngine(Protocol):
-    """注入引擎的最小契约(M8 引擎天然满足,见模块 docstring)。"""
+    """注入引擎的最小契约(M8 引擎天然满足,见模块 docstring)。
+
+    ``attach`` / ``release`` 是可选句柄生命周期钩子,不在 Protocol 形状内:
+    前缀型引擎(M8 全家)不需要,句柄型引擎(WindowsJobEngine)自带,本模块
+    用 ``getattr`` 探测——鸭子类型保持零 import 红线。
+    """
 
     def check_available(self) -> None:
         """注册期能力探测;缺引擎必须显式报错,不静默降级。"""
@@ -202,7 +215,10 @@ def run_command(
     # 字符串让 cmd 自己按命令行解析;POSIX 侧保持 argv 列表,强隔离前缀才拼得上。
     if os.name == "nt":
         if prefix:
-            raise ValueError("Windows 不支持强隔离引擎前缀(②档引擎仅 Linux / macOS)")
+            raise ValueError(
+                "Windows 走 cmd /c 整串形态,不支持前缀型强隔离引擎;"
+                "Windows 侧约束请注入 WindowsJobEngine(attach/release 钩子)"
+            )
         launch: str | list[str] = f'"{shell}" {flag} {command}'
     else:
         launch = [*prefix, shell, flag, command]
@@ -215,6 +231,14 @@ def run_command(
         stderr=subprocess.PIPE,
         env=chosen.env(config),
     )
+    handle: Any = None
+    attach = getattr(chosen, "attach", None)
+    if callable(attach):
+        try:
+            handle = attach(proc)  # 句柄型引擎在 Popen 后挂约束(Job Object)
+        except BaseException:
+            proc.kill()  # 挂约束失败不留孤儿,再原样上抛
+            raise
     timed_out = False
     try:
         out, err = proc.communicate(timeout=timeout)
@@ -222,6 +246,12 @@ def run_command(
         _terminate(proc)
         out, err = proc.communicate()
         timed_out = True
+    finally:
+        # 收约束:KILL_ON_JOB_CLOSE 让内核杀掉树内残留(含持有 stdout 的孙进程)。
+        # 前缀型引擎没有 release,此处为 no-op。
+        release = getattr(chosen, "release", None)
+        if handle is not None and callable(release):
+            release(handle)
     duration_ms = int((time.monotonic() - started) * 1000)
     stdout, stdout_clipped = _clip(out.decode("utf-8", errors="replace"), limit)
     stderr, stderr_clipped = _clip(err.decode("utf-8", errors="replace"), limit)
