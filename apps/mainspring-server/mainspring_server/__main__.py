@@ -4,22 +4,69 @@
 server 自身零业务逻辑;模型 / 会话后端 / 预算只改 yaml(ADR-004)。
 
 **通用智能体默认态(M15)**:编码工具集(读 / 写 / 搜索 / bash / todo)默认注入
-——聊天框开箱即可布置编码与文件任务,写 / 执行类仍走 HITL 审批链。安全边界 =
-启动目录(``--root`` 可指定);``--no-tools`` 退回无工具的纯对话装配。记忆接入
-(T12-5,可选):``--memory-db <path>`` 启用 mainspring-memory——remember 工具进
-工具表,召回片段注入 system 常量区;显式启用而外挂缺失 = 硬失败不静默降级
-(与 M8 缺引擎不静默降级同口径)。
+——聊天框开箱即可布置编码与文件任务。带工具装配走 ``build_general_agent``:
+**与 build_coding_agent 同口径,policy.build_controls() 的审批 Hook 必挂**——
+只注入 tools 不挂 Hook 会让写 / 执行类操作绕过 require_approval 直接落盘,
+那是安全链断路。安全边界 = 启动目录(``--root`` 可指定);``--no-tools`` 退回
+无工具的纯对话装配。记忆接入(T12-5,可选):``--memory-db <path>`` 启用
+mainspring-memory——remember 工具进工具表,召回片段注入 system 常量区;显式
+启用而外挂缺失 = 硬失败不静默降级(与 M8 缺引擎不静默降级同口径)。
 """
 
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import Any
 
 import uvicorn
-from mainspring.config import build_agent, build_runner, load_config_file
+from mainspring.config import (
+    MainspringConfig,
+    build_agent,
+    build_model,
+    build_runner,
+    load_config_file,
+)
+from mainspring.model import ChatModel
+from mainspring_coding_tools import CommandPolicy, SafetyPolicy, preview_diff_payload
+from mainspring_sandbox import SubprocessEngine
 
 from .app import AUTH_TOKEN_ENV, create_app
+
+
+def build_general_agent(
+    config: MainspringConfig,
+    *,
+    policy: SafetyPolicy,
+    model: ChatModel | None = None,
+) -> tuple[Any, Any]:
+    """带编码工具的通用装配(M15):与 build_coding_agent 同口径,审批 Hook 必挂。
+
+    build_coding_agent 一次做完三件事:编码 persona 进 system 常量区、
+    ``policy.build_controls()`` 产出行为裁决 Hook(**写 / 执行类 require_approval
+    就在这里挂上**)与文本两阶段护栏、预算档位进声明位。返回 ``(agent, previewer)``,
+    previewer 渲染审批 diff 预览(T10-3)。``model`` 是测试注入位(None = 按配置
+    构造真实模型);引擎由 ``mainspring-sandbox`` 提供(声明依赖,缺失即 import 失败,
+    不静默降级到 LocalEngine)。
+    """
+    from mainspring_coding_tools import build_coding_agent, build_coding_tools
+
+    engine = SubprocessEngine()
+    engine.check_available()  # 注册期能力探测:缺引擎装配即红,不静默降级
+    tools = build_coding_tools(
+        policy,
+        engine=engine,
+        command_policy=CommandPolicy(env_allowlist=("PATH",)),
+    )
+    chosen = model if model is not None else build_model(config.model)
+    agent = build_coding_agent(
+        chosen,
+        tools,
+        policy,
+        instructions=config.agent.instructions,
+        max_turns=config.agent.max_turns,
+    )
+    return agent, lambda call: preview_diff_payload(policy, call)
 
 
 def main() -> None:
@@ -66,33 +113,8 @@ def main() -> None:
     agent = build_agent(config)
     previewer = None
     if not args.no_tools:
-        from mainspring_coding_tools import (
-            CommandPolicy,
-            SafetyPolicy,
-            build_coding_tools,
-            preview_diff_payload,
-        )
-
         root = Path(args.root).resolve() if args.root is not None else Path.cwd()
-        policy = SafetyPolicy(root)
-        try:
-            from mainspring_sandbox import SubprocessEngine
-        except ImportError as exc:  # 工具默认开启而沙箱缺失:硬失败,不静默降级
-            raise SystemExit(
-                "编码工具需要 mainspring-sandbox 外挂;请 uv add mainspring-sandbox "
-                "后重试,或加 --no-tools 退回纯对话装配"
-            ) from exc
-        engine = SubprocessEngine()
-        engine.check_available()
-        agent = build_agent(
-            config,
-            tools=build_coding_tools(
-                policy,
-                engine=engine,
-                command_policy=CommandPolicy(env_allowlist=("PATH",)),
-            ),
-        )
-        previewer = lambda call: preview_diff_payload(policy, call)  # noqa: E731 审批 diff 预览
+        agent, previewer = build_general_agent(config, policy=SafetyPolicy(root))
     if args.memory_db is not None:
         try:
             from mainspring_memory import SqliteBackend

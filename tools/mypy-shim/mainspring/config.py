@@ -1,5 +1,8 @@
 # 仅供 mypy 使用(见 types.py 顶部说明);覆盖面守卫在 test_server_agui。
 from core.config import (
+    MainspringConfig as MainspringConfig,
+)
+from core.config import (
     ModelConfig as ModelConfig,
 )
 from core.config import (
@@ -31,6 +34,7 @@ from core.config import (
 )
 
 __all__ = [
+    "MainspringConfig",
     "ModelConfig",
     "ModelSettingsConfig",
     "SessionConfig",
