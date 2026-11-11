@@ -10,15 +10,17 @@ server 自身零业务逻辑;模型 / 会话后端 / 预算只改 yaml(ADR-004)�
 那是安全链断路。安全边界 = 启动目录(``--root`` 可指定);``--no-tools`` 退回
 无工具的纯对话装配。**状态持久化(T15-②)**:会话索引默认落盘
 ``.mainspring/sessions.json``(重启后侧栏列表不丢;``--memory-sessions`` 退回
-纯内存档)。记忆接入(T12-5,可选):``--memory-db <path>`` 启用
-mainspring-memory——remember 工具进工具表,召回片段注入 system 常量区;显式
-启用而外挂缺失 = 硬失败不静默降级(与 M8 缺引擎不静默降级同口径)。
+纯内存档)。记忆接入(T12-5 / T15-④):**默认开启**——SQLite 记忆库默认落
+``.mainspring/memory.sqlite``,remember 工具进工具表、召回片段注入 system 常量区;
+``--memory-db <path>`` 换库路径(外挂缺失 = 硬失败不静默降级),``--no-memory``
+显式关闭,默认档外挂缺失 = stderr 警告后继续(默认增强不绑架零依赖启动)。
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +43,8 @@ from .app import AUTH_TOKEN_ENV, create_app
 # 会话索引默认落盘(T15-②a):JSON 登记表,进程重启后侧栏会话列表不丢;
 # 会话内容本就在 core store(SQLite),登记表恢复后历史照常读回。
 DEFAULT_SESSION_INDEX = Path(".mainspring") / "sessions.json"
+# 跨会话记忆默认落盘(T15-④b):与 session 索引同目录,一个 .mainspring 装全部状态。
+DEFAULT_MEMORY_DB = Path(".mainspring") / "memory.sqlite"
 
 
 def build_persistent_runner(config: MainspringConfig) -> Any:
@@ -97,6 +101,33 @@ def build_run_budget(config: MainspringConfig) -> Any:
 
         return default_run_config()
     return build_run_config(config.run)
+
+
+def build_memory_backend(*, enabled: bool, explicit_db: str | None) -> Any | None:
+    """记忆后端选型(T15-④b):默认开启,``--no-memory`` 关,``--memory-db`` 换路径。
+
+    失败形态分层(默认增强 ≠ 显式装配,降级口径不同):
+    - ``--memory-db`` 显式指定而 mainspring-memory 外挂缺失 = **硬失败** SystemExit,
+      不静默降级(与 M8 缺引擎同口径——点名要的能力不能悄悄消失);
+    - 默认档开启而外挂缺失 = stderr **警告后继续**:记忆是默认增强,不该绑架
+      只装 core + coding-tools 的零依赖启动;警告可见,不是静默降级。
+    """
+    if not enabled:
+        return None
+    try:
+        from mainspring_memory import SqliteBackend
+    except ImportError as exc:
+        if explicit_db is not None:
+            raise SystemExit(
+                "--memory-db 需要 mainspring-memory 外挂;请 uv add mainspring-memory 后重试"
+            ) from exc
+        print(
+            "提示:跨会话记忆默认开启,但 mainspring-memory 外挂未安装,"
+            "本次运行无记忆(可用 --no-memory 关闭本提示)",
+            file=sys.stderr,
+        )
+        return None
+    return SqliteBackend(Path(explicit_db) if explicit_db is not None else DEFAULT_MEMORY_DB)
 
 
 def build_general_agent(
@@ -174,9 +205,17 @@ def main() -> None:
         help=f"Bearer 令牌(缺省读环境变量 {AUTH_TOKEN_ENV};均未设 = 关闭鉴权)",
     )
     parser.add_argument(
+        "--no-memory",
+        action="store_true",
+        help="关闭跨会话长期记忆(默认开启,.mainspring/memory.sqlite)",
+    )
+    parser.add_argument(
         "--memory-db",
         default=None,
-        help="启用跨会话长期记忆(SQLite 记忆库路径;需安装 mainspring-memory 外挂)",
+        help=(
+            f"跨会话记忆的 SQLite 库路径(默认 {DEFAULT_MEMORY_DB});"
+            "显式指定而外挂缺失 = 硬失败不静默降级"
+        ),
     )
     parser.add_argument(
         "--web-dist",
@@ -191,16 +230,11 @@ def main() -> None:
     if not args.no_tools:
         root = Path(args.root).resolve() if args.root is not None else Path.cwd()
         agent, previewer = build_general_agent(config, policy=SafetyPolicy(root))
-    if args.memory_db is not None:
-        try:
-            from mainspring_memory import SqliteBackend
-        except ImportError as exc:  # 显式启用而外挂缺失:硬失败,不静默降级
-            raise SystemExit(
-                "--memory-db 需要 mainspring-memory 外挂;请 uv add mainspring-memory 后重试"
-            ) from exc
+    backend = build_memory_backend(enabled=not args.no_memory, explicit_db=args.memory_db)
+    if backend is not None:
         from .memory_assembly import attach_memory
 
-        agent = attach_memory(agent, SqliteBackend(args.memory_db))
+        agent = attach_memory(agent, backend)
     runner = build_persistent_runner(config)
     app = create_app(
         runner=runner,

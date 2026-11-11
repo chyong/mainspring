@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 from mainspring.agent import Agent
 from mainspring.model import ModelResponse, TestModel
@@ -106,3 +107,46 @@ async def test_cross_session_preference_recall_and_no_snapshot_pollution() -> No
         message.text_content() for message in run2_calls[0].messages if message.role == "system"
     ]
     assert any("深色主题" in text for text in system_texts), system_texts
+
+
+# ------------------------------------------------- ④b:记忆默认开启(dev 入口选型)
+
+
+def test_build_memory_backend_default_on_off_and_explicit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """默认开(默认 .mainspring/memory.sqlite)/ --no-memory 关 / --memory-db 换路径。"""
+    from pathlib import Path
+
+    from mainspring_memory import SqliteBackend
+    from mainspring_server import __main__ as entry
+    from mainspring_server.__main__ import build_memory_backend
+
+    # 默认档:路径指向模块常量(重定向到 tmp,不在测试 cwd 里撒 .mainspring)
+    monkeypatch.setattr(entry, "DEFAULT_MEMORY_DB", tmp_path / ".mainspring" / "memory.sqlite")
+    default_backend = build_memory_backend(enabled=True, explicit_db=None)
+    assert isinstance(default_backend, SqliteBackend)
+    assert default_backend._db.path == Path(tmp_path) / ".mainspring" / "memory.sqlite"
+
+    # 显式路径:--memory-db 的值优先于默认常量
+    explicit = build_memory_backend(enabled=True, explicit_db=str(tmp_path / "custom.sqlite"))
+    assert isinstance(explicit, SqliteBackend)
+    assert explicit._db.path == Path(tmp_path) / "custom.sqlite"
+
+    # 关闭:--no-memory → None,不 import 外挂
+    assert build_memory_backend(enabled=False, explicit_db=None) is None
+
+
+def test_build_memory_backend_missing_extra_layers_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """外挂缺失的降级分层:显式 --memory-db 硬失败;默认档警告后继续(None)。"""
+    import sys
+
+    from mainspring_server.__main__ import build_memory_backend
+
+    monkeypatch.setitem(sys.modules, "mainspring_memory", None)  # import 必 ImportError
+    with pytest.raises(SystemExit, match="mainspring-memory"):
+        build_memory_backend(enabled=True, explicit_db=str(tmp_path / "m.sqlite"))
+    # 默认增强不绑架零依赖启动:警告(实现打 stderr)后返回 None 继续
+    assert build_memory_backend(enabled=True, explicit_db=None) is None
