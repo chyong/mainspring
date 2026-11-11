@@ -10,10 +10,12 @@ server 自身零业务逻辑;模型 / 会话后端 / 预算只改 yaml(ADR-004)�
 那是安全链断路。安全边界 = 启动目录(``--root`` 可指定);``--no-tools`` 退回
 无工具的纯对话装配。**状态持久化(T15-②)**:会话索引默认落盘
 ``.mainspring/sessions.json``(重启后侧栏列表不丢;``--memory-sessions`` 退回
-纯内存档)。记忆接入(T12-5 / T15-④):**默认开启**——SQLite 记忆库默认落
-``.mainspring/memory.sqlite``,remember 工具进工具表、召回片段注入 system 常量区;
-``--memory-db <path>`` 换库路径(外挂缺失 = 硬失败不静默降级),``--no-memory``
-显式关闭,默认档外挂缺失 = stderr 警告后继续(默认增强不绑架零依赖启动)。
+纯内存档)。会话内容与挂起审批快照跟随 yaml `session.backend`——默认 postgres
+(T15-⑭,本地 Docker pg 同源 store+checkpoint+记忆库)。记忆接入(T12-5 /
+T15-④ / T15-⑭):**默认开启且跟随 session 后端**——postgres 档记忆同库 pg,
+其余档 SQLite ``.mainspring/memory.sqlite``;``--memory-db <path>`` 强制 SQLite
+文件(逃生门;依赖缺失 = 硬失败不静默降级),``--no-memory`` 显式关闭,默认档
+外挂缺失 = stderr 警告后继续(默认增强不绑架零依赖启动)。
 
 **MCP 接入(T15-⑧)**:yaml `mcp.servers` 配了才接(stdio / Streamable HTTP),
 连接与 uvicorn 同一事件循环;MCP 工具追加在编码工具集之后,**默认 require_approval**;
@@ -71,6 +73,13 @@ def build_persistent_runner(config: MainspringConfig) -> Any:
 
         store, checkpoint = open_sqlite(config.session.path)  # 同源:同一库文件
         return Runner(store=store, sink=build_sink(config.tracing), checkpoint=checkpoint)
+    if config.session.backend == "postgres":
+        from mainspring_session_postgres import open_postgres
+
+        # 同源:store 与 checkpoint 共享一个连接池;url 缺省时工厂回退
+        # 环境变量 / compose 默认 DSN(T15-⑭ 持久化默认档切本地 Docker pg)
+        store, checkpoint = open_postgres(config.session.url)
+        return Runner(store=store, sink=build_sink(config.tracing), checkpoint=checkpoint)
     return build_runner(config)
 
 
@@ -111,19 +120,30 @@ def build_run_budget(config: MainspringConfig) -> Any:
     return build_run_config(config.run)
 
 
-def build_memory_backend(*, enabled: bool, explicit_db: str | None) -> Any | None:
-    """记忆后端选型(T15-④b):默认开启,``--no-memory`` 关,``--memory-db`` 换路径。
+def build_memory_backend(
+    *,
+    enabled: bool,
+    explicit_db: str | None,
+    session_backend: str = "memory",
+    session_url: str | None = None,
+) -> Any | None:
+    """记忆后端选型(T15-④b / T15-⑭):默认跟随 session 后端,``--memory-db`` 逃生门。
+
+    - session.backend = postgres → 记忆同库 pg(同一 DSN,session / checkpoint /
+      memories 一个库装全部状态);asyncpg 缺失 = 硬失败不静默降级(点名要的档位);
+    - session.backend = memory / sqlite → SQLite 文件档(.mainspring/memory.sqlite);
+    - ``--memory-db`` 显式指定 = 强制走 SQLite 文件(逃生门),优先于跟随选型。
 
     失败形态分层(默认增强 ≠ 显式装配,降级口径不同):
-    - ``--memory-db`` 显式指定而 mainspring-memory 外挂缺失 = **硬失败** SystemExit,
-      不静默降级(与 M8 缺引擎同口径——点名要的能力不能悄悄消失);
-    - 默认档开启而外挂缺失 = stderr **警告后继续**:记忆是默认增强,不该绑架
-      只装 core + coding-tools 的零依赖启动;警告可见,不是静默降级。
+    - 显式点名的能力(``--memory-db`` / postgres 档)而依赖缺失 = **硬失败** SystemExit,
+      不静默降级(与 M8 缺引擎同口径);
+    - 默认档开启而 mainspring-memory 外挂缺失 = stderr **警告后继续**:记忆是默认增强,
+      不该绑架只装 core + coding-tools 的零依赖启动;警告可见,不是静默降级。
     """
     if not enabled:
         return None
     try:
-        from mainspring_memory import SqliteBackend
+        import mainspring_memory  # noqa: F401  # 存在性探测:外挂缺失走降级分层
     except ImportError as exc:
         if explicit_db is not None:
             raise SystemExit(
@@ -135,7 +155,23 @@ def build_memory_backend(*, enabled: bool, explicit_db: str | None) -> Any | Non
             file=sys.stderr,
         )
         return None
-    return SqliteBackend(Path(explicit_db) if explicit_db is not None else DEFAULT_MEMORY_DB)
+
+    if explicit_db is not None:  # 逃生门:显式 sqlite 路径优先于跟随选型
+        from mainspring_memory import SqliteBackend
+
+        return SqliteBackend(Path(explicit_db))
+    if session_backend.strip().lower() == "postgres":
+        try:
+            from mainspring_memory.pg_backend import PostgresBackend
+        except ImportError as exc:
+            raise SystemExit(
+                "session backend=postgres 的记忆同库需要 asyncpg;"
+                '请 uv add "mainspring-memory[postgres]" 后重试'
+            ) from exc
+        return PostgresBackend(session_url)  # url 缺省 → 环境变量 / compose 默认 DSN
+    from mainspring_memory import SqliteBackend
+
+    return SqliteBackend(DEFAULT_MEMORY_DB)
 
 
 def build_general_agent(
@@ -274,7 +310,12 @@ async def _serve(args: argparse.Namespace) -> None:
 
             agent.tools.extend(mcp_tools)
             agent.hooks.append(ApprovalHook([tool.spec.name for tool in mcp_tools]))
-        backend = build_memory_backend(enabled=not args.no_memory, explicit_db=args.memory_db)
+        backend = build_memory_backend(
+            enabled=not args.no_memory,
+            explicit_db=args.memory_db,
+            session_backend=config.session.backend,  # T15-⑭:记忆落库跟随 session 后端
+            session_url=config.session.url,
+        )
         if backend is not None:
             from .memory_assembly import attach_memory
 
@@ -344,14 +385,14 @@ def main() -> None:
     parser.add_argument(
         "--no-memory",
         action="store_true",
-        help="关闭跨会话长期记忆(默认开启,.mainspring/memory.sqlite)",
+        help="关闭跨会话长期记忆(默认开启;落库档跟随 session 后端,见 mainspring.yaml)",
     )
     parser.add_argument(
         "--memory-db",
         default=None,
         help=(
-            f"跨会话记忆的 SQLite 库路径(默认 {DEFAULT_MEMORY_DB});"
-            "显式指定而外挂缺失 = 硬失败不静默降级"
+            "逃生门:强制记忆走 SQLite 库文件(默认跟随 session 后端——"
+            "postgres 同库 pg,否则 .mainspring/memory.sqlite);显式指定而依赖缺失 = 硬失败"
         ),
     )
     parser.add_argument(

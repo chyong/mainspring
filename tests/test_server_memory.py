@@ -150,3 +150,22 @@ def test_build_memory_backend_missing_extra_layers_failure(
         build_memory_backend(enabled=True, explicit_db=str(tmp_path / "m.sqlite"))
     # 默认增强不绑架零依赖启动:警告(实现打 stderr)后返回 None 继续
     assert build_memory_backend(enabled=True, explicit_db=None) is None
+
+
+def test_build_memory_backend_follows_postgres_session(tmp_path: Any) -> None:
+    """T15-⑭:session=postgres → 记忆同库 pg;``--memory-db`` 逃生门仍走 SQLite。"""
+    from mainspring_memory import SqliteBackend
+    from mainspring_memory.pg_backend import PostgresBackend
+    from mainspring_server.__main__ import build_memory_backend
+
+    dsn = "postgresql://mainspring:mainspring@localhost:5432/mainspring"
+    pg_backend = build_memory_backend(
+        enabled=True, explicit_db=None, session_backend="postgres", session_url=dsn
+    )
+    assert isinstance(pg_backend, PostgresBackend)
+    assert pg_backend.dsn == dsn  # 记忆与会话同库:同一 DSN
+
+    explicit = build_memory_backend(
+        enabled=True, explicit_db=str(tmp_path / "custom.sqlite"), session_backend="postgres"
+    )
+    assert isinstance(explicit, SqliteBackend)  # 逃生门优先于跟随选型

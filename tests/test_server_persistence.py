@@ -198,6 +198,29 @@ async def test_build_persistent_runner_wires_sqlite_checkpoint(tmp_path: Path) -
     assert build_persistent_runner(memory_config).checkpoint is not None  # 内核内存默认档
 
 
+async def test_build_persistent_runner_wires_postgres_checkpoint() -> None:
+    """backend=postgres → store 与 checkpoint 同源共享连接池(T15-⑭ pg 持久化默认档)。"""
+    import asyncpg
+    from mainspring_session_postgres import PostgresCheckpoint, PostgresSessionStore
+
+    postgres_dsn = "postgresql://mainspring:mainspring@127.0.0.1:5432/mainspring"
+    try:
+        probe = await asyncpg.connect(postgres_dsn, timeout=2)
+    except Exception as exc:
+        pytest.skip(f"Postgres 不可用({exc});请先启动 docker mainspring-postgres")
+    else:
+        await probe.close()
+
+    config = MainspringConfig(
+        model=ModelConfig(provider="openai", model="test-model"),
+        session=SessionConfig(backend="postgres", url=postgres_dsn),
+    )
+    runner = build_persistent_runner(config)
+    assert isinstance(runner.store, PostgresSessionStore)
+    assert isinstance(runner.checkpoint, PostgresCheckpoint)
+    await runner.checkpoint.aclose()  # 收口连接池,不留悬挂连接
+
+
 # ------------------------------------------------- ④:压缩与预算默认开启
 
 

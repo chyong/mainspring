@@ -922,7 +922,7 @@ dev = [
     { name = "import-linter" },
     { name = "mainspring-coding-tools" },
     { name = "mainspring-mcp" },
-    { name = "mainspring-memory" },
+    { name = "mainspring-memory", extra = ["postgres"] },
     { name = "mainspring-otel" },
     { name = "mainspring-sandbox" },
     { name = "mainspring-server" },
@@ -956,7 +956,7 @@ dev = [
     { name = "import-linter", specifier = ">=2.0" },
     { name = "mainspring-coding-tools", editable = "extras/mainspring-coding-tools" },
     { name = "mainspring-mcp", editable = "extras/mainspring-mcp" },
-    { name = "mainspring-memory", editable = "extras/mainspring-memory" },
+    { name = "mainspring-memory", extras = ["postgres"], editable = "extras/mainspring-memory" },
     { name = "mainspring-otel", editable = "extras/mainspring-otel" },
     { name = "mainspring-sandbox", editable = "extras/mainspring-sandbox" },
     { name = "mainspring-server", editable = "apps/mainspring-server" },
@@ -1007,8 +1007,17 @@ dependencies = [
     { name = "mainspring" },
 ]
 
+[package.optional-dependencies]
+postgres = [
+    { name = "asyncpg" },
+]
+
 [package.metadata]
-requires-dist = [{ name = "mainspring", editable = "." }]
+requires-dist = [
+    { name = "asyncpg", marker = "extra == 'postgres'", specifier = ">=0.29,<1" },
+    { name = "mainspring", editable = "." },
+]
+provides-extras = ["postgres"]
 
 [[package]]
 name = "mainspring-otel"

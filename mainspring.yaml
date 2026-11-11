@@ -36,11 +36,13 @@ model:
     timeout: 120.0
 
 # 会话存储:memory 内置;sqlite/redis/postgres 为 extras 外挂,装了即可切换。
-# T15-②b 默认 sqlite:历史与挂起审批快照(同源 checkpoint)落库,重启不丢;
-# 挂起的 run 重启后 GET /pending 仍可见,approve|deny 直接续跑。要内存档改回 memory。
+# T15-⑭ 默认 postgres:历史与挂起审批快照(同源 checkpoint)+ 长期记忆同落
+# 本地 Docker pg(mainspring-postgres 容器),重启不丢;挂起的 run 重启后
+# GET /pending 仍可见,approve|deny 直接续跑。要内存档改回 memory,
+# 要单文件档改回 sqlite(+ path)。
 session:
-  backend: sqlite
-  path: .mainspring/sessions.sqlite
+  backend: postgres
+  url: postgresql://mainspring:mainspring@localhost:5432/mainspring
 
 # MCP 接入(T15-⑧):配了 servers 才接,stdlib stdio / Streamable HTTP 两种传输;
 # 工具以 `{name}__{工具名}` 注册进聊天框,默认逐次人工审批(副作用不可预知)。

@@ -1,6 +1,7 @@
-"""T6-1:记忆后端契约(InMemory / SQLite-FTS / SQLite-LIKE 共用同一套用例)。
+"""T6-1:记忆后端契约(InMemory / SQLite-FTS / SQLite-LIKE / Postgres 共用同一套用例)。
 
 SQLite 两路双跑即「FTS 与 LIKE 行为一致」的验收证明;FTS 不可用环境自动落 LIKE 路。
+Postgres 路(T15-⑭)连不上本地 pg 自动跳过;ILIKE 档与 LIKE 档语义对齐即契约达标。
 契约条文见 `MemoryBackend` docstring:幂等按 id(first write wins)、全词元命中、
 updated_at 倒序取前 k、深拷贝隔离。
 """
@@ -8,10 +9,13 @@ updated_at 倒序取前 k、深拷贝隔离。
 from __future__ import annotations
 
 import asyncio
+import os
 import tomllib
+import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import asyncpg
 import pytest
 from mainspring_memory import (
     InMemoryBackend,
@@ -23,11 +27,42 @@ from mainspring_memory import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+POSTGRES_DSN = os.environ.get(
+    "MAINSPRING_TEST_POSTGRES_DSN",
+    "postgresql://mainspring:mainspring@127.0.0.1:5432/mainspring",
+)
 
-@pytest.fixture(params=["inmemory", "sqlite-fts", "sqlite-like"])
+
+async def _require_postgres() -> None:
+    """pg 不可用即跳过(本地开发起 docker mainspring-postgres 即可全量跑)。"""
+    try:
+        connection = await asyncpg.connect(POSTGRES_DSN, timeout=2)
+    except Exception as exc:
+        pytest.skip(f"Postgres 不可用({exc});请先启动 docker mainspring-postgres")
+    else:
+        await connection.close()
+
+
+@pytest.fixture(params=["inmemory", "sqlite-fts", "sqlite-like", "postgres"])
 async def backend(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[MemoryBackend]:
     if request.param == "inmemory":
         yield InMemoryBackend()
+        return
+    if request.param == "postgres":
+        await _require_postgres()
+        from mainspring_memory.pg_backend import PostgresBackend
+
+        # 随机表前缀 = 用例级表隔离(契约断言精确行数,不能共用共享表);
+        # 用毕 drop,序列随表级联删除(SERIAL 序列 OWNED BY 列)
+        prefix = f"ms_memtest_{uuid.uuid4().hex[:8]}_"
+        pg_backend = PostgresBackend(POSTGRES_DSN, table_prefix=prefix)
+        yield pg_backend
+        await pg_backend.aclose()
+        cleanup = await asyncpg.connect(POSTGRES_DSN)
+        try:
+            await cleanup.execute(f"DROP TABLE IF EXISTS {prefix}memories")
+        finally:
+            await cleanup.close()
         return
     yield SqliteBackend(tmp_path / "memory.db", use_fts=request.param == "sqlite-fts")
 

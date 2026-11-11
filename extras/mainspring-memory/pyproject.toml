@@ -8,6 +8,11 @@ dependencies = [
     "mainspring",
 ]
 
+# pg 存储档(pg_backend.py,可选):不点 postgres extra 就永不 import asyncpg,
+# 零依赖默认不绑架;server 装配 session=postgres 记忆同库时才需要
+[project.optional-dependencies]
+postgres = ["asyncpg>=0.29,<1"]
+
 [tool.uv.sources]
 mainspring = { workspace = true }
 

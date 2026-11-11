@@ -33,9 +33,13 @@ def _extras() -> list[tuple[str, dict[str, Any]]]:
 
 
 def test_dev_group_and_sources_cover_every_extra() -> None:
-    """裸 `uv sync` 一键装齐的前提:每个外挂都在 dev 组且有 workspace 映射。"""
+    """裸 `uv sync` 一键装齐的前提:每个外挂都在 dev 组且有 workspace 映射。
+
+    dev 组条目允许带 extras 标注(如 ``mainspring-memory[postgres]``——T15-⑭ 记忆
+    pg 档的可选依赖随 dev 一并装齐),归属判断按剥离标注后的裸包名对齐。
+    """
     root = _root_config()
-    dev = set(root["dependency-groups"]["dev"])
+    dev = {str(dep).split("[", maxsplit=1)[0] for dep in root["dependency-groups"]["dev"]}
     sources = root["tool"]["uv"]["sources"]
     members = root["tool"]["uv"]["workspace"]["members"]
 

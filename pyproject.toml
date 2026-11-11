@@ -36,7 +36,7 @@ dev = [
     "mainspring-session-redis",
     "mainspring-session-postgres",
     "mainspring-otel",
-    "mainspring-memory",
+    "mainspring-memory[postgres]",
     "mainspring-sandbox",
     "mainspring-coding-tools",
     # 应用层(M10):workspace 成员,随裸 uv sync 装齐,但发布流不构建它
@@ -114,6 +114,7 @@ mypy_path = [
     "extras/mainspring-mcp",
     "extras/mainspring-sandbox",
     "extras/mainspring-session-sqlite",
+    "extras/mainspring-session-postgres",
 ]
 plugins = ["pydantic.mypy"]
 
@@ -131,6 +132,11 @@ follow_imports = "skip"
 # extras/mainspring-session-sqlite:T15-②b 持久装配(open_sqlite 同源接线)同口径。
 [[tool.mypy.overrides]]
 module = "mainspring_session_sqlite.*"
+follow_imports = "skip"
+
+# extras/mainspring-session-postgres:T15-⑭ pg 持久装配(open_postgres 同源接线)同口径。
+[[tool.mypy.overrides]]
+module = "mainspring_session_postgres.*"
 follow_imports = "skip"
 
 # extras/mainspring-mcp:T15-⑧ server 装配(build_mcp_tools)import 它,同口径。
