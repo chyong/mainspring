@@ -40,6 +40,25 @@ from .app import AUTH_TOKEN_ENV, create_app
 DEFAULT_SESSION_INDEX = Path(".mainspring") / "sessions.json"
 
 
+def build_persistent_runner(config: MainspringConfig) -> Any:
+    """backend=sqlite 时 store 与 checkpoint 同源接线(T15-②b,§2.9 同源规则)。
+
+    挂起审批的权威面是内核 checkpoint 快照:checkpoint 持久化后,进程重启 →
+    GET /runs/{id}/pending 照常返回待审批清单,POST approve|deny 直接续跑
+    (Runner.approve 是纯协程,不依赖进程内 task;事件经 sink 重建 channel,
+    前端重订阅即可,协议零改动)。memory 后端保持内核默认内存 checkpoint。
+    """
+    from mainspring.config import build_sink
+    from mainspring.runner import Runner
+
+    if config.session.backend == "sqlite" and config.session.path:
+        from mainspring_session_sqlite import open_sqlite
+
+        store, checkpoint = open_sqlite(config.session.path)  # 同源:同一库文件
+        return Runner(store=store, sink=build_sink(config.tracing), checkpoint=checkpoint)
+    return build_runner(config)
+
+
 def build_general_agent(
     config: MainspringConfig,
     *,
@@ -136,7 +155,7 @@ def main() -> None:
         from .memory_assembly import attach_memory
 
         agent = attach_memory(agent, SqliteBackend(args.memory_db))
-    runner = build_runner(config)
+    runner = build_persistent_runner(config)
     app = create_app(
         runner=runner,
         agent=agent,

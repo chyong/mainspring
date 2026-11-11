@@ -27,6 +27,9 @@ from core.config import (
     build_runner as build_runner,
 )
 from core.config import (
+    build_sink as build_sink,
+)
+from core.config import (
     build_store as build_store,
 )
 from core.config import (
@@ -41,6 +44,7 @@ __all__ = [
     "build_agent",
     "build_model",
     "build_runner",
+    "build_sink",
     "build_store",
     "load_config_file",
 ]

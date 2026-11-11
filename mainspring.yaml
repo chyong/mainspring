@@ -35,9 +35,12 @@ model:
     max_output_tokens: 4096
     timeout: 120.0
 
-# 会话存储:memory 内置;sqlite/redis/postgres 为 extras 外挂,装了即可切换
+# 会话存储:memory 内置;sqlite/redis/postgres 为 extras 外挂,装了即可切换。
+# T15-②b 默认 sqlite:历史与挂起审批快照(同源 checkpoint)落库,重启不丢;
+# 挂起的 run 重启后 GET /pending 仍可见,approve|deny 直接续跑。要内存档改回 memory。
 session:
-  backend: memory
+  backend: sqlite
+  path: .mainspring/sessions.sqlite
 
 # 运行预算(T2-4 四件套,全部生效):任一超限都以优雅终态收尾(status=finished),
 # run_finished 事件写明耗尽口径与数字;无进展另带 escalate_to_human=True

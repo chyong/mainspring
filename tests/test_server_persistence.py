@@ -8,15 +8,27 @@ apps 层索引——本文件同时锁这条边界(重启后 store 为空,列表
 
 from __future__ import annotations
 
+import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 from mainspring.agent import Agent
-from mainspring.model import TestModel
+from mainspring.config import MainspringConfig, ModelConfig, SessionConfig
+from mainspring.model import ModelResponse, TestModel
 from mainspring.runner import Runner
+from mainspring.tracing import ConsoleSink
+from mainspring.types import Message, ToolCall, Usage
+from mainspring_coding_tools import SafetyPolicy
 from mainspring_server import create_app
-from mainspring_server.__main__ import DEFAULT_SESSION_INDEX
+from mainspring_server.__main__ import (
+    DEFAULT_SESSION_INDEX,
+    build_general_agent,
+    build_persistent_runner,
+)
+from mainspring_session_sqlite import SQLiteCheckpoint, SQLiteSessionStore
 
 
 def _make_app(index_path: Path | None) -> Any:
@@ -27,6 +39,16 @@ def _make_app(index_path: Path | None) -> Any:
         model=TestModel(["回答"]),
     )
     return create_app(runner=Runner(), agent=agent, session_index_path=index_path)
+
+
+async def _wait_pending(client: AsyncClient, run_id: str) -> dict[str, Any]:
+    """轮询审批快照:挂起是异步的,写类工具挂起后 pending 端点才有数据。"""
+    for _ in range(100):
+        response = await client.get(f"/runs/{run_id}/pending")
+        if response.status_code == 200:
+            return response.json()
+        await asyncio.sleep(0.02)
+    pytest.fail("审批快照未在超时内出现")
 
 
 async def test_default_session_index_constant_is_persistent_path() -> None:
@@ -71,3 +93,106 @@ async def test_memory_sessions_opt_out_keeps_in_memory(tmp_path: Path) -> None:
         assert (await client.get("/sessions")).json()["count"] == 1
     # 无文件产生
     assert not (tmp_path / ".mainspring").exists()
+
+
+# --------------------------------------------------------- ②b:挂起审批跨重启续跑
+
+WRITE_PAYLOAD = {"path": "resume/snippet.txt", "content": "def add(a, b):\n    return a + b\n"}
+
+
+def _sqlite_app(model: Any, db_path: Path) -> Any:
+    """sqlite 同源装配(store + checkpoint 同文件)= 重启等价物;装配面与 dev 一致。"""
+    config = MainspringConfig(
+        model=ModelConfig(provider="openai", model="test-model"),
+        session=SessionConfig(backend="sqlite", path=str(db_path)),
+    )
+    policy = SafetyPolicy(db_path.parent)
+    agent, previewer = build_general_agent(config, policy=policy, model=model)
+    return create_app(
+        runner=Runner(
+            store=SQLiteSessionStore(db_path),
+            sink=ConsoleSink(),
+            checkpoint=SQLiteCheckpoint(db_path),
+        ),
+        agent=agent,
+        previewer=previewer,
+    )
+
+
+async def test_pending_approval_survives_restart_and_resumes(tmp_path: Path) -> None:
+    """硬验收:写挂起 → 进程重启 → pending 仍可见 → approve → 续跑到落盘。"""
+    db_path = tmp_path / ".mainspring" / "sessions.sqlite"
+
+    # 共享 TestModel:app1 消费 write 轮,重启后 app2 续跑消费收尾轮
+    model = TestModel(
+        [
+            ModelResponse(
+                message=Message(
+                    role="assistant",
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            id="c1",
+                            name="write_file",
+                            arguments=json.dumps(WRITE_PAYLOAD, ensure_ascii=False),
+                        )
+                    ],
+                ),
+                usage=Usage(),
+                finish_reason="tool_calls",
+            ),
+            ModelResponse(
+                message=Message(role="assistant", content="重启后继续:已保存。"),
+                usage=Usage(),
+                finish_reason="stop",
+            ),
+        ]
+    )
+
+    app1 = _sqlite_app(model, db_path)
+    run_id: str
+    async with AsyncClient(transport=ASGITransport(app=app1), base_url="http://t") as client:
+        created = await client.post("/runs", json={"message": "保存为 resume/snippet.txt"})
+        assert created.status_code == 202, created.text
+        run_id = created.json()["run_id"]
+        # 挂起落库:快照在 sqlite checkpoint(save_step 先于 approval_pending);等待异步挂起
+        pending = await _wait_pending(client, run_id)
+        assert pending["calls"][0]["call_id"] == "c1"
+    del app1  # 「进程退出」:registry 与内存 checkpoint 全部消失
+
+    # 重启:全新 Runner / registry,仅同一 sqlite 文件
+    app2 = _sqlite_app(model, db_path)
+    async with AsyncClient(transport=ASGITransport(app=app2), base_url="http://t") as client:
+        # pending 权威面 = checkpoint 快照,与 registry 无关:照常可裁决
+        pending = await client.get(f"/runs/{run_id}/pending")
+        assert pending.status_code == 200, pending.text
+        assert [call["call_id"] for call in pending.json()["calls"]] == ["c1"]
+
+        approved = await client.post(f"/runs/{run_id}/approve", json={"call_id": "c1"})
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["status"] == "finished"  # 续跑到终态
+
+        # 续跑事件经 sink 重建 channel:SSE 可重新订阅并重放全程
+        events = await client.get(f"/runs/{run_id}/events")
+        assert events.status_code == 200
+        assert "RUN_FINISHED" in events.text
+
+    model.assert_exhausted()  # 两轮模型调用都发生:write → 重启后续跑收尾
+
+    # 硬验收:重启后批准的写操作真实落盘
+    target = db_path.parent / "resume" / "snippet.txt"
+    assert target.read_text(encoding="utf-8") == WRITE_PAYLOAD["content"]
+
+
+async def test_build_persistent_runner_wires_sqlite_checkpoint(tmp_path: Path) -> None:
+    """backend=sqlite → store 与 checkpoint 同源;memory → 保持内核默认。"""
+    config = MainspringConfig(
+        model=ModelConfig(provider="openai", model="test-model"),
+        session=SessionConfig(backend="sqlite", path=str(tmp_path / "w.sqlite")),
+    )
+    runner = build_persistent_runner(config)
+    assert isinstance(runner.store, SQLiteSessionStore)
+    assert isinstance(runner.checkpoint, SQLiteCheckpoint)
+
+    memory_config = MainspringConfig(model=ModelConfig(provider="openai", model="test-model"))
+    assert build_persistent_runner(memory_config).checkpoint is not None  # 内核内存默认档
