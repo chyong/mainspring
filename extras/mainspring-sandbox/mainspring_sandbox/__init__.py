@@ -14,6 +14,7 @@ from .engine import SandboxEngine, SubprocessEngine
 from .engines import BwrapEngine, SeatbeltEngine
 from .errors import SandboxError, SandboxViolation, UnsupportedEngine
 from .policy import SandboxPolicy
+from .windows_job import WindowsJobEngine
 
 __all__ = [
     "BwrapEngine",
@@ -24,5 +25,6 @@ __all__ = [
     "SeatbeltEngine",
     "SubprocessEngine",
     "UnsupportedEngine",
+    "WindowsJobEngine",
     "sandboxed",
 ]
