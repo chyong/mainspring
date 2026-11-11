@@ -3,7 +3,7 @@
   "provider": "testmodel",
   "model": "scripted",
   "case": "coding-agent",
-  "recorded_at": "2026-11-11T07:33:08+00:00",
+  "recorded_at": "2026-11-11T08:28:01+00:00",
   "interactions": [
     {
       "request": {
@@ -18,11 +18,14 @@
           "web_search",
           "web_fetch",
           "bash",
+          "bash_bg",
+          "job_status",
+          "job_kill",
           "todo_add",
           "todo_update",
           "todo_list"
         ],
-        "tools_digest": "35784360d9ca6a6f"
+        "tools_digest": "6d1faa953b6405a6"
       },
       "response": {
         "message": {
@@ -68,11 +71,14 @@
           "web_search",
           "web_fetch",
           "bash",
+          "bash_bg",
+          "job_status",
+          "job_kill",
           "todo_add",
           "todo_update",
           "todo_list"
         ],
-        "tools_digest": "35784360d9ca6a6f"
+        "tools_digest": "6d1faa953b6405a6"
       },
       "response": {
         "message": {

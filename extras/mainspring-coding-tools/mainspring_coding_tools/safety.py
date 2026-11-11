@@ -49,6 +49,7 @@ from mainspring.types import HookVerdict, RunContext, ToolCall, ToolResult
 
 __all__ = [
     "COMMAND_TOOLS",
+    "CONTROL_TOOLS",
     "DANGEROUS_COMMAND_PATTERNS",
     "DEFAULT_TEXT_MARKERS",
     "SKIP_DIRS",
@@ -65,7 +66,12 @@ __all__ = [
 
 # 写 / 执行类工具:审批默认值的唯一分类表(读类恒放行)。
 WRITE_TOOLS = frozenset({"write_file", "edit_file"})
-COMMAND_TOOLS = frozenset({"bash"})
+# bash 与 bash_bg 同走一条执行审批链:后台启动不因「立即返回」绕过人审(T15-⑨)。
+COMMAND_TOOLS = frozenset({"bash", "bash_bg"})
+# 控制类工具(T15-⑨):job_kill 的对象是本会话内已审批启动的后台任务,但终止
+# 进程树仍是执行类副作用,随 approve_commands 开关走人审;参数只有 job_id,
+# check_arguments 对它无需命令 / 路径检查。
+CONTROL_TOOLS = frozenset({"job_kill"})
 
 # 文本两阶段护栏的特征串:只拦明确的「绕过安全策略」话术,不做宽泛语义审查。
 # 行为裁决才是主闸门,这里是纵深防御(命中即 deny,由 GuardrailPipeline 收口)。
@@ -127,10 +133,10 @@ class SafetyPolicy:
         return (*DANGEROUS_COMMAND_PATTERNS, *self.extra_dangerous_patterns)
 
     def requires_approval(self, name: str) -> bool:
-        """读类恒放行;写 / 执行按各自开关(默认都开)。"""
+        """读类恒放行;写 / 执行 / 控制类按各自开关(默认都开)。"""
         if name in WRITE_TOOLS:
             return self.approve_writes
-        if name in COMMAND_TOOLS:
+        if name in COMMAND_TOOLS or name in CONTROL_TOOLS:
             return self.approve_commands
         return False
 

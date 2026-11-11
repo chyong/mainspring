@@ -11,6 +11,7 @@ core 零改动,外挂可整体卸载;与既有 extras 同规格(workspace 成员
     search.py   只读检索:glob、grep(T10-2)
     web.py      出网工具:web_search、web_fetch(stdlib urllib + SSRF 防线,T15-⑥)
     shell.py    命令执行:bash,沙箱引擎经装配层注入(T10-4)
+    jobs.py     后台任务:bash_bg / job_status / job_kill(T15-⑨)
     coding.py   todo 任务清单工具 + 编码 Agent 装配工厂(T10-5 / T10-7)
     safety.py   SafetyPolicy:项目根白名单 / 危险命令表 / 审批默认值(T10-6)
     payload.py  结构化 payload 契约:版本号 / 基类 / 截断标志(T10-2 起)
@@ -66,9 +67,12 @@ from .files import (
     build_write_tools,
     preview_diff_payload,
 )
+from .jobs import JobManager, build_background_tools
 from .payload import PAYLOAD_VERSION
 from .persona import CODING_PERSONA, PERSONA_NAME, PERSONA_VERSION
 from .safety import (
+    COMMAND_TOOLS,
+    CONTROL_TOOLS,
     ApprovalHook,
     CommandSafetyHook,
     SafetyHook,
@@ -85,6 +89,8 @@ from .web import build_web_tools, web_fetch_payload, web_search_payload
 __all__ = [
     "CODING_AGENT_NAME",
     "CODING_PERSONA",
+    "COMMAND_TOOLS",
+    "CONTROL_TOOLS",
     "DEFAULT_INSTRUCTIONS",
     "DEFAULT_MAX_TURNS",
     "DEFAULT_TOKEN_BUDGET",
@@ -96,6 +102,7 @@ __all__ = [
     "CommandEngine",
     "CommandPolicy",
     "CommandSafetyHook",
+    "JobManager",
     "LocalEngine",
     "SafetyHook",
     "SafetyPolicy",
@@ -107,6 +114,7 @@ __all__ = [
     "TodoStatus",
     "UnsafeCommand",
     "UnsafePath",
+    "build_background_tools",
     "build_coding_agent",
     "build_coding_tools",
     "build_file_tools",

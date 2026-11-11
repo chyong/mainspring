@@ -44,6 +44,7 @@ from mainspring.tool import Tool, tool
 from mainspring.types import HookVerdict, RunConfig, RunContext, ToolCall, ToolResult
 
 from .files import build_file_tools
+from .jobs import build_background_tools
 from .payload import base_payload
 from .persona import CODING_PERSONA, PERSONA_NAME, PERSONA_VERSION
 from .safety import SafetyPolicy
@@ -263,12 +264,14 @@ def build_coding_tools(
 
     引擎由装配层注入:本模块不 import ``mainspring_sandbox``,守住 extras
     independence 契约;不注入时 ``build_shell_tools`` 落 LocalEngine(①防误伤档)。
+    后台任务三件套(T15-⑨)紧跟前台 bash:同一引擎、同一审批链,登记表独立。
     """
     return [
         *build_file_tools(policy),
         *build_search_tools(policy),
         *build_web_tools(),
         *build_shell_tools(policy, engine=engine, command_policy=command_policy),
+        *build_background_tools(policy, engine=engine, command_policy=command_policy),
         *build_todo_tools(),
     ]
 

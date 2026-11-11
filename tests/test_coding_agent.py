@@ -56,6 +56,9 @@ EXPECTED_TOOLS = [
     "web_search",  # T15-⑥ web 工具包:出网通道(搜索 / 抓取)
     "web_fetch",
     "bash",
+    "bash_bg",  # T15-⑨ 后台任务三件套:长构建 / dev server 不阻塞
+    "job_status",
+    "job_kill",
     "todo_add",
     "todo_update",
     "todo_list",

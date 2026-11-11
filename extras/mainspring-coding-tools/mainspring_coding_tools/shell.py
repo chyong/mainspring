@@ -184,6 +184,53 @@ def _terminate(proc: subprocess.Popen[bytes]) -> None:
             proc.wait(timeout=2.0)
 
 
+def _spawn(
+    policy: SafetyPolicy,
+    command: str,
+    engine: CommandEngine,
+    config: CommandPolicy,
+) -> tuple[subprocess.Popen[bytes], Any]:
+    """安全检查之后的公共启动路径(前台 ``run_command`` 与后台任务共用)。
+
+    引擎启动前缀(可选强隔离)→ cmd /c 整串(Windows)或 argv 列表(POSIX)→
+    Popen → ``attach`` 句柄钩子(可选)。返回 ``(proc, handle)``,句柄由调用方在
+    生命周期结束时 ``release``;前台命令随 communicate 收尾,后台任务随收割终止。
+    """
+    check_command(policy, command)  # 纵深防御:Hook 漏挂时这里仍然拒绝
+    prefix = _engine_prefix(engine, config)
+    shell = os.environ.get("COMSPEC", "cmd.exe") if os.name == "nt" else "/bin/sh"
+    flag = "/c" if os.name == "nt" else "-c"
+    # Windows 的 cmd.exe /c 对 argv 列表里的嵌套双引号会拆碎(实测
+    # `python -c "print(1)"` 会变成 `-c "import` + 语法错误),必须传整条命令
+    # 字符串让 cmd 自己按命令行解析;POSIX 侧保持 argv 列表,强隔离前缀才拼得上。
+    if os.name == "nt":
+        if prefix:
+            raise ValueError(
+                "Windows 走 cmd /c 整串形态,不支持前缀型强隔离引擎;"
+                "Windows 侧约束请注入 WindowsJobEngine(attach/release 钩子)"
+            )
+        launch: str | list[str] = f'"{shell}" {flag} {command}'
+    else:
+        launch = [*prefix, shell, flag, command]
+    proc = subprocess.Popen(
+        launch,
+        cwd=policy.root,  # 工作目录由宿主定死,模型无法传参改它
+        stdin=subprocess.DEVNULL,  # 不许等输入(MCP/单通道协议的死等教训)
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=engine.env(config),
+    )
+    handle: Any = None
+    attach = getattr(engine, "attach", None)
+    if callable(attach):
+        try:
+            handle = attach(proc)  # 句柄型引擎在 Popen 后挂约束(Job Object)
+        except BaseException:
+            proc.kill()  # 挂约束失败不留孤儿,再原样上抛
+            raise
+    return proc, handle
+
+
 def run_command(
     policy: SafetyPolicy,
     command: str,
@@ -205,40 +252,8 @@ def run_command(
     limit = min(
         _MAX_OUTPUT_CHARS, max_output_chars if max_output_chars > 0 else config.max_output_chars
     )
-    check_command(policy, command)  # 纵深防御:Hook 漏挂时这里仍然拒绝
-
-    prefix = _engine_prefix(chosen, config)
-    shell = os.environ.get("COMSPEC", "cmd.exe") if os.name == "nt" else "/bin/sh"
-    flag = "/c" if os.name == "nt" else "-c"
-    # Windows 的 cmd.exe /c 对 argv 列表里的嵌套双引号会拆碎(实测
-    # `python -c "print(1)"` 会变成 `-c "import` + 语法错误),必须传整条命令
-    # 字符串让 cmd 自己按命令行解析;POSIX 侧保持 argv 列表,强隔离前缀才拼得上。
-    if os.name == "nt":
-        if prefix:
-            raise ValueError(
-                "Windows 走 cmd /c 整串形态,不支持前缀型强隔离引擎;"
-                "Windows 侧约束请注入 WindowsJobEngine(attach/release 钩子)"
-            )
-        launch: str | list[str] = f'"{shell}" {flag} {command}'
-    else:
-        launch = [*prefix, shell, flag, command]
     started = time.monotonic()
-    proc = subprocess.Popen(
-        launch,
-        cwd=policy.root,  # 工作目录由宿主定死,模型无法传参改它
-        stdin=subprocess.DEVNULL,  # 不许等输入(MCP/单通道协议的死等教训)
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=chosen.env(config),
-    )
-    handle: Any = None
-    attach = getattr(chosen, "attach", None)
-    if callable(attach):
-        try:
-            handle = attach(proc)  # 句柄型引擎在 Popen 后挂约束(Job Object)
-        except BaseException:
-            proc.kill()  # 挂约束失败不留孤儿,再原样上抛
-            raise
+    proc, handle = _spawn(policy, command, chosen, config)
     timed_out = False
     try:
         out, err = proc.communicate(timeout=timeout)
