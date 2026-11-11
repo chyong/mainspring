@@ -1048,6 +1048,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "mainspring" },
     { name = "mainspring-coding-tools" },
+    { name = "mainspring-sandbox" },
     { name = "mainspring-session-sqlite" },
     { name = "uvicorn" },
 ]
@@ -1057,6 +1058,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.160,<0.170" },
     { name = "mainspring", editable = "." },
     { name = "mainspring-coding-tools", editable = "extras/mainspring-coding-tools" },
+    { name = "mainspring-sandbox", editable = "extras/mainspring-sandbox" },
     { name = "mainspring-session-sqlite", editable = "extras/mainspring-session-sqlite" },
     { name = "uvicorn", specifier = ">=0.30,<1" },
 ]
