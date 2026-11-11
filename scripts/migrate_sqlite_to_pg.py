@@ -5,6 +5,7 @@
 
     sessions.sqlite  messages 表 → ms_messages;runs 表 → ms_runs(同源 checkpoint)
     memory.sqlite    memories 表 → ms_memories(pg 记忆后端建表)
+    sessions.json    会话登记表 → ms_sessions(T15-⑭b:侧栏索引也进 pg,零文件)
 
 用法::
 
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -84,8 +86,9 @@ async def migrate(dsn: str, data_dir: Path, *, keep_files: bool) -> None:
     sessions_db = data_dir / "sessions.sqlite"
     memory_db = data_dir / "memory.sqlite"
 
-    # 建表 DDL 从后端模块 import(不复制 SQL):表结构永远与运行时实现对齐
+    # 建表 DDL 从各层模块 import(不复制 SQL):表结构永远与运行时实现对齐
     from mainspring_memory.pg_backend import _schema as memory_schema
+    from mainspring_server.sessions import SESSIONS_SCHEMA
     from mainspring_session_postgres import _SCHEMA as session_schema
 
     pool = await asyncpg.create_pool(dsn, min_size=1, max_size=4)
@@ -93,6 +96,7 @@ async def migrate(dsn: str, data_dir: Path, *, keep_files: bool) -> None:
         async with pool.acquire() as connection:
             await connection.execute(session_schema)
             await connection.execute(memory_schema("ms_memories"))
+            await connection.execute(SESSIONS_SCHEMA)
 
         summary: list[tuple[str, int]] = []
 
@@ -137,8 +141,30 @@ async def migrate(dsn: str, data_dir: Path, *, keep_files: bool) -> None:
             finally:
                 source.close()
 
+        # T15-⑭b:侧栏会话登记表一并进 pg,server 零文件
+        index_path = data_dir / "sessions.json"
+        if index_path.exists():
+            data = json.loads(index_path.read_text(encoding="utf-8"))
+            count, _ = await _migrate_rows(
+                pool,
+                [
+                    (record["session_id"], float(record["created_at"]))
+                    for record in data.get("sessions", {}).values()
+                ],
+                label="sessions.json → ms_sessions",
+                insert_sql=(
+                    "INSERT INTO ms_sessions (session_id, created_at) VALUES ($1, $2) "
+                    "ON CONFLICT (session_id) DO NOTHING"
+                ),
+                exists_sql=(
+                    "SELECT 1::int FROM ms_sessions"
+                    " WHERE session_id = $1 AND created_at = $2 LIMIT 1"
+                ),
+            )
+            summary.append(("sessions.json(会话登记表)", count))
+
         if not summary:
-            print(f"{data_dir} 下没有可迁移的 sqlite 文件,无事可做。")
+            print(f"{data_dir} 下没有可迁移的 sqlite / 登记文件,无事可做。")
             return
 
         print("迁移完成(全部通过存在性校验):")
@@ -148,16 +174,20 @@ async def migrate(dsn: str, data_dir: Path, *, keep_files: bool) -> None:
         await pool.close()
 
     if keep_files:
-        print("--keep-files:保留 sqlite 数据文件。")
+        print("--keep-files:保留数据文件。")
         return
 
-    # 全部校验通过才走到这里:删数据文件(连带 WAL / SHM 边车,若有)
+    # 全部校验通过才走到这里:删数据文件(sqlite 连带 WAL / SHM 边车,若有)
     for path in (sessions_db, memory_db):
         for suffix in ("", "-wal", "-shm"):
             candidate = Path(str(path) + suffix)
             if candidate.exists():
                 candidate.unlink()
                 print(f"已删除 {candidate}")
+    index_path = data_dir / "sessions.json"
+    if index_path.exists():
+        index_path.unlink()
+        print(f"已删除 {index_path}")
 
 
 def main() -> None:

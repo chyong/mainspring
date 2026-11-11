@@ -32,6 +32,10 @@ htmlcov/
 # 本地工作区辅助数据(记忆日志等,不入库)
 .workbuddy/
 
+# server 运行时状态(T15-⑭:会话 / checkpoint / 记忆 / 登记表已全落本地 Docker
+# pg,.mainspring 只剩 uploads 等临时产物,一律不入库)
+.mainspring/
+
 # 评测产物(每次跑都不一样;夹具是数据要提交,报告不是)
 evals/report.md
 evals/report.json

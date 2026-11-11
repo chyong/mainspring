@@ -1,15 +1,18 @@
-"""T15-②a 状态持久化验收:会话索引跨进程重启不丢。
+"""T15-②a / T15-⑭b 状态持久化验收:会话索引跨进程重启不丢。
 
-默认装配(``--session-index`` 默认 ``.mainspring/sessions.json``)下,侧栏
-会话登记表落 JSON;server 重启(= 新建 app 指向同一文件)后列表照常恢复,
-历史消息仍由 core store 读回。会话内容与登记分离:内容在 store,登记在
-apps 层索引——本文件同时锁这条边界(重启后 store 为空,列表仍在,消息数为 0)。
+默认装配(session backend=postgres)下,侧栏会话登记表落 pg `ms_sessions` 表
+(与内容同库,零文件);非 pg 档退 JSON(``--session-index`` 默认
+``.mainspring/sessions.json``)。server 重启(= 新建 index / app 指向同一库存)
+后列表照常恢复,历史消息仍由 core store 读回。会话内容与登记分离:内容在
+store,登记在 apps 层索引——本文件同时锁这条边界(重启后 store 为空,列表仍在,
+消息数为 0)。
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -219,6 +222,53 @@ async def test_build_persistent_runner_wires_postgres_checkpoint() -> None:
     assert isinstance(runner.store, PostgresSessionStore)
     assert isinstance(runner.checkpoint, PostgresCheckpoint)
     await runner.checkpoint.aclose()  # 收口连接池,不留悬挂连接
+
+
+async def test_session_index_pg_roundtrip() -> None:
+    """T15-⑭b:dsn 档登记落 ms_sessions 表,新实例 load() 恢复(重启语义)。"""
+    import asyncpg
+    from mainspring_server.sessions import SessionIndex
+
+    postgres_dsn = "postgresql://mainspring:mainspring@127.0.0.1:5432/mainspring"
+    try:
+        probe = await asyncpg.connect(postgres_dsn, timeout=2)
+    except Exception as exc:
+        pytest.skip(f"Postgres 不可用({exc});请先启动 docker mainspring-postgres")
+    else:
+        await probe.close()
+
+    marker = uuid.uuid4().hex  # 随机标记防并发污染共享表
+    sid_a, sid_b = f"sess_idx_{marker}_a", f"sess_idx_{marker}_b"
+    index = SessionIndex(dsn=postgres_dsn)
+    created = await index.create(sid_a)
+    assert created["session_id"] == sid_a
+    await index.create(sid_b)
+    assert (await index.create(sid_a))["created_at"] == created["created_at"]  # 幂等先写者胜
+    assert index.list_ids() == [sid_a, sid_b]
+    assert await index.delete(sid_b) is True
+    assert await index.delete(sid_b) is False  # 已删,再删静默 False
+    await index.aclose()
+
+    restored = SessionIndex(dsn=postgres_dsn)  # 重启 = 全新实例
+    await restored.load()
+    try:
+        # 共享表里有迁移进来的真实历史登记,只按随机标记核对本次用例的行
+        mine = [sid for sid in restored.list_ids() if sid.startswith(f"sess_idx_{marker}")]
+        assert mine == [sid_a]
+        assert restored.get(sid_a) is not None
+        assert restored.get(sid_b) is None
+    finally:
+        assert await restored.delete(sid_a) is True  # 清场
+        await restored.aclose()
+
+
+def test_create_app_session_index_dsn_passthrough() -> None:
+    """T15-⑭b:dsn 透传 = pg 档(不走 JSON);None = JSON 档(原行为)。"""
+    dsn = "postgresql://mainspring:mainspring@127.0.0.1:5432/mainspring"
+    pg_app = create_app(session_index_dsn=dsn)
+    assert pg_app.state.ms.session_index.dsn == dsn
+    json_app = create_app(session_index_path=Path("idx.json"))
+    assert json_app.state.ms.session_index.dsn is None
 
 
 # ------------------------------------------------- ④:压缩与预算默认开启

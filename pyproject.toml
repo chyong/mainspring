@@ -139,6 +139,12 @@ follow_imports = "skip"
 module = "mainspring_session_postgres.*"
 follow_imports = "skip"
 
+# asyncpg 无 py.typed(T15-⑭:apps 层 SessionIndex pg 档直连 pg 用到它);
+# 已安装但缺标注,ignore_missing_imports 让调用面退为 Any,签名真值由 pg 契约测试守护。
+[[tool.mypy.overrides]]
+module = ["asyncpg", "asyncpg.*"]
+ignore_missing_imports = true
+
 # extras/mainspring-mcp:T15-⑧ server 装配(build_mcp_tools)import 它,同口径。
 [[tool.mypy.overrides]]
 module = "mainspring_mcp.*"

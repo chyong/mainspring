@@ -8,14 +8,16 @@ server 自身零业务逻辑;模型 / 会话后端 / 预算只改 yaml(ADR-004)�
 **与 build_coding_agent 同口径,policy.build_controls() 的审批 Hook 必挂**——
 只注入 tools 不挂 Hook 会让写 / 执行类操作绕过 require_approval 直接落盘,
 那是安全链断路。安全边界 = 启动目录(``--root`` 可指定);``--no-tools`` 退回
-无工具的纯对话装配。**状态持久化(T15-②)**:会话索引默认落盘
-``.mainspring/sessions.json``(重启后侧栏列表不丢;``--memory-sessions`` 退回
-纯内存档)。会话内容与挂起审批快照跟随 yaml `session.backend`——默认 postgres
-(T15-⑭,本地 Docker pg 同源 store+checkpoint+记忆库)。记忆接入(T12-5 /
-T15-④ / T15-⑭):**默认开启且跟随 session 后端**——postgres 档记忆同库 pg,
-其余档 SQLite ``.mainspring/memory.sqlite``;``--memory-db <path>`` 强制 SQLite
-文件(逃生门;依赖缺失 = 硬失败不静默降级),``--no-memory`` 显式关闭,默认档
-外挂缺失 = stderr 警告后继续(默认增强不绑架零依赖启动)。
+无工具的纯对话装配。**状态持久化(T15-②)**:会话登记表跟随 session 后端——
+postgres 档落 ms_sessions 表(与内容同库,零文件,``--memory-sessions`` 退纯内存档),
+其余档 JSON ``.mainspring/sessions.json``。会话内容与挂起审批快照跟随
+yaml `session.backend`——默认 postgres(T15-⑭,本地 Docker pg 同源
+store+checkpoint+记忆+登记表)。
+记忆接入(T12-5 / T15-④ / T15-⑭):**默认开启且跟随 session 后端**——
+postgres 档记忆同库 pg,其余档 SQLite ``.mainspring/memory.sqlite``;
+``--memory-db <path>`` 强制 SQLite 文件(逃生门;依赖缺失 = 硬失败不静默降级),
+``--no-memory`` 显式关闭,默认档外挂缺失 = stderr 警告后继续(默认增强不绑架
+零依赖启动)。
 
 **MCP 接入(T15-⑧)**:yaml `mcp.servers` 配了才接(stdio / Streamable HTTP),
 连接与 uvicorn 同一事件循环;MCP 工具追加在编码工具集之后,**默认 require_approval**;
@@ -323,18 +325,25 @@ async def _serve(args: argparse.Namespace) -> None:
             if no_web_agent is not None:
                 no_web_agent = attach_memory(no_web_agent, backend)
         runner = build_persistent_runner(config)
+        # 会话索引持久档(T15-⑭b):session backend=postgres → 登记表落 ms_sessions
+        # (与内容同库,零文件);其余档退 JSON 文件。起服前 load() 从库拉回登记,
+        # 重启后侧栏列表照常恢复
+        session_dsn = config.session.url if config.session.backend == "postgres" else None
         app = create_app(
             runner=runner,
             agent=agent,
             no_web_agent=no_web_agent,
             web_hard_disabled=web_hard_disabled,
             session_index_path=None if args.memory_sessions else Path(args.session_index),
+            session_index_dsn=None if args.memory_sessions else session_dsn,
             previewer=previewer,
             auth_token=args.auth_token,
             static_dir=args.web_dist,
             run_config=build_run_budget(config),  # T15-④:运行预算默认开启,yaml 可覆盖
             uploads_dir=root / "uploads",  # T15-⑤:上传落盘 <root>/uploads,read_file 可直读
         )
+        if not args.memory_sessions:
+            await app.state.ms.session_index.load()
         await uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port)).serve()
     finally:
         for client in mcp_clients:
@@ -370,7 +379,10 @@ def main() -> None:
     parser.add_argument(
         "--session-index",
         default=str(DEFAULT_SESSION_INDEX),
-        help=f"会话索引持久化文件(默认 {DEFAULT_SESSION_INDEX};重启后侧栏列表不丢)",
+        help=(
+            f"会话索引 JSON 文件(默认 {DEFAULT_SESSION_INDEX});仅非 pg 档使用——"
+            "session backend=postgres 时登记表落 ms_sessions 表,零文件(本参数不生效)"
+        ),
     )
     parser.add_argument(
         "--memory-sessions",

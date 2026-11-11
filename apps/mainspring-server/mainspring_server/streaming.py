@@ -52,6 +52,7 @@ class AppState:
         web_hard_disabled: bool = False,
         deps_factory: Callable[[], Any] | None = None,
         session_index_path: Path | None = None,
+        session_index_dsn: str | None = None,
         previewer: Callable[[Any], dict[str, Any]] | None = None,
         run_config: Any | None = None,
         uploads_dir: Path | None = None,
@@ -74,7 +75,9 @@ class AppState:
         # 装配层传 policy.root 的直接子目录,响应里的相对路径模型 read_file 才可用
         self.uploads_dir = uploads_dir
         self.registry = RunRegistry()
-        self.session_index = SessionIndex(session_index_path)
+        # 会话索引持久档(T15-⑭b):dsn 给定 = ms_sessions 表(session backend=
+        # postgres,零文件);否则 JSON 文件(None = 纯内存,测试档)
+        self.session_index = SessionIndex(session_index_path, dsn=session_index_dsn)
         if runner is not None:
             # 事件面接管:Runner 的 sink 换成 fan-out,终端原有消费方由装配层
             # 自行决定是否经 FanoutSink 转发(本卡直接替换,core 不动)
