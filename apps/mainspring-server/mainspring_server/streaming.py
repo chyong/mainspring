@@ -51,6 +51,7 @@ class AppState:
         session_index_path: Path | None = None,
         previewer: Callable[[Any], dict[str, Any]] | None = None,
         run_config: Any | None = None,
+        uploads_dir: Path | None = None,
     ) -> None:
         self.runner = runner
         self.agent = agent
@@ -60,6 +61,9 @@ class AppState:
         self.previewer = previewer
         # 每次 run 的 RunConfig(如 approval_ttl):装配层定,spawn 透传 runner.run
         self.run_config = run_config
+        # 上传落盘目录(T15-⑤):None = /uploads 端点 501 占位(骨架纪律);
+        # 装配层传 policy.root 的直接子目录,响应里的相对路径模型 read_file 才可用
+        self.uploads_dir = uploads_dir
         self.registry = RunRegistry()
         self.session_index = SessionIndex(session_index_path)
         if runner is not None:

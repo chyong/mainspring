@@ -23,9 +23,10 @@ import hmac
 import json
 import os
 from collections.abc import AsyncIterator, Sequence
-from typing import Any
+from pathlib import Path, PurePosixPath
+from typing import Annotated, Any
 
-from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
+from fastapi import APIRouter, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from mainspring.errors import AgentRunError
@@ -51,7 +52,11 @@ _TERMINAL_EVENTS = frozenset({"RUN_FINISHED", "RUN_ERROR"})
 # 鉴权只拦「协议面」:存活探针 / OpenAPI 文档 / 静态资源与 SPA 入口必须可无令牌
 # 加载,否则开鉴权后 index.html 也 401,Web 与桌面壳直接白屏(P0-1 修复)。
 # 协议面前缀在此集中声明,新增 REST 组时同步追加即可。
-_PROTECTED_PREFIXES = ("/runs", "/sessions")
+_PROTECTED_PREFIXES = ("/runs", "/sessions", "/uploads")
+
+# 上传单文件上限(T15-⑤):模型消费的是文本(上下文预算 120k tokens),
+# 超大文件应让模型自己用 read_file 分段读,这里只兜「一次传爆」
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
 
 def _requires_token(method: str, path: str) -> bool:
@@ -72,6 +77,7 @@ health_router = APIRouter(tags=["healthz"])
 # 收敛为单 router 消除,路由形状(ADR-016 冻结)不变
 runs_router = APIRouter(prefix="/runs", tags=["runs"])
 sessions_router = APIRouter(prefix="/sessions", tags=["sessions"])
+uploads_router = APIRouter(prefix="/uploads", tags=["uploads"])
 
 
 class RunRequest(BaseModel):
@@ -141,6 +147,70 @@ def _map_decision_error(exc: Any, run_id: str) -> HTTPException:
 @health_router.get("/healthz")
 async def healthz() -> dict[str, str]:
     return {"status": "ok", "app": APP_NAME, "version": APP_VERSION}
+
+
+def _sanitize_filename(raw: str) -> str:
+    """上传文件名清洗(T15-⑤):剥路径成分只留 basename,拒绝空名与残留点段。
+
+    客户端 filename 不可信:含 `/`、`\\`、`..` 的都按攻击样本处理。正反斜杠统一
+    按 POSIX 分段后取末段;清洗后为空 / 拒收。落盘名再过重名递增,不覆盖既有文件。
+    """
+    cleaned = PurePosixPath(raw.replace("\\", "/")).name
+    if not cleaned or cleaned in {".", ".."}:
+        raise HTTPException(status_code=422, detail=f"非法文件名:{raw!r}")
+    return cleaned
+
+
+def _unique_name(directory: Path, name: str) -> str:
+    """重名自动改名 a.txt → a-1.txt → a-2.txt(上传永不覆盖既有文件)。"""
+    stem, suffix = Path(name).stem, Path(name).suffix
+    candidate, counter = name, 1
+    while (directory / candidate).exists():
+        candidate = f"{stem}-{counter}{suffix}"
+        counter += 1
+    return candidate
+
+
+@uploads_router.post("")
+async def upload_files(http: Request, files: Annotated[list[UploadFile], File()]) -> JSONResponse:
+    """上传文件落盘 workspace(T15-⑤):零改 core,消息侧以相对路径引用。
+
+    落盘目录是装配层注入的 uploads_dir(dev 入口 = `<root>/uploads`,与编码
+    工具的 SafetyPolicy.root 同源),响应里的 `path` 是 `uploads/<name>` 相对
+    路径——模型拿它调 read_file 即可读到内容,文本类附件因此开箱可用;真正的
+    二进制多模态(图像进上下文)需要 core Part 支持,本卡不碰。
+
+    边界:单文件 ≤ MAX_UPLOAD_BYTES(超了让模型自己分段读);文件名清洗 +
+    重名递增,绝不覆盖既有文件;目录遍历在清洗层被剥掉。
+    """
+    ms = http.app.state.ms
+    if ms.uploads_dir is None:
+        return _todo("T15-⑤")
+    saved: list[dict[str, Any]] = []
+    for file in files:
+        if file.size is not None and file.size > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"文件 {file.filename!r} 超过单文件上限({MAX_UPLOAD_BYTES} 字节)",
+            )
+        data = await file.read()
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"文件 {file.filename!r} 超过单文件上限({MAX_UPLOAD_BYTES} 字节)",
+            )
+        name = _sanitize_filename(file.filename or "")
+        ms.uploads_dir.mkdir(parents=True, exist_ok=True)
+        stored = _unique_name(ms.uploads_dir, name)
+        (ms.uploads_dir / stored).write_bytes(data)
+        saved.append(
+            {
+                "name": stored,
+                "path": f"{ms.uploads_dir.name}/{stored}",
+                "size": len(data),
+            }
+        )
+    return JSONResponse(status_code=201, content={"files": saved})
 
 
 @runs_router.post("")
@@ -403,6 +473,7 @@ def create_app(
     session_index_path: Any | None = None,
     previewer: Any | None = None,
     run_config: Any | None = None,
+    uploads_dir: Any | None = None,
     auth_token: str | None = None,
     cors_origins: Sequence[str] | None = None,
     static_dir: Any | None = None,
@@ -436,6 +507,7 @@ def create_app(
         session_index_path=session_index_path,
         previewer=previewer,
         run_config=run_config,
+        uploads_dir=uploads_dir,
     )
     if cors_origins:
         app.add_middleware(
@@ -456,7 +528,7 @@ def create_app(
                 return await call_next(request)
             return JSONResponse(status_code=401, content={"detail": "缺少或无效的 Bearer 令牌"})
 
-    for router in (health_router, runs_router, sessions_router):
+    for router in (health_router, runs_router, sessions_router, uploads_router):
         app.include_router(router)
     if static_dir is not None:
         # 静态面挂最后:API 路由已注册在前,Mount "/" 只兜未匹配路径(html=True

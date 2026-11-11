@@ -24,6 +24,7 @@ EXPECTED_ROUTES = {
     ("GET", "/runs/{run_id}/pending"),
     ("POST", "/runs/{run_id}/approve"),
     ("POST", "/runs/{run_id}/deny"),
+    ("POST", "/uploads"),  # T15-⑤ 文件上传(未注入 uploads_dir = 501 占位)
 }
 
 _NOT_IMPLEMENTED = {
@@ -36,6 +37,7 @@ _NOT_IMPLEMENTED = {
     ("GET", "/runs/{run_id}/pending"),
     ("POST", "/runs/{run_id}/approve"),
     ("POST", "/runs/{run_id}/deny"),
+    ("POST", "/uploads"),
 }
 
 
@@ -124,10 +126,13 @@ def test_five_route_groups_are_registered_and_unimplemented_ones_are_501() -> No
         # T11-5 起带 ApprovalDecision 校验,须合法 body 才进 501 分支
         ("POST", "/runs/run_1/approve", {"json": {"call_id": "c1"}}),
         ("POST", "/runs/run_1/deny", {"json": {"call_id": "c1"}}),
+        # T15-⑤ multipart 校验,须合法文件体才进 501 分支
+        ("POST", "/uploads", {"files": {"files": ("a.txt", b"x")}}),
     ]
     assert len(placeholders) == len(_NOT_IMPLEMENTED)
     for method, path, kwargs in placeholders:
         response = client.request(method, path, **(kwargs or {}))
         assert response.status_code == 501, f"{method} {path} 不该假装成功"
         assert response.json()["implemented"] is False
-        assert "T11-" in response.json()["detail"]
+        detail = response.json()["detail"]
+        assert "T11-" in detail or "T15-" in detail

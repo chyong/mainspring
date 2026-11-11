@@ -13,6 +13,7 @@ dependencies = [
     "mainspring-sandbox",
     "fastapi>=0.160,<0.170",
     "uvicorn>=0.30,<1",
+    "python-multipart>=0.0.20,<0.1",
 ]
 
 [tool.uv.sources]

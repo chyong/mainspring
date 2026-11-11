@@ -244,6 +244,7 @@ def main() -> None:
         auth_token=args.auth_token,
         static_dir=args.web_dist,
         run_config=build_run_budget(config),  # T15-④:运行预算默认开启,yaml 可覆盖
+        uploads_dir=root / "uploads",  # T15-⑤:上传落盘 <root>/uploads,read_file 可直读
     )
     uvicorn.run(app, host=args.host, port=args.port)
 
