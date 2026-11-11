@@ -742,6 +742,26 @@ body {
   background: #f3f4f6;
 }
 
+/* 联网开关(⑬):与附件按钮同排;开 = 实色,关 = 灰描边 */
+.web-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  background: #f9fafb;
+  color: #6b7280;
+  font-size: 13px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.web-toggle.on {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
 .attach-chips {
   flex-basis: 100%;
   display: flex;

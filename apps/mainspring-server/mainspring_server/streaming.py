@@ -48,6 +48,8 @@ class AppState:
         *,
         runner: Any | None = None,
         agent: Any | None = None,
+        no_web_agent: Any | None = None,
+        web_hard_disabled: bool = False,
         deps_factory: Callable[[], Any] | None = None,
         session_index_path: Path | None = None,
         previewer: Callable[[Any], dict[str, Any]] | None = None,
@@ -56,6 +58,12 @@ class AppState:
     ) -> None:
         self.runner = runner
         self.agent = agent
+        # 联网开关(T15-⑬):POST /runs 按请求级 web 字段选装 agent——
+        # no_web_agent = 不带 web_search / web_fetch 的装配变体(None = 未注入,
+        # 请求 web:false 显式 422);web_hard_disabled = --no-web 硬关,
+        # 请求 web:true 显式 422(不静默忽略)
+        self.no_web_agent = no_web_agent
+        self.web_hard_disabled = web_hard_disabled
         self.deps_factory = deps_factory
         # 审批预览(T10-3 结构化 diff)由装配层注入:server 不感知任何工具语义,
         # 只把 PendingCall.call 交给 previewer 渲染,None 即不带 preview 字段

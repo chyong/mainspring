@@ -81,10 +81,15 @@ uploads_router = APIRouter(prefix="/uploads", tags=["uploads"])
 
 
 class RunRequest(BaseModel):
-    """运行触发请求:session_id 可选,传入则历史贯通且 AG-UI threadId 绑定会话。"""
+    """运行触发请求:session_id 可选,传入则历史贯通且 AG-UI threadId 绑定会话。
+
+    web(T15-⑬ 联网开关):None = 服务器默认(带 web 工具);False = 路由到
+    无 web 变体;True 在 --no-web 硬关时显式 422。开关只在注入编码工具时有效。
+    """
 
     message: str = Field(min_length=1)
     session_id: str | None = None
+    web: bool | None = None
 
 
 class SessionRequest(BaseModel):
@@ -218,6 +223,17 @@ async def create_run(request: RunRequest, http: Request) -> JSONResponse:
     ms = http.app.state.ms
     if ms.runner is None:
         return _todo("T11-3")
+    # 联网开关路由(T15-⑬):请求级 web 字段选装 agent 变体;冲突显式 422
+    # (硬关开网 / 未注入变体关网),不静默忽略——静默会让人误以为开关生效了
+    agent = ms.agent
+    if request.web is True and ms.web_hard_disabled:
+        raise HTTPException(status_code=422, detail="服务器已硬关联网(--no-web),无法开启")
+    if request.web is False:
+        agent = ms.no_web_agent
+        if agent is None:
+            raise HTTPException(
+                status_code=422, detail="服务器未注入编码工具(--no-tools),联网开关不可用"
+            )
     deps = (
         ms.deps_factory() if ms.deps_factory is not None else None
     )  # deps 不落库,每 run 显式重注入
@@ -238,7 +254,7 @@ async def create_run(request: RunRequest, http: Request) -> JSONResponse:
     try:
         channel = await ms.registry.spawn(
             ms.runner,
-            ms.agent,
+            agent,
             request.message,
             deps=deps,
             session=session,
@@ -469,6 +485,8 @@ def create_app(
     *,
     runner: Any | None = None,
     agent: Any | None = None,
+    no_web_agent: Any | None = None,
+    web_hard_disabled: bool = False,
     deps_factory: Any | None = None,
     session_index_path: Any | None = None,
     previewer: Any | None = None,
@@ -503,6 +521,8 @@ def create_app(
     app.state.ms = AppState(
         runner=runner,
         agent=agent,
+        no_web_agent=no_web_agent,
+        web_hard_disabled=web_hard_disabled,
         deps_factory=deps_factory,
         session_index_path=session_index_path,
         previewer=previewer,

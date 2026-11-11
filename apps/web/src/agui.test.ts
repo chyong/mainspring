@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseFrame, streamEvents } from "./agui";
+import { parseFrame, startRun, streamEvents } from "./agui";
 
 function sseResponse(text: string): Response {
   const encoder = new TextEncoder();
@@ -59,5 +59,29 @@ describe("streamEvents", () => {
     expect(calls).toEqual(["/runs/r/events?cursor=0", "/runs/r/events?cursor=1"]);
     // 非终态断线必须退避(≥ 基础 500ms 的 8 成),而不是紧循环
     expect(Date.now() - started).toBeGreaterThanOrEqual(400);
+  });
+});
+
+describe("startRun", () => {
+  it("请求体携带联网开关:web=false 显式下发,true / 缺省都按用户选择序列化(⑬)", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response(
+          JSON.stringify({ run_id: "r1", thread_id: "t1", events_url: "/runs/r1/events" }),
+          { status: 202 },
+        );
+      }),
+    );
+
+    await startRun("关网跑", "s1", false);
+    await startRun("开网跑", "s1", true);
+    await startRun("老客户端", "s1");
+
+    expect(bodies[0]).toEqual({ message: "关网跑", session_id: "s1", web: false });
+    expect(bodies[1]).toEqual({ message: "开网跑", session_id: "s1", web: true });
+    expect(bodies[2]).toEqual({ message: "老客户端", session_id: "s1", web: null });
   });
 });

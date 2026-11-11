@@ -112,11 +112,16 @@ export async function loadHistory(sessionId: string): Promise<HistoryMessage[]> 
 }
 
 /** 触发运行:202 返回 run_id + events_url(REST 语义,T11-3 冻结)。 */
-export async function startRun(message: string, sessionId?: string): Promise<StartRunResult> {
+export async function startRun(
+  message: string,
+  sessionId?: string,
+  web?: boolean,
+): Promise<StartRunResult> {
   const res = await apiFetch("/runs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message, session_id: sessionId ?? null }),
+    // web(T15-⑬ 联网开关):undefined 发 null = 服务器默认;false 路由无 web 变体
+    body: JSON.stringify({ message, session_id: sessionId ?? null, web: web ?? null }),
   });
   if (!res.ok) {
     const detail = await res.text();

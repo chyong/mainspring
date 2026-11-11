@@ -48,6 +48,9 @@ from .app import AUTH_TOKEN_ENV, create_app
 # 会话索引默认落盘(T15-②a):JSON 登记表,进程重启后侧栏会话列表不丢;
 # 会话内容本就在 core store(SQLite),登记表恢复后历史照常读回。
 DEFAULT_SESSION_INDEX = Path(".mainspring") / "sessions.json"
+
+# 联网工具名(T15-⑬):--no-web / 请求级 web=false 时从编码工具集剔除
+_WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
 # 跨会话记忆默认落盘(T15-④b):与 session 索引同目录,一个 .mainspring 装全部状态。
 DEFAULT_MEMORY_DB = Path(".mainspring") / "memory.sqlite"
 
@@ -141,6 +144,7 @@ def build_general_agent(
     policy: SafetyPolicy,
     model: ChatModel | None = None,
     extra_tools: list[Any] | None = None,
+    web: bool = True,
 ) -> tuple[Any, Any]:
     """带编码工具的通用装配(M15):与 build_coding_agent 同口径,审批 Hook 必挂。
 
@@ -151,6 +155,9 @@ def build_general_agent(
     构造真实模型);引擎由 ``mainspring-sandbox`` 提供(声明依赖,缺失即 import 失败,
     不静默降级到 LocalEngine)。**上下文压缩默认开启(T15-④)**:yaml `agent.context`
     段缺省 = 默认 ContextPolicy(阈值 0.8);显式 `enabled: false` 才关。
+
+    ``web=False``(T15-⑬ 联网开关):从工具集剔除 web_search / web_fetch——
+    聊天框每 run 可选关;``--no-web`` 硬关时 server 用无 web 变体做默认装配。
 
     ``extra_tools``(T15-⑧):MCP 桥接工具等外部能力追加在编码工具集之后——
     MCP 工具副作用不可预知,**默认 require_approval**(追加一个独立 ApprovalHook,
@@ -169,6 +176,8 @@ def build_general_agent(
         engine=engine,
         command_policy=CommandPolicy(env_allowlist=("PATH",)),
     )
+    if not web:
+        tools = [t for t in tools if t.spec.name not in _WEB_TOOL_NAMES]
     extra = list(extra_tools or [])
     chosen = model if model is not None else build_model(config.model)
     agent = build_coding_agent(
@@ -240,10 +249,25 @@ async def _serve(args: argparse.Namespace) -> None:
         previewer = None
         # 安全边界根:编码工具与上传落盘共用(--no-tools 时 uploads 仍锚这里)
         root = Path(args.root).resolve() if args.root is not None else Path.cwd()
+        no_web_agent: Any = None
+        web_hard_disabled = False
         if not args.no_tools:
+            # 联网开关(T15-⑬):联网 / 纯净双变体共享同一模型客户端,POST /runs
+            # 按请求级 web 字段选装;--no-web 硬关 = 默认装配也换成无 web 变体,
+            # 请求级 web:true 显式 422(不做静默忽略——静默会让人误以为开了网)
+            shared_model = build_model(config.model)
             agent, previewer = build_general_agent(
-                config, policy=SafetyPolicy(root), extra_tools=mcp_tools
+                config, policy=SafetyPolicy(root), model=shared_model, extra_tools=mcp_tools
             )
+            no_web_agent, _ = build_general_agent(
+                config,
+                policy=SafetyPolicy(root),
+                model=shared_model,
+                extra_tools=mcp_tools,
+                web=False,
+            )
+            if args.no_web:
+                agent, web_hard_disabled = no_web_agent, True
         elif mcp_tools:
             # --no-tools 只关编码工具集;MCP 是独立能力,配了就注入,审批同样人审
             from mainspring_coding_tools import ApprovalHook
@@ -255,10 +279,14 @@ async def _serve(args: argparse.Namespace) -> None:
             from .memory_assembly import attach_memory
 
             agent = attach_memory(agent, backend)
+            if no_web_agent is not None:
+                no_web_agent = attach_memory(no_web_agent, backend)
         runner = build_persistent_runner(config)
         app = create_app(
             runner=runner,
             agent=agent,
+            no_web_agent=no_web_agent,
+            web_hard_disabled=web_hard_disabled,
             session_index_path=None if args.memory_sessions else Path(args.session_index),
             previewer=previewer,
             auth_token=args.auth_token,
@@ -289,6 +317,14 @@ def main() -> None:
         "--no-tools",
         action="store_true",
         help="不注入编码工具集(纯对话装配;默认注入读/写/搜索/bash/todo)",
+    )
+    parser.add_argument(
+        "--no-web",
+        action="store_true",
+        help=(
+            "硬关联网(剔除 web_search / web_fetch;聊天框联网开关请求级开网 = 422 显式拒绝;"
+            "不开本参数时聊天框可按次开关联网)"
+        ),
     )
     parser.add_argument(
         "--session-index",

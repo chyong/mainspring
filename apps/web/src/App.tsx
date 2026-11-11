@@ -34,6 +34,16 @@ export default function App() {
   // 附件暂存(⑤):选中未发送;发送时先 POST /uploads 落盘,相对路径拼进消息头
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [uploading, setUploading] = useState(false);
+  // 联网开关(⑬):每 run 随 POST /runs 下发;localStorage 持久化,缺省开
+  const [webEnabled, setWebEnabled] = useState<boolean>(
+    () => localStorage.getItem("mainspring.webEnabled") !== "0",
+  );
+  const toggleWeb = useCallback(() => {
+    setWebEnabled((prev) => {
+      localStorage.setItem("mainspring.webEnabled", prev ? "0" : "1");
+      return !prev;
+    });
+  }, []);
   const listRef = useRef<HTMLDivElement>(null);
   const busy = runState === "running" || uploading;
   const todos = extractTodos(items);
@@ -110,7 +120,7 @@ export default function App() {
           return { sessionId, message: text === "" ? note : `${note}\n${text}` };
         });
       })
-      .then(({ sessionId, message }) => send(message, sessionId))
+      .then(({ sessionId, message }) => send(message, sessionId, webEnabled))
       .then(() => {
         listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
         refreshSessions(); // 消息数与活跃态变了
@@ -122,7 +132,7 @@ export default function App() {
         showNotice(err);
       })
       .finally(() => setUploading(false));
-  }, [draft, pendingFiles, busy, activeId, send, refreshSessions, showNotice]);
+  }, [draft, pendingFiles, busy, activeId, send, refreshSessions, showNotice, webEnabled]);
 
   return (
     <div className="shell">
@@ -221,6 +231,19 @@ export default function App() {
               }}
             />
           </label>
+          <button
+            type="button"
+            className={`web-toggle${webEnabled ? " on" : ""}`}
+            aria-pressed={webEnabled}
+            title={
+              webEnabled
+                ? "联网搜索:开(点击关闭;--no-web 启动时服务端仍会拒绝)"
+                : "联网搜索:关(本次发送不带 web_search / web_fetch)"
+            }
+            onClick={toggleWeb}
+          >
+            {webEnabled ? "联网:开" : "联网:关"}
+          </button>
           <textarea
             value={draft}
             placeholder={

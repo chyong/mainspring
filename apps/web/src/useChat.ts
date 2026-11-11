@@ -296,7 +296,7 @@ export function useChat() {
   const abortRef = useRef<AbortController | null>(null);
   const runIdRef = useRef<string | null>(null);
 
-  const send = useCallback(async (message: string, sessionId?: string) => {
+  const send = useCallback(async (message: string, sessionId?: string, web?: boolean) => {
     if (runState === "running") return;
     setItems((prev) => [...prev, { kind: "user", text: message }]);
     setRunState("running");
@@ -304,7 +304,7 @@ export function useChat() {
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const { eventsUrl, runId } = await startRun(message, sessionId);
+      const { eventsUrl, runId } = await startRun(message, sessionId, web);
       runIdRef.current = runId;
       for await (const event of streamEvents(eventsUrl, controller.signal)) {
         setItems((prev) => applyEventTo(prev, event));
