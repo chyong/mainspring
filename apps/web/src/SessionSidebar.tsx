@@ -7,6 +7,8 @@
  *
  * T16:`sidebar-item active` 等语义 class 保留作 SSR 结构回归锚点,
  * 视觉由 Tailwind 令牌 + shadcn/ui 组件承担。
+ * T17:列表只展示会话名称(首轮用户问题前缀),session_id 退为纯协议键;
+ * 旧版 server 无 title 字段时降级显示「新会话」。
  */
 
 import { MessageSquare, Plus, Sparkles, Trash2 } from "lucide-react";
@@ -67,6 +69,8 @@ export function SessionSidebar({
         <ul className="sidebar-list scroll-slim flex-1 space-y-1 overflow-y-auto px-2 pb-4">
           {sessions.map((session) => {
             const active = session.session_id === activeId;
+            // 会话 ID 是协议键,不进可见文案;旧数据 / 空会话统一占位(T17)
+            const name = session.title?.trim() || "新会话";
             return (
               <li key={session.session_id} className="group flex items-center gap-1">
                 <button
@@ -80,11 +84,11 @@ export function SessionSidebar({
                   )}
                   disabled={busy}
                   onClick={() => onSelect(session.session_id)}
-                  title={`${session.session_id} · ${session.message_count} 条消息`}
+                  title={`${name} · ${session.message_count} 条消息`}
                 >
                   <span className="sidebar-item-name flex w-full items-center gap-2 text-[13px]">
                     <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="truncate">{session.session_id}</span>
+                    <span className="truncate">{name}</span>
                   </span>
                   <span className="sidebar-item-meta pl-5 text-[11px] text-muted-foreground">
                     {session.message_count} 条{session.active ? " · 活跃" : ""}

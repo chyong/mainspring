@@ -279,11 +279,23 @@ describe("会话恢复:真实录制快照 → 全量重建(快照而非重放)",
 
 describe("侧栏与 todo 面板:SSR 渲染关键面", () => {
   const sessions: SessionSummary[] = [
-    { session_id: "s-abc", created_at: "2026-11-10T00:00:00", message_count: 4, active: false },
-    { session_id: "s-def", created_at: "2026-11-10T01:00:00", message_count: 9, active: true },
+    {
+      session_id: "s-abc",
+      title: "读取项目结构",
+      created_at: "2026-11-10T00:00:00",
+      message_count: 4,
+      active: false,
+    },
+    {
+      session_id: "s-def",
+      title: null, // 新会话尚无用户问题:降级占位
+      created_at: "2026-11-10T01:00:00",
+      message_count: 9,
+      active: true,
+    },
   ];
 
-  it("侧栏:列表 + 活跃高亮 + 消息数", () => {
+  it("侧栏:只展示会话名称 + 活跃高亮 + 消息数", () => {
     const html = renderToString(
       <SessionSidebar
         sessions={sessions}
@@ -294,12 +306,39 @@ describe("侧栏与 todo 面板:SSR 渲染关键面", () => {
         onDelete={() => {}}
       />,
     );
-    expect(html).toContain("s-abc");
+    expect(html).toContain("读取项目结构");
+    expect(html).toContain("新会话"); // title 为空:占位而非 ID
+    // 会话 ID 不出现在可见文案或 tooltip:文本与 title 属性都不带
+    expect(html).not.toContain("s-abc");
+    expect(html).not.toContain("s-def");
     expect(html).toContain("sidebar-item active");
     expect(html).toContain("9 条");
     // shadcn/ui 基础类含 `disabled:` utility(出现在 class 里),断言锁的是
     // 「按钮未被禁用」这个属性,而不是 HTML 里有没有 disabled 这个子串。
     expect(html).not.toContain('disabled=""');
+  });
+
+  it("侧栏:旧版 server 无 title 字段时显示占位,不回退到会话 ID", () => {
+    const legacy: SessionSummary[] = [
+      {
+        session_id: "sess_9f8e7d6c",
+        created_at: "2026-11-10T00:00:00",
+        message_count: 0,
+        active: false,
+      },
+    ];
+    const html = renderToString(
+      <SessionSidebar
+        sessions={legacy}
+        activeId={null}
+        busy={false}
+        onSelect={() => {}}
+        onCreate={() => {}}
+        onDelete={() => {}}
+      />,
+    );
+    expect(html).toContain("新会话");
+    expect(html).not.toContain("sess_9f8e7d6c");
   });
 
   it("侧栏:运行中锁全部操作按钮;空列表有占位文案", () => {

@@ -13,6 +13,11 @@ load / append / delete,没有 list 能力——往 core 加方法会破 M-1 红�
 - **path 给定(其余后端)→ JSON 文件**:单机底线档,行为同 T15-②a;
 - **两者都无 → 纯内存**(--memory-sessions,测试档)。
 
+会话标题(T17):索引登记 ``title``,取**第一轮用户问题**的前缀(derive_title),
+首轮 POST /runs 时定名,之后不再改写;旧档(v1 无 title 字段)与迁移进来的老会话
+在 GET /sessions 时按 store 首条 user 消息懒回填。索引版本号保持 1:缺字段按
+「未命名」处理即可,升版本会让老 JSON 索引直接启动失败。
+
 恢复语义对齐内核:deps 不落库,server 每次 POST /runs 显式重注入
 (deps_factory);pending 的显式恢复走 T11-5 的 approve / deny。
 """
@@ -21,22 +26,49 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
-__all__ = ["SESSIONS_SCHEMA", "SessionIndex"]
+__all__ = ["SESSIONS_SCHEMA", "SESSIONS_UPGRADE", "SessionIndex", "derive_title"]
 
+# 旧 JSON 索引(version=1)恰好没有 title 字段;保持版本号不变,读取时按缺省空串补全。
 INDEX_VERSION = 1
+
+# 侧栏标题长度:按 Unicode 字符(中文一字算一字),超出截断加省略号。
+TITLE_MAX_CHARS = 24
+# 前端附件消息拼的协议性前缀([附件: uploads/a.png、uploads/b.png]),不进标题。
+_ATTACHMENT_PREFIX = re.compile(r"^\[附件:[^\]]*\]\s*")
 
 # apps 层私有表:与 ms_messages / ms_runs / ms_memories 同库(T15-⑭ 一个 pg 装全部状态)
 SESSIONS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS ms_sessions (
     session_id TEXT PRIMARY KEY,
-    created_at DOUBLE PRECISION NOT NULL
+    created_at DOUBLE PRECISION NOT NULL,
+    title TEXT NOT NULL DEFAULT ''
 );
 """
+# 两条语句都幂等:CREATE 管新库,ALTER 管 T15-⑭b 已建好的旧表补 title 列。
+# 分开执行(而非多语句拼串)避免依赖驱动的 simple-query 多语句行为。
+SESSIONS_UPGRADE = "ALTER TABLE ms_sessions ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT ''"
+
+
+def derive_title(message: str) -> str:
+    """首轮用户问题 → 侧栏标题。
+
+    折叠全部空白(含换行)、剥离开头的附件标记、截断到 ``TITLE_MAX_CHARS``;
+    纯附件消息没有正文时退回原文,空白消息返回空串(由前端降级为「新会话」)。
+    """
+    text = message.strip()
+    plain = _ATTACHMENT_PREFIX.sub("", text)
+    normalized = " ".join(plain.split()) or " ".join(text.split())
+    if not normalized:
+        return ""
+    if len(normalized) > TITLE_MAX_CHARS:
+        return normalized[:TITLE_MAX_CHARS].rstrip() + "…"
+    return normalized
 
 
 class SessionIndex:
@@ -57,6 +89,8 @@ class SessionIndex:
             if data.get("version") != INDEX_VERSION:
                 raise ValueError(f"会话索引版本不兼容:{path} (version={data.get('version')})")
             self._sessions = dict(data.get("sessions", {}))
+            for record in self._sessions.values():
+                record.setdefault("title", "")  # v1 旧档:按未命名处理,不升版本号
 
     @property
     def dsn(self) -> str | None:
@@ -73,11 +107,12 @@ class SessionIndex:
             return
         async with self._lock:
             pool = await self._ensure_pool()
-            rows = await pool.fetch("SELECT session_id, created_at FROM ms_sessions")
+            rows = await pool.fetch("SELECT session_id, created_at, title FROM ms_sessions")
             self._sessions = {
                 row["session_id"]: {
                     "session_id": row["session_id"],
                     "created_at": row["created_at"],
+                    "title": row["title"] or "",
                 }
                 for row in rows
             }
@@ -96,6 +131,7 @@ class SessionIndex:
             pool = await asyncpg.create_pool(self._dsn, min_size=1, max_size=2)
             async with pool.acquire() as connection:
                 await connection.execute(SESSIONS_SCHEMA)
+                await connection.execute(SESSIONS_UPGRADE)
             self._pool = pool
         return self._pool
 
@@ -122,10 +158,11 @@ class SessionIndex:
             record = self._sessions.get(sid)
             if record is not None:
                 return dict(record)
-            record = {"session_id": sid, "created_at": time.time()}
+            record = {"session_id": sid, "created_at": time.time(), "title": ""}
             pool = await self._ensure_pool()
             if pool is not None:
                 # 先落 pg(唯一约束 + ON CONFLICT 幂等)成功后才进内存:两层面不漂移
+                # title 走列默认值 '';新会话尚无用户问题,不预置标题
                 await pool.execute(
                     "INSERT INTO ms_sessions (session_id, created_at) VALUES ($1, $2) "
                     "ON CONFLICT (session_id) DO NOTHING",
@@ -136,6 +173,29 @@ class SessionIndex:
                 self._sessions[sid] = record
                 self._persist_locked()
             return dict(self._sessions.setdefault(sid, record))
+
+    async def set_title(self, session_id: str, title: str) -> bool:
+        """首问定名:**只在标题为空时写一次**,返回是否确实写入。
+
+        与 create / delete 同纪律:先落持久层(pg UPDATE / JSON 全量写)再改内存,
+        失败即向上抛,不产生内存与库存的漂移。已命名、空标题、未知会话都不写。
+        """
+        if not title:
+            return False
+        async with self._lock:
+            record = self._sessions.get(session_id)
+            if record is None or record.get("title"):
+                return False
+            pool = await self._ensure_pool()
+            if pool is not None:
+                await pool.execute(
+                    "UPDATE ms_sessions SET title = $2 WHERE session_id = $1",
+                    session_id,
+                    title,
+                )
+            record["title"] = title
+            self._persist_locked()  # pg 档 _path=None,此调用是 no-op
+            return True
 
     async def delete(self, session_id: str) -> bool:
         """移除登记;返回是否确有此会话(内容删除由 store 层完成)。"""

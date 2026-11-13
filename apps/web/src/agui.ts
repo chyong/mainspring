@@ -31,9 +31,15 @@ export interface StartRunResult {
   threadId: string;
 }
 
-/** 会话 REST(T11-4):列表条目(创建序,含活跃态与消息数)。 */
+/**
+ * 会话 REST(T11-4):列表条目(创建序,含活跃态与消息数)。
+ * title(T17)= 第一轮用户问题的前缀,首轮定名后不再改写;旧版 server 无此字段
+ * (或尚无用户问题时为空),前端统一降级为「新会话」。session_id 只作选择 / 删除
+ * 的键,不进可见文案。
+ */
 export interface SessionSummary {
   session_id: string;
+  title?: string | null;
   created_at: string;
   message_count: number;
   active: boolean;

@@ -33,6 +33,7 @@ from mainspring.errors import AgentRunError
 from pydantic import BaseModel, Field
 from starlette.responses import Response
 
+from .sessions import derive_title
 from .streaming import AppState
 
 __all__ = ["AUTH_TOKEN_ENV", "create_app"]
@@ -243,6 +244,8 @@ async def create_run(request: RunRequest, http: Request) -> JSONResponse:
             raise HTTPException(
                 status_code=404, detail=f"未知会话:{request.session_id},请先 POST /sessions"
             )
+        # 首轮用户问题定名:索引里 title 为空即视为第一轮,定名后永不改写(T17)
+        await ms.session_index.set_title(request.session_id, derive_title(request.message))
         session = ms.runner.session(request.session_id)
         if session.is_active:
             # core 的 SessionBusy 在 run_started 之前抛出(无事件可认领),HTTP 层
@@ -339,9 +342,21 @@ async def list_sessions(http: Request) -> Response:
     for sid in ms.session_index.list_ids():
         record = ms.session_index.get(sid) or {}
         messages = await ms.runner.session(sid).load()
+        # 旧索引 / 迁移进来的老会话没有 title:按 store 首条 user 消息懒回填一次,
+        # 之后走的都是首轮定名的常规路径(读面不做实时改名)。
+        title = str(record.get("title") or "")
+        if not title:
+            first_user = next(
+                (m.content for m in messages if m.role == "user" and m.content.strip()), ""
+            )
+            derived = derive_title(first_user)
+            if derived:
+                await ms.session_index.set_title(sid, derived)
+                title = derived
         items.append(
             {
                 **record,
+                "title": title,
                 "message_count": len(messages),
                 "active": (await _is_active(ms, sid)),
             }

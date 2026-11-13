@@ -25,7 +25,9 @@ server 地址可用 `MAINTSPRING_SERVER_URL` 环境变量覆盖;鉴权见仓库 
   (预算口径 = input + output + cache_creation + cache_read)三个纯函数。
 - `src/App.tsx` — 聊天页:侧栏(会话列表/新建/恢复/删除)+ 发送 / 流式气泡 / 工具条目 /
   审批卡片 / todo 面板 / 用量徽标。
-- `src/SessionSidebar.tsx`、`src/TodoPanel.tsx` — T12-4 侧栏与三态面板。
+- `src/SessionSidebar.tsx`、`src/TodoPanel.tsx` — T12-4 侧栏与三态面板;
+  T17 起侧栏只展示 `SessionSummary.title`(server 首轮用户问题前缀),
+  `session_id` 只作选择 / 删除的键,缺 title 降级「新会话」。
 - `src/index.css` — Tailwind v4 + shadcn/ui 设计令牌(light);`components.json`
   是 shadcn CLI 配置,后续 `npx shadcn@latest add <name>` 直接把组件源码生成到
   `src/components/ui/`;`@/` 别名由 `vite.config.ts` 与 `tsconfig.json` 同步声明。
@@ -43,3 +45,5 @@ server 地址可用 `MAINTSPRING_SERVER_URL` 环境变量覆盖;鉴权见仓库 
 - **结构回归锚点**:`bubble` / `tool-card done` / `diff-line diff-add` /
   `sidebar-item active` 等旧语义 class 一律保留——vitest 的 SSR 断言锁的是结构,
   换视觉时只改 Tailwind 类与组件,不要顺手删这些类名。
+- **侧栏不展示会话 ID**:可见文案(含 `title` tooltip)一律取自 `title`,
+  不回退到 `session_id`;老 server 无此字段时显示占位,不做前端二次推导。

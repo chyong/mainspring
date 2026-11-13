@@ -16,6 +16,7 @@ from mainspring.config import build_runner, load_config
 from mainspring.model import ModelResponse, TestModel
 from mainspring.types import Message, ToolCall, Usage
 from mainspring_server import create_app
+from mainspring_server.sessions import derive_title
 
 
 def _calls_response(call_id: str, name: str, args: dict[str, Any]) -> ModelResponse:
@@ -114,6 +115,40 @@ async def test_session_crud_full_lifecycle(tmp_path: Path) -> None:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
         miss = await client.post("/runs", json={"message": "x", "session_id": "sess_ghost"})
         assert miss.status_code == 404
+
+
+async def test_session_title_is_first_user_message_prefix(tmp_path: Path) -> None:
+    """T17:首轮用户问题定名,后续轮不改写;标题随索引持久化(重启不丢)。"""
+    question = "帮我把会话列表里显示的会话编号换成第一轮问题的前缀并且再补充一点说明"
+    app, model = _make_app(tmp_path, ["第一轮回答", "第二轮回答"])
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
+        created = await client.post("/sessions", json={"session_id": "sess_title"})
+        assert created.status_code == 201
+        assert created.json()["title"] == ""  # 新会话还没问题:前端降级「新会话」
+        empty = await client.get("/sessions")
+        assert empty.json()["sessions"][0]["title"] == ""
+
+        first = await client.post("/runs", json={"message": question, "session_id": "sess_title"})
+        assert first.status_code == 202, first.text
+        await app.state.ms.registry.get(first.json()["run_id"]).task
+        listed = await client.get("/sessions")
+        title = listed.json()["sessions"][0]["title"]
+        assert title == derive_title(question)
+        assert title.endswith("…")  # 超长按字符截断
+
+        second = await client.post(
+            "/runs", json={"message": "继续改,别改会话名", "session_id": "sess_title"}
+        )
+        assert second.status_code == 202
+        await app.state.ms.registry.get(second.json()["run_id"]).task
+        assert (await client.get("/sessions")).json()["sessions"][0]["title"] == title
+    model.assert_exhausted()
+
+    # 进程重启:标题随 JSON 索引恢复,不依赖重新推导消息
+    app2, _ = _make_app(tmp_path, [])
+    async with AsyncClient(transport=ASGITransport(app=app2), base_url="http://t") as client:
+        restored = await client.get("/sessions")
+        assert restored.json()["sessions"][0]["title"] == title
 
 
 async def test_session_history_endpoint_returns_replayable_snapshot(tmp_path: Path) -> None:

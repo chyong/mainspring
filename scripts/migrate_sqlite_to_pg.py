@@ -88,7 +88,7 @@ async def migrate(dsn: str, data_dir: Path, *, keep_files: bool) -> None:
 
     # 建表 DDL 从各层模块 import(不复制 SQL):表结构永远与运行时实现对齐
     from mainspring_memory.pg_backend import _schema as memory_schema
-    from mainspring_server.sessions import SESSIONS_SCHEMA
+    from mainspring_server.sessions import SESSIONS_SCHEMA, SESSIONS_UPGRADE
     from mainspring_session_postgres import _SCHEMA as session_schema
 
     pool = await asyncpg.create_pool(dsn, min_size=1, max_size=4)
@@ -97,6 +97,7 @@ async def migrate(dsn: str, data_dir: Path, *, keep_files: bool) -> None:
             await connection.execute(session_schema)
             await connection.execute(memory_schema("ms_memories"))
             await connection.execute(SESSIONS_SCHEMA)
+            await connection.execute(SESSIONS_UPGRADE)
 
         summary: list[tuple[str, int]] = []
 
