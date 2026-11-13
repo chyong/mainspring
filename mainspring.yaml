@@ -16,11 +16,13 @@ agent:
   # allowed_tools:                # T2-2 最小权限白名单,精确名 + 通配符;省略 = 不启用
   #   - read_*
   #   - search_docs
-  # context:                      # T3-7 上下文压缩;整段省略 = 不压缩(整体关闭)
-  #   enabled: true               # 显式止血开关:改 false 立即退回「不压缩」,不必发版
-  #   compact_threshold: 0.8      # 窗口占用 ≥80% 触发
-  #   keep_recent_turns: 2        # 最近 N 轮(user 消息 / 工具轮)保留原文
-  #   tool_result_max_chars: 8000 # 超长工具结果截断为「头部 + 尾部 + 句柄」
+  context:                      # T3-7 上下文压缩(T22 起显式给档位,不靠默认值)
+    enabled: true               # 显式止血开关:改 false 立即退回「不压缩」,不必发版
+    compact_threshold: 0.8      # 窗口占用 ≥80% 触发
+    keep_recent_turns: 2        # 最近 N 轮(user 消息 / 工具轮)保留原文
+    tool_result_max_chars: 20000 # 超长工具结果截断为「头部 + 尾部 + 句柄」;必须 ≥
+                                 # read_file 单次 payload 预算(16000),否则刚读到的
+                                 # 段落会被砍、续读提示也会一起丢
 
 # 模型层:provider 即方言选择;OpenAI 兼容系(openai/deepseek/qwen/moonshot/glm/ollama/
 # volcengine=豆包/hunyuan=混元/minimax/baichuan/stepfun=阶跃)共享同一基类
@@ -28,6 +30,11 @@ agent:
 model:
   provider: ollama                # 本机 Ollama,零 API 成本(T0-5)
   model: qwen3:14b
+  # 上下文窗口声明(T22):厂商 spec 的保守默认是 8192,会把压缩触发得过早、工具结果砍到
+  # 8000 字符。本机实测 `POST /api/chat` 的 prompt_eval_count 上限 = 40960(qwen3:14b
+  # 原生 context_length),故按实测声明。**换模型 / 换 Ollama 服务端必须同步**:
+  # 声明大于服务端实际 num_ctx = 压缩不触发,而服务端会静默截断(实测保尾部、丢头部)。
+  context_window: 40960
   # base_url: ${OLLAMA_BASE_URL}  # 默认 http://127.0.0.1:11434/v1;远端 Ollama 用 ${VAR} 插值
   # api_key: ${DEEPSEEK_API_KEY}  # 切换云端厂商示例:改 provider 并解注对应变量
   settings:

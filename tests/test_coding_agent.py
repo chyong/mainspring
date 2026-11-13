@@ -100,9 +100,10 @@ def test_persona_snapshot_locks_full_text_and_version() -> None:
     """全文逐字比对 + 标题里的版本号必须等于常量(升版本必须同步改文本)。"""
     snapshot = (SNAPSHOTS / "persona.txt").read_text(encoding="utf-8")
     assert snapshot == CODING_PERSONA, "提示词漂移:更新快照并重录回放夹具"
-    assert PERSONA_VERSION == "1"
+    assert PERSONA_VERSION == "2"
     assert snapshot.splitlines()[0] == f"# 编码智能体工作规范 v{PERSONA_VERSION}"
-    for rule in ("先读后改", "edit_file", "unified_diff", "todo_add", "人工审批"):
+    rules = ("先读后改", "edit_file", "unified_diff", "todo_add", "人工审批", "next_start_line")
+    for rule in rules:
         assert rule in snapshot
 
 

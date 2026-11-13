@@ -25,6 +25,7 @@ from typing import Any, Protocol, cast
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Field,
     SecretStr,
     ValidationError,
     field_validator,
@@ -50,7 +51,7 @@ from .providers import (
     stepfun,
     volcengine,
 )
-from .providers.base import lazy_import
+from .providers.base import default_profile, lazy_import
 from .runner import Runner
 from .session import MemoryStore, RunCheckpoint, SessionStore
 from .tool import Tool
@@ -154,6 +155,11 @@ class ModelConfig(BaseModel):
     base_url: str | None = None
     api_key: SecretStr | None = None  # 只来自 ${VAR},序列化自动掩码
     settings: ModelSettingsConfig = ModelSettingsConfig()
+    # 上下文窗口声明覆盖(T22):厂商 spec 里的值是保守估计(本机 Ollama 一律 8192),
+    # 逐模型差异在 yaml 覆盖。**必须与服务端实际 num_ctx 对齐**:高估会让压缩不触发,
+    # 而服务端仍按自己的窗口静默截断(实测 Ollama 超限时保尾部、丢头部),
+    # 结果是模型对着半截上下文作答而不报错——比低估更难排查。
+    context_window: int | None = Field(default=None, ge=1024)
 
 
 class ContextSection(BaseModel):
@@ -462,11 +468,17 @@ def build_model(config: ModelConfig) -> ChatModel:
             f"未知 provider:{config.provider};已知:{', '.join(sorted(_PROVIDER_FACTORIES))}"
         )
     api_key = config.api_key.get_secret_value() if config.api_key is not None else None
+    profile = (
+        default_profile(name, config.model, context_window=config.context_window)
+        if config.context_window is not None
+        else None
+    )
     return factory(
         config.model,
         api_key=api_key,
         base_url=config.base_url,
         settings=config.settings,
+        profile=profile,
     )
 
 

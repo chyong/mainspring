@@ -36,6 +36,27 @@ uv run python examples/quickstart.py
 自建端点 / 网关用 `base_url` 覆盖;方言专有参数(`top_k` / `num_ctx` / Bedrock region)走
 `Provider.extra`,不写进 `ModelSettings`。
 
+### 窗口声明要按实测覆盖
+
+表里的窗口是**厂商级保守估计**(`ollama` 一律 8k),逐模型差异用 `model.context_window` 覆盖:
+
+```yaml
+model:
+  provider: ollama
+  model: qwen3:14b
+  context_window: 40960     # 实测:POST /api/chat 的 prompt_eval_count 上限
+```
+
+**必须与服务端实际窗口对齐**,两个方向都出事:
+
+- 声明偏小(沿用 8k):压缩过早触发,单条工具结果被砍到 8k 字符,大文件永远读不完;
+- 声明偏大:压缩不触发,而服务端按自己的 `num_ctx` 静默截断——实测 Ollama 超限时
+  **保尾部、丢头部**,模型对着半截上下文照常作答且不报错,是最难排查的一种。
+
+验证口径:给一条带标记的长 prompt,看响应里的 `prompt_eval_count` 是否等于真实长度;
+小于真实长度就是被服务端截了。`context_window` 声明后,压缩阈值按
+`context_window × compact_threshold` 计算。
+
 ## 2. 能力差异怎么处理
 
 每个模型有 `ModelProfile`。框架在**发请求前**判定,而不是撞错后补救:

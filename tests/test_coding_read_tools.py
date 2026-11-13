@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+import pytest
 from mainspring.tool import (
     TOOL_RESULT_CLOSE,
     TOOL_RESULT_OPEN,
@@ -182,3 +183,76 @@ async def test_payload_snapshots(tmp_path: Path) -> None:
                 )
             ),
         )
+
+
+async def test_read_file_char_budget_guides_continuation(tmp_path: Path) -> None:
+    """T22:单次读取按字符预算截断,并显式给下一段起点(不让模型猜)。"""
+    from mainspring_coding_tools.files import read_file_payload
+
+    target = tmp_path / "big.txt"
+    target.write_text(
+        "\n".join(
+            f"第 {i:04d} 行:这是一行足够长的占位内容,用来撑满字符预算。" for i in range(1, 1201)
+        ),
+        encoding="utf-8",
+    )
+    policy = SafetyPolicy(tmp_path)
+
+    first = read_file_payload(policy, path="big.txt")
+    assert first["truncated"] is True
+    assert first["total_lines"] == 1200
+    assert first["next_start_line"] == first["end_line"] + 1
+    assert first["next_start_line"] > 1
+    # 预算按**序列化后**大小算:text 与 lines 是两份拷贝,只卡投影会在上下文层
+    # 被头尾截断,续读提示正好被砍(真机踩过)。这里直接量 JSON 长度。
+    serialized = len(json.dumps(first, ensure_ascii=False))
+    assert serialized <= 16000 * 1.2, f"payload 序列化 {serialized} 超出预算,会被上下文层截断"
+    assert 'read_file(path="big.txt", start_line=' in first["text"]
+
+    second = read_file_payload(policy, path="big.txt", start_line=first["next_start_line"])
+    assert second["start_line"] == first["next_start_line"]
+    assert second["lines"][0]["n"] == first["next_start_line"]
+
+
+async def test_read_file_last_segment_has_no_continuation(tmp_path: Path) -> None:
+    """读到最后一段时 next_start_line 必须是 None,不能引导模型空转。"""
+    from mainspring_coding_tools.files import read_file_payload
+
+    (tmp_path / "small.txt").write_text("a\nb\nc", encoding="utf-8")
+    payload = read_file_payload(SafetyPolicy(tmp_path), path="small.txt")
+    assert payload["truncated"] is False
+    assert payload["next_start_line"] is None
+    assert "继续读下一段" not in payload["text"]
+
+
+async def test_read_file_start_line_zero_hint_is_actionable(tmp_path: Path) -> None:
+    """模型传 start_line=0 时,错误信息要直接说清「从头读该传 1」。"""
+    from mainspring_coding_tools.files import read_file_payload
+
+    (tmp_path / "a.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(ValueError) as info:
+        read_file_payload(SafetyPolicy(tmp_path), path="a.txt", start_line=0)
+    assert "start_line=1" in str(info.value)
+
+
+async def test_read_file_rejects_non_positive_max_payload_chars(tmp_path: Path) -> None:
+    from mainspring_coding_tools.files import read_file_payload
+
+    (tmp_path / "a.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(ValueError) as info:
+        read_file_payload(SafetyPolicy(tmp_path), path="a.txt", max_payload_chars=0)
+    assert "max_payload_chars" in str(info.value)
+
+
+def test_payload_budget_fits_repo_tool_result_budget() -> None:
+    """仓库 yaml 的 tool_result_max_chars 必须 ≥ read_file 的 payload 预算。
+
+    两个数字分居外挂与部署配置,靠人记必然漂移;这条用例把耦合钉死:
+    payload 预算一旦大于上下文预算,单段读结果就会被头尾截断,续读提示一起丢。
+    """
+    from mainspring.config import load_config_file
+    from mainspring_coding_tools.files import _DEFAULT_MAX_PAYLOAD_CHARS
+
+    config = load_config_file(REPO_ROOT / "mainspring.yaml")
+    assert config.agent.context is not None
+    assert config.agent.context.tool_result_max_chars >= _DEFAULT_MAX_PAYLOAD_CHARS

@@ -163,3 +163,19 @@ describe("attachmentNote:附件消息头指向解析副本(T22)", () => {
     );
   });
 });
+
+describe("attachmentNote:大附件带检索提示(T22)", () => {
+  const base = { size: 10, readable: true, path: "uploads/big.txt", text_path: "uploads/big.txt.parsed.txt" };
+
+  it("超过阈值时追加 grep 优先的提示", () => {
+    const note = attachmentNote([{ ...base, name: "big.txt", chars: 61170 }]);
+    expect(note).toContain("[附件: uploads/big.txt.parsed.txt]");
+    expect(note).toContain("先 grep 定位");
+    expect(note).toContain("61170 字符");
+  });
+
+  it("小附件不带提示,避免每轮都刷一段废话", () => {
+    const note = attachmentNote([{ ...base, name: "small.txt", chars: 120 }]);
+    expect(note).toBe("[附件: uploads/big.txt.parsed.txt]");
+  });
+});

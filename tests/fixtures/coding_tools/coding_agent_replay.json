@@ -3,11 +3,11 @@
   "provider": "testmodel",
   "model": "scripted",
   "case": "coding-agent",
-  "recorded_at": "2026-11-11T08:50:15+00:00",
+  "recorded_at": "2026-11-13T12:42:02+00:00",
   "interactions": [
     {
       "request": {
-        "messages_digest": "2687f31319fd3255",
+        "messages_digest": "1068a89705d36053",
         "message_count": 2,
         "tool_names": [
           "read_file",
@@ -25,7 +25,7 @@
           "todo_update",
           "todo_list"
         ],
-        "tools_digest": "5756b3008d91c6f8"
+        "tools_digest": "1a08a3b715e6f5cd"
       },
       "response": {
         "message": {
@@ -60,7 +60,7 @@
     },
     {
       "request": {
-        "messages_digest": "d86fa31d6d484f1c",
+        "messages_digest": "8517e52d79a6a1c7",
         "message_count": 4,
         "tool_names": [
           "read_file",
@@ -78,7 +78,7 @@
           "todo_update",
           "todo_list"
         ],
-        "tools_digest": "5756b3008d91c6f8"
+        "tools_digest": "1a08a3b715e6f5cd"
       },
       "response": {
         "message": {

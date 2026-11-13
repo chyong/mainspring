@@ -385,3 +385,32 @@ def test_parse_duration_rejects(value: object) -> None:
     """写不清的时长(「1h30」缺单位)宁可报错:猜错值在预算与超时场景都是隐患。"""
     with pytest.raises(ValueError):
         parse_duration(value)
+
+
+def test_context_window_override_reaches_model_profile() -> None:
+    """T22:yaml 可覆盖厂商保守窗口估计,直落 ModelProfile(压缩阈值据此计算)。"""
+    text = """
+model:
+  provider: ollama
+  model: qwen3:14b
+  context_window: 40960
+"""
+    config = load_config(text, env={})
+    model = build_model(config.model)
+    assert model.profile.context_window == 40960
+
+
+def test_context_window_absent_keeps_vendor_estimate() -> None:
+    """没写就沿用厂商 spec 的保守值,不隐式放大(高估比低估更难排查)。"""
+    config = load_config(MINIMAL, env={})
+    assert config.model.context_window is None
+    model = build_model(config.model)
+    assert model.profile.context_window == 8192
+
+
+def test_context_window_too_small_rejected() -> None:
+    """小于 1024 的窗口没有实际意义,配置期就拒,不留到运行期压缩出怪行为。"""
+    text = "model:\n  provider: ollama\n  model: qwen3:14b\n  context_window: 512\n"
+    with pytest.raises(ConfigError) as info:
+        load_config(text, env={})
+    assert "context_window" in str(info.value)

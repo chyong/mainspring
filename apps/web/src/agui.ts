@@ -181,11 +181,19 @@ export interface UploadedFile {
 /**
  * 附件消息头:优先指向解析后的 UTF-8 副本(`text_path`),没有副本退回原件。
  * 不可解析的附件不进消息头——模型读它只会拿到乱码,白烧一轮工具调用。
+ *
+ * 大附件额外带一句检索提示(T22):实测本地 14B 模型收到大文件会从第 1 行线性
+ * 往下读,读两三段就下结论说「文件里没有」。把「先 grep 定位」写在消息头里,
+ * 比只靠工具描述更有效——这是唯一在每轮都被看到的位置。
  */
-export function attachmentNote(files: UploadedFile[]): string {
+export function attachmentNote(files: UploadedFile[], largeChars = 20000): string {
   const readable = files.filter((file) => file.readable !== false);
   if (readable.length === 0) return "";
-  return `[附件: ${readable.map((file) => file.text_path ?? file.path).join("、")}]`;
+  const note = `[附件: ${readable.map((file) => file.text_path ?? file.path).join("、")}]`;
+  const large = readable.filter((file) => (file.chars ?? 0) > largeChars);
+  if (large.length === 0) return note;
+  const sizes = large.map((file) => `${file.name} 共 ${file.chars} 字符`).join("、");
+  return `${note}\n(附件较大:${sizes}。问哪个点就先 grep 定位再 read_file 局部读;需要通读时按 next_start_line 读到 total_lines 为止)`;
 }
 
 /** 上传附件(⑤):multipart 多文件,201 返回逐文件落盘信息,失败抛错带 detail。 */

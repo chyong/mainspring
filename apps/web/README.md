@@ -19,9 +19,11 @@ server 地址可用 `MAINTSPRING_SERVER_URL` 环境变量覆盖;鉴权见仓库 
 - `src/agui.ts` — AG-UI 1.0 协议客户端:wire 类型对齐 server `agui.py`(ADR-016 冻结);
   POST /runs → SSE 订阅,`?cursor=` 断线续读,终态收流不重连;会话 REST(T11-4)
   与历史快照端点(T12-4)的类型与封装。T22 起 `UploadedFile` 带解析结果
-  (`kind` / `readable` / `text_path` / `reason` 等),`attachmentNote` 纯函数决定
+  (`kind` / `readable` / `text_path` / `reason` 等),  `attachmentNote` 纯函数决定
   消息头指向哪个路径:优先 `text_path`(server 解析出的 UTF-8 副本),不可解析的
-  附件不进消息头——模型读它只会拿到乱码,白烧一轮工具调用。
+  附件不进消息头——模型读它只会拿到乱码,白烧一轮工具调用。超过 20000 字符的
+  大附件再追加一句「先 grep 定位、通读按 next_start_line 读到 total_lines」:
+  实测只靠工具描述时,本地 14B 模型会从第 1 行线性读、读两段就下结论。
 - `src/useChat.ts` — 事件 → 聊天条目:TEXT_MESSAGE_* 按 messageId 聚合流式渲染,
   TOOL_CALL_* 按 toolCallId 聚合;CUSTOM(approval)事件 T12-3 接手;T12-4 增补
   `itemsFromHistory`(快照重建)/ `extractTodos`(三态清单)/ `computeUsage`

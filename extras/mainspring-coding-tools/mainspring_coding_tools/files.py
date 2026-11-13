@@ -38,13 +38,14 @@ from __future__ import annotations
 import difflib
 import json
 import os
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from mainspring.tool import Tool, tool
 from mainspring.types import ToolCall
 
-from .payload import base_payload, truncated_slice
+from .payload import base_payload
 from .safety import SafetyPolicy
 
 __all__ = [
@@ -58,6 +59,37 @@ __all__ = [
 ]
 
 _DEFAULT_MAX_LINES = 2000
+# 单次读取的 payload 预算(T22),按**序列化后**的字符数估算而不是投影长度:
+# read_file 的 payload 里 text(给人读的投影)与 lines(给前端的结构化数据)是同一份
+# 内容的两份拷贝,JSON 序列化后约为投影的 2 倍。只按投影截断会踩坑——实测
+# 投影 12000 字符的 payload 序列化后 26919,超过 core 的 tool_result_max_chars
+# 后被头尾截断,续读提示正好落在被砍的中间段,模型于是以为「文件没有内容了」。
+# 所以每行按 2*len+40(text + lines 的 JSON 骨架)计费,预算必须 ≤ 部署侧
+# `agent.context.tool_result_max_chars`(mainspring.yaml 默认 20000)。
+_DEFAULT_MAX_PAYLOAD_CHARS = 16000
+
+
+def _bounded_slice(
+    window: Sequence[str], max_lines: int, max_payload_chars: int
+) -> tuple[list[str], bool]:
+    """行数与 payload 预算双上限,取更严的一个;返回(保留下来的行, 是否截断)。
+
+    每行按 ``2*len+40`` 计费:text 投影一份、lines 里的 JSON 一份,再加 ``{"n": 1, "text": ""}``
+    的骨架开销。允许单行超预算时仍保留该行——宁可给一行超长内容,也不返回空段落
+    让模型以为文件是空的。
+    """
+    cap = max(1, max_lines)
+    kept: list[str] = []
+    used = 0
+    for text in window:
+        if len(kept) >= cap:
+            break
+        cost = 2 * len(text) + 40
+        if kept and used + cost > max_payload_chars:
+            break
+        kept.append(text)
+        used += cost
+    return kept, len(kept) < len(window)
 
 
 def read_file_payload(
@@ -67,17 +99,25 @@ def read_file_payload(
     start_line: int = 1,
     end_line: int = 0,
     max_lines: int = _DEFAULT_MAX_LINES,
+    max_payload_chars: int = _DEFAULT_MAX_PAYLOAD_CHARS,
 ) -> dict[str, Any]:
     """read_file 的纯逻辑:给定策略与参数产出结构化 payload,便于直接做快照测试。
 
     参数用哨兵值而不是 ``int | None``:后者在 JSON Schema 里是 anyOf,
     各家 strict 模式对 nullable 的处理不一致(有些要求 ``type: ["integer","null"]``),
     哨兵 ``0`` 表示「读到末尾」把 schema 保持成纯标量,跨厂商零分歧。
+
+    截断时 payload 带 ``next_start_line``,文本投影末尾追加一句续读指令——
+    模型不必自己推算下一段从哪开始,也不会把「只读了前一半」当成全文。
     """
     if start_line < 1:
-        raise ValueError(f"start_line 必须从 1 开始,收到 {start_line}")
+        raise ValueError(
+            f"start_line 必须从 1 开始(首行是 1;要从头读就传 start_line=1),收到 {start_line}"
+        )
     if max_lines < 1:
         raise ValueError(f"max_lines 必须为正,收到 {max_lines}")
+    if max_payload_chars < 1:
+        raise ValueError(f"max_payload_chars 必须为正,收到 {max_payload_chars}")
     target = policy.resolve(path)
     if not target.is_file():
         raise ValueError(f"文件不存在或不是普通文件:{path}")
@@ -89,17 +129,28 @@ def read_file_payload(
         # 空文件 / 起始行超出文件末尾:返回空窗口而不是报错,模型据此自行判断
         end = start - 1
     window = lines[start - 1 : end]
-    limited, truncated = truncated_slice(window, max_lines)
+    limited, truncated = _bounded_slice(window, max_lines, max_payload_chars)
     entries = [{"n": start + index, "text": text} for index, text in enumerate(limited)]
     projection = "\n".join(f"{entry['n']}→{entry['text']}" for entry in entries)
+    last_line = start + len(entries) - 1 if entries else start
+    next_start_line = last_line + 1 if truncated else None
+    relative = policy.relative(target)
+    if next_start_line is not None:
+        remaining = total - last_line
+        projection += (
+            f"\n[本段只读到第 {last_line} 行,共 {total} 行,还有 {remaining} 行未读。"
+            f'必须继续调用 read_file(path="{relative}", start_line={next_start_line}) '
+            f"读完剩余内容;全文读完之前不要下结论。]"
+        )
     return base_payload(
         "read_file",
-        path=policy.relative(target),
+        path=relative,
         encoding="utf-8",
         start_line=start,
-        end_line=start + len(entries) - 1 if entries else start,
+        end_line=last_line,
         total_lines=total,
         truncated=truncated,
+        next_start_line=next_start_line,
         lines=entries,
         text=projection,
     )
@@ -252,8 +303,9 @@ def build_read_file_tools(policy: SafetyPolicy) -> list[Tool]:
             name="read_file",
             description=(
                 "读取项目内文本文件的指定行范围,返回带行号的结构化内容与可读投影;"
-                "end_line=0 表示读到文件末尾;大文件按 max_lines 截断并标记 truncated。"
-                "路径必须相对项目根。"
+                "end_line=0 表示读到文件末尾;单次输出按行数与字符双上限截断,"
+                "截断时置 truncated 并给出 next_start_line——大文件按它逐段读完即可,"
+                "不要试图一次读完整个文件。路径必须相对项目根。"
             ),
             strict=True,
             timeout=15.0,
