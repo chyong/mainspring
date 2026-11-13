@@ -35,6 +35,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { ApprovalCard } from "./ApprovalCard";
+import { Markdown } from "./Markdown";
 import { SessionSidebar } from "./SessionSidebar";
 import { TodoPanel } from "./TodoPanel";
 import { ToolCard } from "./ToolCard";
@@ -287,14 +288,11 @@ export default function App() {
                       <div
                         className={cn(
                           "bubble bubble-assistant",
-                          item.streaming && "streaming",
-                          "max-w-[78%] rounded-2xl rounded-tl-sm border bg-card px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words shadow-sm",
+                          item.streaming && "streaming streaming-caret",
+                          "max-w-[78%] rounded-2xl rounded-tl-sm border bg-card px-4 py-2.5 text-sm leading-relaxed break-words shadow-sm",
                         )}
                       >
-                        {item.text}
-                        {item.streaming && (
-                          <span className="cursor streaming-caret ml-0.5 inline-block h-[1em] w-0.5 translate-y-0.5 rounded-full bg-primary" />
-                        )}
+                        <Markdown text={item.text} />
                       </div>
                     </div>
                   );
