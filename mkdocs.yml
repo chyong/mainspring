@@ -46,6 +46,7 @@ nav:
       - 多模型切换与降级: guides/model-switching.md
       - 长期记忆外挂: guides/memory.md
       - 日志与排查: guides/observability.md
+      - 附件上传与长文本: guides/attachments.md
       - Prompt Cache 组装纪律: prompt-cache.md
       - Reasoning 模型矩阵: reasoning-matrix.md
   - API 参考:
