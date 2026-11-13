@@ -23,7 +23,12 @@ export function ApprovalCard({
   onResolve,
 }: {
   item: Extract<ChatItem, { kind: "approval" }>;
-  onResolve: (callId: string, decision: "approve" | "deny", reason?: string) => Promise<unknown>;
+  onResolve: (
+    callId: string,
+    decision: "approve" | "deny",
+    reason?: string,
+    runId?: string | null,
+  ) => Promise<unknown>;
 }) {
   const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -34,7 +39,12 @@ export function ApprovalCard({
   const act = async (decision: "approve" | "deny") => {
     setSubmitting(true);
     try {
-      await onResolve(item.id, decision, decision === "deny" ? reason.trim() || undefined : undefined);
+      await onResolve(
+        item.id,
+        decision,
+        decision === "deny" ? reason.trim() || undefined : undefined,
+        item.runId, // T19:恢复态卡片把历史 run_id 交回裁决链路
+      );
     } finally {
       setSubmitting(false);
     }

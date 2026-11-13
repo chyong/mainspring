@@ -55,6 +55,26 @@ export interface HistoryMessage {
   tool_is_error: boolean;
 }
 
+/**
+ * 会话审批记录(T19,additive):server 的 apps 层日志投影,不是 AG-UI 事件。
+ * `run_id` 让恢复态卡片能重新指向正确 run;`status=expired` 覆盖了 TTL 收口
+ * 与 checkpoint 已不在两种情形。旧版 server 无此字段 → 前端按空数组降级。
+ */
+export interface ApprovalRecord {
+  run_id: string;
+  call_id: string;
+  reason: string;
+  status: "pending" | "resolved" | "expired";
+  decision: "approve" | "deny" | null;
+  created_at: number;
+  resolved_at: number | null;
+}
+
+export interface HistoryView {
+  messages: HistoryMessage[];
+  approvals: ApprovalRecord[];
+}
+
 /* ---------------------------------------------------------------- 单机令牌(T11-6) */
 
 /**
@@ -110,11 +130,15 @@ export async function deleteSession(sessionId: string): Promise<void> {
   if (!res.ok) throw new Error(`DELETE /sessions 失败(${res.status})`);
 }
 
-export async function loadHistory(sessionId: string): Promise<HistoryMessage[]> {
+export async function loadHistory(sessionId: string): Promise<HistoryView> {
   const res = await apiFetch(`/sessions/${encodeURIComponent(sessionId)}/history`);
   if (!res.ok) throw new Error(`GET history 失败(${res.status})`);
-  const body = (await res.json()) as { messages: HistoryMessage[] };
-  return body.messages;
+  const body = (await res.json()) as {
+    messages: HistoryMessage[];
+    approvals?: ApprovalRecord[];
+  };
+  // additive 字段缺省 = 旧版 server:审批卡片为空,其余恢复行为不变
+  return { messages: body.messages, approvals: body.approvals ?? [] };
 }
 
 /** 触发运行:202 返回 run_id + events_url(REST 语义,T11-3 冻结)。 */

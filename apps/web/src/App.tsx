@@ -86,13 +86,49 @@ export default function App() {
     setNotice(err instanceof Error ? err.message : String(err));
   }, []);
 
+  /**
+   * 恢复 / 裁决刷新后滚到消息末尾:审批卡追加在条目尾部(挂起通常发生在最后一轮),
+   * 不滚动的话页面停在顶部、卡片又被任务清单区域切住,用户等于还是看不见。
+   */
+  const restoreAndScroll = useCallback(
+    (sessionId: string) =>
+      restore(sessionId).then(() => {
+        requestAnimationFrame(() => {
+          const list = listRef.current;
+          if (list !== null) list.scrollTo({ top: list.scrollHeight });
+        });
+      }),
+    [restore],
+  );
+
+  /**
+   * T19:恢复态审批卡来自 history 快照,没有 SSE 订阅者。裁决成功后按快照重拉
+   * 一次,把内核续跑产生的消息与审批状态同步回来;410/409 失败面不动条目
+   * (过期态由 useChat.resolve 标在卡片上)。实时卡片(runId 为空)仍靠事件流。
+   */
+  const handleResolve = useCallback(
+    async (
+      callId: string,
+      decision: "approve" | "deny",
+      reason?: string,
+      runId?: string | null,
+    ) => {
+      const outcome = await resolve(callId, decision, reason, runId);
+      if (outcome.ok && runId && activeId !== null) {
+        restoreAndScroll(activeId).catch(showNotice);
+      }
+      return outcome;
+    },
+    [resolve, activeId, restoreAndScroll, showNotice],
+  );
+
   const selectSession = useCallback(
     (sessionId: string) => {
       if (busy) return;
       setActiveId(sessionId);
-      restore(sessionId).catch(showNotice);
+      restoreAndScroll(sessionId).catch(showNotice);
     },
-    [busy, restore, showNotice],
+    [busy, restoreAndScroll, showNotice],
   );
 
   const newSession = useCallback(() => {
@@ -265,7 +301,7 @@ export default function App() {
                 case "tool":
                   return <ToolCard key={i} item={item} />;
                 case "approval":
-                  return <ApprovalCard key={i} item={item} onResolve={resolve} />;
+                  return <ApprovalCard key={i} item={item} onResolve={handleResolve} />;
                 case "error":
                   return (
                     <Alert key={i} variant="destructive" className="bubble bubble-error">

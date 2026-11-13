@@ -205,6 +205,25 @@ describe("审批交互:录制回放(挂起 → 裁决 → 继续)", () => {
     expect(expired).toContain("approval-card expired");
     expect(expired).toContain("审批窗已过期");
   });
+
+  it("恢复态审批卡(T19 带 run_id):仍按待裁决渲染,结构锚点一字不变", () => {
+    const restored: Extract<ChatItem, { kind: "approval" }> = {
+      kind: "approval",
+      id: "c-restored",
+      runId: "run-from-history",
+      reason: "写操作需人工确认",
+      resolved: null,
+      expired: false,
+      detail: null,
+    };
+    const html = renderToString(
+      <ApprovalCard item={restored} onResolve={() => Promise.resolve()} />,
+    );
+    expect(html).toContain("approval-card");
+    expect(html).toContain("approval-approve");
+    expect(html).toContain("待裁决");
+    expect(html).not.toContain('disabled=""');
+  });
 });
 
 describe("五类工具卡片:SSR 渲染关键面", () => {

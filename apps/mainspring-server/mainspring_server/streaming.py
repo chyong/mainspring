@@ -33,6 +33,7 @@ from mainspring.tracing import redact_event
 from mainspring.types import RunEvent
 
 from .agui import AguiEncoder
+from .approvals import ApprovalLog
 from .sessions import SessionIndex
 
 __all__ = ["AppState", "FanoutSink", "RunChannel", "RunRegistry"]
@@ -78,10 +79,21 @@ class AppState:
         # 会话索引持久档(T15-⑭b):dsn 给定 = ms_sessions 表(session backend=
         # postgres,零文件);否则 JSON 文件(None = 纯内存,测试档)
         self.session_index = SessionIndex(session_index_path, dsn=session_index_dsn)
+        # 会话审批记录(T19):与会话索引同目录 / 同库,独立文件与表,不污染索引 dict
+        self.approval_log = ApprovalLog(
+            path=(
+                None
+                if session_index_path is None
+                else session_index_path.with_name("approvals.json")
+            ),
+            dsn=session_index_dsn,
+        )
         if runner is not None:
             # 事件面接管:Runner 的 sink 换成 fan-out,终端原有消费方由装配层
             # 自行决定是否经 FanoutSink 转发(本卡直接替换,core 不动)
-            runner.sink = FanoutSink(self.registry)
+            runner.sink = FanoutSink(
+                self.registry, approvals=self.approval_log, sessions=self.session_index
+            )
 
 
 class RunChannel:
@@ -170,13 +182,49 @@ class FanoutSink:
 
     emit 全程非阻塞(队列 put_nowait),遵守「慢 sink 拖慢运行」的内核约定;
     脱敏在本层完成,通道内不重复。
+
+    **唯一例外是审批事件(T19)**:approval_pending / approval_resolved 是挂起边界,
+    一次 run 最多几条,且随后就要等人介入。这里先 ``await`` 把展示记录落盘再
+    publish,保证「前端看到卡片时记录已可查」与内核「先落库后发事件」同纪律。
+    普通 token / tool 事件仍走零 await 快路径。落盘失败即向上抛:审批是安全边界,
+    宁可中断 run 也不能出现「记录没落盘但工具照样待裁决」。
     """
 
-    def __init__(self, registry: RunRegistry) -> None:
+    def __init__(
+        self,
+        registry: RunRegistry,
+        approvals: ApprovalLog | None = None,
+        sessions: SessionIndex | None = None,
+    ) -> None:
         self._registry = registry
+        self._approvals = approvals
+        self._sessions = sessions
+
+    async def _record_approval(self, channel: RunChannel, event: RunEvent) -> None:
+        """审批事件 → 会话展示记录;单轮无会话 run 不登记(索引里查不到 thread_id)。"""
+        if self._approvals is None or self._sessions is None:
+            return
+        session_id = channel.thread_id
+        if self._sessions.get(session_id) is None:
+            return
+        call_id = str(event.payload.get("call_id") or "")
+        if not call_id:
+            return
+        reason = str(event.payload.get("reason") or "")
+        if event.type == "approval_pending":
+            await self._approvals.record_pending(session_id, event.run_id, call_id, reason)
+        else:
+            await self._approvals.record_resolved(
+                event.run_id,
+                call_id,
+                str(event.payload.get("decision") or "deny"),
+                reason,
+            )
 
     async def emit(self, event: RunEvent) -> None:
         channel = self._registry.get_or_create(event.run_id)
+        if event.type in {"approval_pending", "approval_resolved"}:
+            await self._record_approval(channel, event)
         channel.publish(redact_event(event))
 
 

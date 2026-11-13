@@ -15,6 +15,7 @@ import {
   startRun,
   streamEvents,
   type AguiEvent,
+  type ApprovalRecord,
   type HistoryMessage,
 } from "./agui";
 import { parseToolResult } from "./payload";
@@ -34,6 +35,9 @@ export type ChatItem =
   | {
       kind: "approval";
       id: string; // call_id
+      // T19:恢复态卡片带 run_id(实时事件产生的卡没有,裁决走 runIdRef.current)。
+      // 可选字段:既有的事件序列 / SSR 夹具字面量不必补这个键。
+      runId?: string | null;
       reason: string;
       resolved: "approve" | "deny" | null;
       expired: boolean;
@@ -147,8 +151,15 @@ export function itemsFromEvents(events: AguiEvent[]): ChatItem[] {
  * 不执行工具、不重算 diff;前端只做 tool_call_id 配对(assistant.tool_calls ↔
  * tool 消息)回填 result/isError。工具消息可能出现在 assistant 之后,所以先
  * 全量扫描建结果映射,再按消息顺序生成条目。
+ *
+ * T19 增补 ``approvals``:审批卡来自 apps 层日志投影(不是 store 消息),按挂起序
+ * 追加在消息条目之后。挂起通常发生在最后一轮,追加末尾与真实时序一致;记录里
+ * 带 run_id,恢复态的「批准 / 拒绝」因此能重新指向正确 run。
  */
-export function itemsFromHistory(messages: HistoryMessage[]): ChatItem[] {
+export function itemsFromHistory(
+  messages: HistoryMessage[],
+  approvals: ApprovalRecord[] = [],
+): ChatItem[] {
   const resultById = new Map<string, { content: string; isError: boolean }>();
   for (const message of messages) {
     if (message.role === "tool" && message.tool_call_id !== null) {
@@ -179,6 +190,17 @@ export function itemsFromHistory(messages: HistoryMessage[]): ChatItem[] {
       }
     }
     // 其余 role(system 等)不进聊天区:快照投影只含 user/assistant/tool
+  }
+  for (const record of approvals) {
+    items.push({
+      kind: "approval",
+      id: record.call_id,
+      runId: record.run_id,
+      reason: record.reason,
+      resolved: record.decision,
+      expired: record.status === "expired",
+      detail: null, // 仍 pending 的详情由 restore 拉 GET /runs/{id}/pending 回填
+    });
   }
   return items;
 }
@@ -335,17 +357,33 @@ export function useChat() {
     setUsage(null); // 历史快照没有 usage:用量只在恢复后的新 run 里累计
   }, []);
 
-  /** 恢复会话:拉快照 → 重建条目。失败上抛给调用方(侧栏提示)。 */
-  const restore = useCallback(async (sessionId: string) => {
-    const messages = await loadHistory(sessionId);
-    replaceItems(itemsFromHistory(messages));
-  }, [replaceItems]);
+  /** 恢复会话:拉快照 → 重建消息与审批卡 → 回填仍挂起卡片的详情。 */
+  const restore = useCallback(
+    async (sessionId: string) => {
+      const view = await loadHistory(sessionId);
+      replaceItems(itemsFromHistory(view.messages, view.approvals));
+      // 恢复态没有 SSE 订阅,审批详情照旧经 GET /runs/{id}/pending 拉一次;
+      // 已裁决 / 已过期的记录端点会 409,且详情对历史卡片无意义,不拉。
+      for (const record of view.approvals) {
+        if (record.status === "pending") {
+          void enrichPending(setItems, record.run_id, record.call_id);
+        }
+      }
+    },
+    [replaceItems],
+  );
 
   const resolve = useCallback(
-    async (callId: string, decision: "approve" | "deny", reason?: string): Promise<ResolveOutcome> => {
-      const runId = runIdRef.current;
-      if (runId === null) return { ok: false, expired: false, detail: "没有进行中的 run" };
-      const outcome = await resolveApproval(runId, callId, decision, reason);
+    async (
+      callId: string,
+      decision: "approve" | "deny",
+      reason?: string,
+      runId?: string | null,
+    ): Promise<ResolveOutcome> => {
+      // 恢复态卡片自带 run_id;实时事件产生的卡片沿用当前 run(T19)
+      const targetRun = runId ?? runIdRef.current;
+      if (targetRun === null) return { ok: false, expired: false, detail: "没有进行中的 run" };
+      const outcome = await resolveApproval(targetRun, callId, decision, reason);
       if (!outcome.ok && outcome.expired) {
         setItems((prev) =>
           prev.map((item) =>

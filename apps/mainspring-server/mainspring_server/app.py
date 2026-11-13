@@ -417,6 +417,12 @@ async def get_session_history(session_id: str, http: Request) -> JSONResponse:
 
     「快照而非重放」红线:这里只把 store 里的持久化消息投影成结构化形状,
     不执行任何工具、不重算任何 diff(diff 在写操作发生时已随 payload 落库)。
+
+    T19 增补 ``approvals``(additive):审批记录来自 apps 层日志而非 store
+    (CUSTOM 事件只存在于进程内通道)。仍标 pending 的记录在读面用内核
+    checkpoint 复核一次:run 已终态 / 快照已不在(如内存档重启)就投影成
+    expired,避免恢复出「能点但必然 410」的假卡片。TTL 过期仍由内核在裁决时
+    惰性收口(410 → 前端标 expired),这里不复刻 TTL 判定逻辑。
     """
     ms = http.app.state.ms
     if ms.runner is None:
@@ -424,9 +430,20 @@ async def get_session_history(session_id: str, http: Request) -> JSONResponse:
     if ms.session_index.get(session_id) is None:
         raise HTTPException(status_code=404, detail=f"未知会话:{session_id}")
     messages = await ms.runner.session(session_id).load()
+    checkpoint = getattr(ms.runner, "checkpoint", None)
+    approvals: list[dict[str, Any]] = []
+    for record in ms.approval_log.list_for_session(session_id):
+        item = dict(record)
+        if item["status"] == "pending" and checkpoint is not None:
+            snapshot = await checkpoint.load_run(str(item["run_id"]))
+            if snapshot is None or snapshot.status != "pending":
+                item["status"] = "expired"
+                item["decision"] = "deny"
+        approvals.append(item)
     return JSONResponse(
         content={
             "session_id": session_id,
+            "approvals": approvals,
             "messages": [
                 {
                     "id": m.id,
@@ -454,6 +471,7 @@ async def delete_session(session_id: str, http: Request) -> JSONResponse:
     if not removed:
         raise HTTPException(status_code=404, detail=f"未知会话:{session_id}")
     await ms.runner.session(session_id).delete()  # store 层对不存在静默
+    await ms.approval_log.delete_session(session_id)  # 展示记录随会话一起清(T19)
     return JSONResponse(content={"deleted": session_id})
 
 
@@ -508,13 +526,23 @@ async def _decide(
             run_id, body.call_id, ms.agent, deps=deps, reason=body.reason, streaming=True
         )
     except AgentRunError as exc:
+        # TTL 等失败路径不补记:内核已把快照收口成 finished,GET /history 的
+        # checkpoint 复核会把该记录投影成 expired(deny),与内核裁决一致。
         raise _map_decision_error(exc, run_id) from exc
+    # 裁决结果以 REST 调用为准显式落盘(T19):进程重启后 registry 里没有该 run
+    # 的 channel,approval_resolved 事件无处可挂;事件登记与这里是同一条
+    # record_resolved 的幂等重复,先落的那条胜出。
+    await ms.approval_log.record_resolved(run_id, body.call_id, decision, "")
     # 恢复执行同样会往会话追加消息:标脏消息数,终态后第一次列表重算(T18)。
-    # channel.thread_id 在带会话的 run 上就是 session_id;无会话 run 索引里查不到,
-    # invalidate_meta 对未知 id 是 no-op。
+    # channel.thread_id 在带会话的 run 上就是 session_id;重启后 channel 已不在,
+    # 退回 checkpoint 快照里的 session_id(恢复态裁决也算这条写路径)。
     channel = ms.registry.get(run_id)
-    if channel is not None:
-        await ms.session_index.invalidate_meta(channel.thread_id)
+    session_id = channel.thread_id if channel is not None else None
+    if session_id is None:
+        snapshot = await ms.runner.checkpoint.load_run(run_id)
+        session_id = snapshot.session_id if snapshot is not None else None
+    if session_id is not None:
+        await ms.session_index.invalidate_meta(session_id)
     # result None = 仍有 pending(快照已更新),剩余清单由 GET /pending 给出;
     # RunResult = 恢复执行后的出口:finished 或再次挂起(新一轮审批)都原样透出
     content: dict[str, Any] = {"run_id": run_id, "decision": decision, "status": result.status}

@@ -282,6 +282,7 @@ async def _serve(args: argparse.Namespace) -> None:
     """
     config = load_config_file(args.config)
     mcp_clients, mcp_tools = await build_mcp_tools(config)
+    app: Any = None  # finally 要收口 pg 连接池,装配中途失败时也不能 UnboundLocalError
     try:
         agent = build_agent(config)
         previewer = None
@@ -344,8 +345,11 @@ async def _serve(args: argparse.Namespace) -> None:
         )
         if not args.memory_sessions:
             await app.state.ms.session_index.load()
+            await app.state.ms.approval_log.load()  # T19:审批记录与会话同档恢复
         await uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port)).serve()
     finally:
+        if app is not None:
+            await app.state.ms.approval_log.aclose()
         for client in mcp_clients:
             await client.aclose()
 

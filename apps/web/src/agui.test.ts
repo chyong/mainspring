@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseFrame, startRun, streamEvents } from "./agui";
+import { loadHistory, parseFrame, startRun, streamEvents } from "./agui";
 
 function sseResponse(text: string): Response {
   const encoder = new TextEncoder();
@@ -14,6 +14,46 @@ function sseResponse(text: string): Response {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("loadHistory:审批记录 additive(T19)", () => {
+  const record = {
+    run_id: "run-a",
+    call_id: "c1",
+    reason: "写操作需人工确认",
+    status: "pending",
+    decision: null,
+    created_at: 1,
+    resolved_at: null,
+  };
+
+  it("新版 server 返回 approvals 时连消息一起透出,不丢字段", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({ session_id: "s1", messages: [{ id: "m1" }], approvals: [record] }),
+          { status: 200 },
+        ),
+      ),
+    );
+    const view = await loadHistory("s1");
+    expect(view.messages).toHaveLength(1);
+    expect(view.approvals[0]?.run_id).toBe("run-a");
+    expect(view.approvals[0]?.status).toBe("pending");
+  });
+
+  it("旧版 server 无 approvals 字段:降级空数组,不抛错", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ session_id: "s1", messages: [] }), { status: 200 }),
+      ),
+    );
+    const view = await loadHistory("s1");
+    expect(view.approvals).toEqual([]);
+    expect(view.messages).toEqual([]);
+  });
 });
 
 describe("parseFrame", () => {

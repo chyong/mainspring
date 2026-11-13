@@ -23,6 +23,9 @@ server 地址可用 `MAINTSPRING_SERVER_URL` 环境变量覆盖;鉴权见仓库 
   TOOL_CALL_* 按 toolCallId 聚合;CUSTOM(approval)事件 T12-3 接手;T12-4 增补
   `itemsFromHistory`(快照重建)/ `extractTodos`(三态清单)/ `computeUsage`
   (预算口径 = input + output + cache_creation + cache_read)三个纯函数。
+  T19 起 `itemsFromHistory(messages, approvals)` 还从历史快照投影审批卡:记录来自
+  server 的 apps 层日志(不是 AG-UI 事件),带 `run_id` 让恢复态的「批准 / 拒绝」
+  回到正确 run;仍 pending 的详情照旧拉 `GET /runs/{id}/pending`。
 - `src/App.tsx` — 聊天页:侧栏(会话列表/新建/恢复/删除)+ 发送 / 流式气泡 / 工具条目 /
   审批卡片 / todo 面板 / 用量徽标。
 - `src/SessionSidebar.tsx`、`src/TodoPanel.tsx` — T12-4 侧栏与三态面板;
@@ -44,7 +47,11 @@ server 地址可用 `MAINTSPRING_SERVER_URL` 环境变量覆盖;鉴权见仓库 
 - 前端无 API key、无任何 model/tool 逻辑:一切经 AG-UI + REST,业务判断零行。
 - 依赖装在本目录 `package-lock.json`,不进 Python workspace。
 - 会话恢复走「快照而非重放」:经 GET /sessions/{id}/history 的持久化投影重建条目,
-  不重放事件流(重放会再执行工具,副作用风险设计层面禁死)。
+  不重放事件流(重放会再执行工具,副作用风险设计层面禁死)。T19 的 `approvals`
+  是同一快照里的 additive 字段:审批卡**只从持久化记录重建**,不从 SSE buffer /
+  进程内状态推导;切会话、刷新页面、server 重启都必须能看到一致的三态记录。
+  恢复态裁决没有 SSE 订阅者,成功后按快照重拉一次同步续跑结果,不要改成订阅
+  旧 run 的事件流(会与快照重复出条目)。
 - **结构回归锚点**:`bubble` / `tool-card done` / `diff-line diff-add` /
   `sidebar-item active` 等旧语义 class 一律保留——vitest 的 SSR 断言锁的是结构,
   换视觉时只改 Tailwind 类与组件,不要顺手删这些类名。

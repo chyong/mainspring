@@ -12,7 +12,7 @@
 
 import { describe, expect, it } from "vitest";
 import { renderToString } from "react-dom/server";
-import type { HistoryMessage, SessionSummary } from "./agui";
+import type { ApprovalRecord, HistoryMessage, SessionSummary } from "./agui";
 import { computeUsage, extractTodos, itemsFromEvents, itemsFromHistory, type ChatItem, type TodoItemView } from "./useChat";
 import { SessionSidebar } from "./SessionSidebar";
 import { TodoPanel } from "./TodoPanel";
@@ -117,6 +117,72 @@ describe("itemsFromHistory:快照 → 条目(tool_call_id 配对)", () => {
     const kinds = itemsFromHistory(withSystem).map((item) => item.kind);
     expect(kinds).not.toContain("error");
     expect(kinds[0]).toBe("user");
+  });
+});
+
+/* ------------------------------------------------------- T19:审批记录恢复 */
+
+const approvalRecords: ApprovalRecord[] = [
+  {
+    run_id: "run-a",
+    call_id: "c-pending",
+    reason: "写操作需人工确认",
+    status: "pending",
+    decision: null,
+    created_at: 1,
+    resolved_at: null,
+  },
+  {
+    run_id: "run-a",
+    call_id: "c-approved",
+    reason: "删除需确认",
+    status: "resolved",
+    decision: "approve",
+    created_at: 2,
+    resolved_at: 3,
+  },
+  {
+    run_id: "run-b",
+    call_id: "c-expired",
+    reason: "审批窗已过期",
+    status: "expired",
+    decision: "deny",
+    created_at: 4,
+    resolved_at: 5,
+  },
+];
+
+describe("itemsFromHistory:审批记录投影(T19,快照 additive)", () => {
+  const items = itemsFromHistory(history, approvalRecords);
+  const cards = items.filter(
+    (item): item is Extract<ChatItem, { kind: "approval" }> => item.kind === "approval",
+  );
+
+  it("记录按挂起序追加在消息条目之后,每张卡带 run_id 供恢复态裁决", () => {
+    expect(items.map((item) => item.kind)).toEqual([
+      "user",
+      "tool",
+      "tool",
+      "assistant",
+      "approval",
+      "approval",
+      "approval",
+    ]);
+    expect(cards.map((item) => item.id)).toEqual(["c-pending", "c-approved", "c-expired"]);
+    expect(cards.map((item) => item.runId)).toEqual(["run-a", "run-a", "run-b"]);
+    expect(cards.every((item) => item.detail === null && item.reason !== "")).toBe(true);
+  });
+
+  it("pending / resolved / expired 三态各就位:待裁决可点,已裁决与过期只读", () => {
+    expect([cards[0]?.resolved, cards[0]?.expired]).toEqual([null, false]);
+    expect([cards[1]?.resolved, cards[1]?.expired]).toEqual(["approve", false]);
+    expect([cards[2]?.resolved, cards[2]?.expired]).toEqual(["deny", true]);
+  });
+
+  it("旧版 server 无 approvals 字段:缺省空数组,消息恢复行为一字不变", () => {
+    const legacy = itemsFromHistory(history);
+    expect(legacy.some((item) => item.kind === "approval")).toBe(false);
+    expect(legacy.map((item) => item.kind)).toEqual(["user", "tool", "tool", "assistant"]);
   });
 });
 
