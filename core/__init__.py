@@ -20,6 +20,7 @@ M0 已落地(2026-10-30):核心模块按下述归属填充完毕,词汇表 / 模
     hooks.py     Hook Protocol + PermissionHook(T2-1 / T2-2;Guardrail 归 guardrails.py,
                  T2-3 新增文件)
     tracing.py   TracingSink Protocol + ConsoleSink(T1-7)
+    logconf.py   运维日志:RunEvent → logging 单点桥接 + 命名空间配置(T21)
 
 顶层即门面:起步通常只碰三个符号——@tool 声明工具、Agent 组合模型与指令、Runner 执行
 循环;Message / Usage 等词汇表经顶层重导出。更细的构建块(模型包装器、会话存储实现、

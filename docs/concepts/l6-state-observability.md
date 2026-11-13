@@ -60,6 +60,17 @@ OTel 导出层同样默认脱敏,需要原文时显式关闭。
 workflow 的虚拟根 run 没有对应真实 span 时,外挂合成 `mainspring.synthetic` 根,保证整棵树
 有唯一祖先。
 
+## 运维日志:事件的只读投影,不是第二事实源
+
+事件此前只进 sink,T21 在 `_EventEmitter.emit` 这个唯一必经点把每条事件投影成一行
+Python logging 日志(带 `[run=… step=…]` 前缀),模型交互、工具调用、Hook、护栏、
+审批、终态因此都可 grep;事件面一字段未改,也不新增 `RunEvent.type`。
+
+日志只打结构化元数据——prompt 正文、工具参数、工具结果正文、逐 token delta 一律不进日志,
+payload 按白名单放行且 fail-closed。请求耗时与请求规模这类事件里没有的信息,由 Runner 在
+模型调用前后单独补两条。库默认不配 handler,server 用 `--log-level` / `MAINSPRING_LOG_LEVEL`
+开启;详见 [日志与排查](../guides/observability.md)。
+
 ## 用量与成本
 
 `Usage` 五字段在每层如实累加;`mainspring-otel` 的 `CostTracker` 按价格表(csv)把 token

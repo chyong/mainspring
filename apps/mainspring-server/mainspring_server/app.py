@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
 import os
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path, PurePosixPath
@@ -31,6 +32,7 @@ from fastapi import APIRouter, FastAPI, File, HTTPException, Query, Request, Upl
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from mainspring.errors import AgentRunError
+from mainspring.logconf import run_prefix
 from pydantic import BaseModel, Field
 from starlette.responses import Response
 
@@ -38,6 +40,8 @@ from .sessions import derive_title
 from .streaming import AppState
 
 __all__ = ["AUTH_TOKEN_ENV", "create_app"]
+
+_logger = logging.getLogger("mainspring.server.app")
 
 APP_NAME = "mainspring-server"
 APP_VERSION = "0.1.0"
@@ -268,6 +272,14 @@ async def create_run(request: RunRequest, http: Request) -> JSONResponse:
         )
     except TimeoutError as exc:
         raise HTTPException(status_code=504, detail="运行未在超时内产出首事件") from exc
+    # T21:内核事件带 run_id 但不带 HTTP 侧上下文;补一条把 session / 联网开关与
+    # run 关联起来,排查「这个 run 属于哪个会话、当时开没开网」不必翻请求日志。
+    _logger.info(
+        "%s HTTP 启动运行 session=%s web=%s",
+        run_prefix(channel.run_id),
+        request.session_id or "(单轮)",
+        request.web,
+    )
     return JSONResponse(
         status_code=202,
         content={
@@ -437,6 +449,13 @@ async def get_session_history(session_id: str, http: Request) -> JSONResponse:
         if item["status"] == "pending" and checkpoint is not None:
             snapshot = await checkpoint.load_run(str(item["run_id"]))
             if snapshot is None or snapshot.status != "pending":
+                # T21:「卡片为什么变灰」以前只能靠猜,这里是唯一的判定点。
+                _logger.info(
+                    "%s 审批记录复核后投影为 expired call_id=%s session=%s",
+                    run_prefix(str(item["run_id"])),
+                    item["call_id"],
+                    session_id,
+                )
                 item["status"] = "expired"
                 item["decision"] = "deny"
         approvals.append(item)
@@ -528,7 +547,20 @@ async def _decide(
     except AgentRunError as exc:
         # TTL 等失败路径不补记:内核已把快照收口成 finished,GET /history 的
         # checkpoint 复核会把该记录投影成 expired(deny),与内核裁决一致。
+        _logger.warning(
+            "%s HTTP 审批裁决失败 decision=%s call_id=%s error=%s",
+            run_prefix(run_id),
+            decision,
+            body.call_id,
+            type(exc).__name__,
+        )
         raise _map_decision_error(exc, run_id) from exc
+    _logger.info(
+        "%s HTTP 审批裁决完成 decision=%s call_id=%s",
+        run_prefix(run_id),
+        decision,
+        body.call_id,
+    )
     # 裁决结果以 REST 调用为准显式落盘(T19):进程重启后 registry 里没有该 run
     # 的 channel,approval_resolved 事件无处可挂;事件登记与这里是同一条
     # record_resolved 的幂等重复,先落的那条胜出。

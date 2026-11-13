@@ -26,11 +26,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from pathlib import Path
 from typing import Any
 
+from mainspring.logconf import run_prefix
+
 __all__ = ["APPROVALS_INDEX", "APPROVALS_SCHEMA", "ApprovalLog"]
+
+_logger = logging.getLogger("mainspring.server.approvals")
 
 APPROVALS_VERSION = 1
 
@@ -157,6 +162,13 @@ class ApprovalLog:
         async with self._lock:
             record = self._records.get(call_id)
             if record is None or record["run_id"] != run_id or record["status"] != "pending":
+                # T21:这条 return 是「审批卡片不更新」的唯一解释点,以前完全静默。
+                _logger.warning(
+                    "%s 审批裁决未登记(无匹配挂起记录) call_id=%s decision=%s",
+                    run_prefix(run_id),
+                    call_id,
+                    decision,
+                )
                 return False
             status = "expired" if reason == "ttl_expired" else "resolved"
             resolved_at = time.time()

@@ -43,6 +43,7 @@ MODULE_SUMMARY: dict[str, str] = {
     "output": "结构化输出三策略(原生 json_schema / prompt 校验 / 工具折叠)",
     "hooks": "Hook Protocol、裁决与最小权限白名单",
     "tracing": "TracingSink、ConsoleSink 与事件脱敏",
+    "logconf": "运维日志:RunEvent → logging 桥接、命名空间配置与关联前缀(T21)",
     "testing": "测试替身:录制回放、请求摘要与 CI 禁网",
     "providers": "provider 方言注册表与装配入口",
     "config": "yaml 配置装载与 Agent / Runner 装配",

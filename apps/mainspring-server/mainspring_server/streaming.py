@@ -22,12 +22,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from mainspring.agent import Agent
+from mainspring.logconf import run_prefix
 from mainspring.runner import Runner
 from mainspring.tracing import redact_event
 from mainspring.types import RunEvent
@@ -37,6 +39,8 @@ from .approvals import ApprovalLog
 from .sessions import SessionIndex
 
 __all__ = ["AppState", "FanoutSink", "RunChannel", "RunRegistry"]
+
+_logger = logging.getLogger("mainspring.server.streaming")
 
 _FINISHED = frozenset({"RUN_FINISHED", "RUN_ERROR"})
 
@@ -203,12 +207,24 @@ class FanoutSink:
     async def _record_approval(self, channel: RunChannel, event: RunEvent) -> None:
         """审批事件 → 会话展示记录;单轮无会话 run 不登记(索引里查不到 thread_id)。"""
         if self._approvals is None or self._sessions is None:
+            _logger.debug("%s 审批展示记录未装配,跳过登记", run_prefix(event.run_id))
             return
         session_id = channel.thread_id
         if self._sessions.get(session_id) is None:
+            _logger.debug(
+                "%s 单轮 / 未登记会话,跳过审批展示登记 session=%s",
+                run_prefix(event.run_id),
+                session_id,
+            )
             return
         call_id = str(event.payload.get("call_id") or "")
         if not call_id:
+            # 事件形状异常:审批卡不会出现,但工具照样待裁决——必须留痕。
+            _logger.warning(
+                "%s 审批事件缺 call_id,展示记录未落盘 type=%s",
+                run_prefix(event.run_id, event.step_id),
+                event.type,
+            )
             return
         reason = str(event.payload.get("reason") or "")
         if event.type == "approval_pending":
@@ -345,7 +361,15 @@ class RunRegistry:
 
             def _on_done(done: asyncio.Task[Any]) -> None:
                 if not done.cancelled():
-                    channel.record_exception(done.exception())
+                    exc = done.exception()
+                    channel.record_exception(exc)
+                    if exc is not None:
+                        # 无终态事件的任务异常此前只记在 channel 里,SSE 侧未必看得到
+                        _logger.warning(
+                            "%s 运行任务异常结束(可能无终态事件) error=%s",
+                            run_prefix(channel.run_id),
+                            type(exc).__name__,
+                        )
                 channel._mark_ended()  # 取消 / 异常无终态事件也要有回收起算点(⑩)
 
             task.add_done_callback(_on_done)

@@ -26,13 +26,17 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from .errors import MainspringError
+from .logconf import run_prefix
 from .types import HookVerdict, RunContext
+
+_logger = logging.getLogger("mainspring.guardrails")
 
 __all__ = [
     "Guardrail",
@@ -184,6 +188,15 @@ class GuardrailPipeline:
         except GuardrailViolation as exc:  # 护栏自带结构化细节
             return exc
         except Exception as exc:  # 护栏崩溃按 deny 处理(策略不静默失效)
+            # T21:护栏事件只记 deny 结果;这里补「哪个护栏崩了」与所属阶段,
+            # 否则「明明没配拦截却一直被拒」只能靠读代码猜。
+            _logger.warning(
+                "%s 护栏执行失败,按 deny 处理 guardrail=%s phase=%s error=%s",
+                run_prefix(ctx.run_id, ctx.step_id),
+                name,
+                phase,
+                type(exc).__name__,
+            )
             return GuardrailViolation(
                 name, phase, f"护栏执行失败,已按 deny 处理:{type(exc).__name__}: {exc}"
             )

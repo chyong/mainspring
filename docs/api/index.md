@@ -12,6 +12,7 @@
 | [`mainspring.errors`](errors.md) | 异常层级与错误分类表(可重试 / 可降级) | 11 |
 | [`mainspring.guardrails`](guardrails.md) | 输入 / 输出护栏与并行 fail-fast 管道 | 7 |
 | [`mainspring.hooks`](hooks.md) | Hook Protocol、裁决与最小权限白名单 | 6 |
+| [`mainspring.logconf`](logconf.md) | 运维日志:RunEvent → logging 桥接、命名空间配置与关联前缀(T21) | 3 |
 | [`mainspring.model`](model.md) | ChatModel 抽象、模型设置、Provider 注册与包装器(降级 / 限流 / 测试替身) | 16 |
 | [`mainspring.output`](output.md) | 结构化输出三策略(原生 json_schema / prompt 校验 / 工具折叠) | 11 |
 | [`mainspring.providers`](providers.md) | provider 方言注册表与装配入口 | 6 |

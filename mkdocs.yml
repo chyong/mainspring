@@ -45,6 +45,7 @@ nav:
       - HITL 与审批: guides/hitl.md
       - 多模型切换与降级: guides/model-switching.md
       - 长期记忆外挂: guides/memory.md
+      - 日志与排查: guides/observability.md
       - Prompt Cache 组装纪律: prompt-cache.md
       - Reasoning 模型矩阵: reasoning-matrix.md
   - API 参考:
@@ -62,6 +63,7 @@ nav:
       - output 结构化输出: api/output.md
       - hooks 钩子: api/hooks.md
       - tracing 追踪: api/tracing.md
+      - logconf 运维日志: api/logconf.md
       - testing 测试替身: api/testing.md
       - providers 方言: api/providers.md
       - config 配置装载: api/config.md

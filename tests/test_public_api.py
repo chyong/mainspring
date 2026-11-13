@@ -167,6 +167,12 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "redact_event",
         "redact_payload",
     ],
+    # T21 运维日志(事件 → logging 桥接;不进顶层预算)
+    "logconf": [
+        "configure_logging",
+        "log_event",
+        "run_prefix",
+    ],
     # T2-8 录制回放 + CI 禁网(测试替身,不占顶层预算)
     "testing": [
         "NetworkBlocked",

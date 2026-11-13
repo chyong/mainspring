@@ -43,6 +43,7 @@ from .context import ContextManager
 from .errors import AgentRunError
 from .guardrails import GuardrailOutcome, GuardrailPipeline, GuardrailViolation
 from .hooks import HookDecision, HookPipeline, build_pipeline
+from .logconf import log_event, run_prefix
 from .model import (
     ChatModel,
     ModelSettings,
@@ -112,6 +113,9 @@ class _EventEmitter:
             payload=payload,
         )
         self.seq += 1
+        # T21 运维日志单点桥接:在 sink 之前,且不做 await——sink 挂了也要留痕。
+        # log_event 内部先判级别再格式化,llm_delta 这类高频事件是零开销短路。
+        log_event(event)
         await self.sink.emit(event)
         if self.collector is not None:
             await self.collector(event)
@@ -1123,7 +1127,21 @@ class Runner:
     async def _call_model(
         self, state: _RunState, messages: list[Message], streaming: bool
     ) -> ModelResponse:
-        """一次模型调用(流式 / 非流式同出口),完成时发 llm_call 事件。"""
+        """一次模型调用(流式 / 非流式同出口),完成时发 llm_call 事件。
+
+        T21:事件只记「结果」(用量 / 重试 / finish),不记耗时与请求规模——排查
+        「请求到底发出去没有、卡了多久」时这两项才是关键。只打元数据,不打正文。
+        """
+        started = time.monotonic()
+        prefix = run_prefix(state.run_id, state.step_count)
+        _logger.info(
+            "%s 模型请求开始 model=%s messages=%d tools=%d streaming=%s",
+            prefix,
+            state.model.profile.model,
+            len(messages),
+            len(state.specs),
+            streaming,
+        )
         try:
             if streaming:
                 aggregator = StreamAggregator()
@@ -1137,9 +1155,18 @@ class Runner:
                 response = aggregator.result()
             else:
                 response = await state.model.chat(messages, state.specs, state.settings)
-        except AgentRunError:
-            # 重试用尽也要留痕:否则 trace 只看得到 run_failed,看不出模型被要求改过几次
-            await self._emit_output_retries(state)
+        except Exception as exc:
+            # 重试用尽也要留痕:否则 trace 只看得到 run_failed,看不出模型被要求改过几次。
+            # 其余异常同样打一条失败日志(原样冒泡),run_failed 事件由 _run 收口。
+            if isinstance(exc, AgentRunError):
+                await self._emit_output_retries(state)
+            _logger.warning(
+                "%s 模型请求失败 model=%s error=%s elapsed=%.2fs",
+                prefix,
+                state.model.profile.model,
+                type(exc).__name__,
+                time.monotonic() - started,
+            )
             raise
         # 降级审计(T3-3):降级发生在模型层,事件只能在 Runner 落 —— 先补发 model_fallback,
         # 再发 llm_call,保证 trace 里「为什么换了模型」出现在「实际用时」之前
@@ -1167,6 +1194,14 @@ class Runner:
                 "attempts": response.attempts,
                 "finish_reason": response.finish_reason,
             },
+        )
+        _logger.info(
+            "%s 模型请求完成 model=%s attempts=%d finish=%s elapsed=%.2fs",
+            prefix,
+            served_model,
+            response.attempts,
+            response.finish_reason,
+            time.monotonic() - started,
         )
         return response
 

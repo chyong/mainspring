@@ -25,12 +25,16 @@ T2-1 落地(§2.2):
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Any, Protocol, runtime_checkable
 
+from .logconf import run_prefix
 from .types import HookVerdict, RunContext, ToolCall, ToolResult
+
+_logger = logging.getLogger("mainspring.hooks")
 
 __all__ = [
     "Hook",
@@ -132,6 +136,14 @@ class HookPipeline:
             try:
                 verdict = await hook.pre_tool_use(call, ctx)
             except Exception as exc:  # 策略永不因 Hook 崩溃失效(§2.2)
+                # T21:裁决事件会记「按 deny 处理」,但不记是哪个 Hook 崩了、崩在哪一步;
+                # 策略失效必须留痕,否则排查时只看到工具被拒、看不到原因链。
+                _logger.warning(
+                    "%s hook 执行失败,按 deny 处理 hook=%s error=%s",
+                    run_prefix(ctx.run_id, ctx.step_id),
+                    hook_name,
+                    type(exc).__name__,
+                )
                 verdict = HookVerdict(
                     action="deny",
                     reason=(
@@ -147,11 +159,22 @@ class HookPipeline:
         return HookDecision(verdict=winner or HookVerdict(action="allow"), audits=tuple(audits))
 
     async def post(self, call: ToolCall, result: ToolResult, ctx: RunContext[Any]) -> None:
-        """执行后观察:返回值丢弃、异常吞掉——post 不裁决,也不影响 run 终态。"""
+        """执行后观察:返回值丢弃、异常吞掉——post 不裁决,也不影响 run 终态。
+
+        T21:吞异常不再静默。post 常承载审计 / 上报,它崩了主流程照跑,不留痕就会
+        变成「数据悄悄少了」;warning 只记 hook 名与异常类型,不碰 call 参数与结果。
+        """
         for hook in self._hooks:
             try:
                 await hook.post_tool_use(call, result, ctx)
-            except Exception:  # 观察者失败不得影响 run
+            except Exception as exc:  # 观察者失败不得影响 run
+                _logger.warning(
+                    "%s post hook 失败(已忽略) call_id=%s hook=%s error=%s",
+                    run_prefix(ctx.run_id, ctx.step_id),
+                    call.id,
+                    _hook_name(hook),
+                    type(exc).__name__,
+                )
                 continue
 
 

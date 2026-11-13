@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -36,6 +37,8 @@ __all__ = [
     "count_cjk",
     "default_counter",
 ]
+
+_logger = logging.getLogger("mainspring.tokens")
 
 # 估算常量(2026-10-30 实测标定,见模块 docstring)
 _ASCII_CHARS_PER_TOKEN = 4.0
@@ -164,8 +167,16 @@ def _load_encoder(encoding: str) -> _Encoder:
 
 
 def default_counter() -> TokenCounter:
-    """默认计数器:装了 tiktoken 用精确值,否则字符估算兜底(永不阻断主流程)。"""
+    """默认计数器:装了 tiktoken 用精确值,否则字符估算兜底(永不阻断主流程)。
+
+    T21:降级不再静默(与 T3-11 软需求降级同一纪律)。字符估算的误差会直接影响
+    预算与压缩时机,不含警告就是「功能看着正常、行为悄悄变了」。
+    """
     try:
         return TiktokenCounter()
-    except MainspringError:
+    except MainspringError as exc:
+        _logger.warning(
+            "tiktoken 不可用,token 计数降级为字符估算 error=%s",
+            type(exc).__name__,
+        )
         return CharEstimateCounter()

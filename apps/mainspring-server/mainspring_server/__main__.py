@@ -43,6 +43,7 @@ from mainspring.config import (
     load_config_file,
 )
 from mainspring.context import ContextPolicy
+from mainspring.logconf import configure_logging
 from mainspring.model import ChatModel
 from mainspring_coding_tools import CommandPolicy, SafetyPolicy, preview_diff_payload
 from mainspring_sandbox import SubprocessEngine
@@ -363,6 +364,16 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1", help="监听地址(默认回环)")
     parser.add_argument("--port", type=int, default=8900, help="监听端口")
     parser.add_argument(
+        "--log-level",
+        type=str.upper,
+        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        default=os.environ.get("MAINSPRING_LOG_LEVEL", "INFO").upper(),
+        help=(
+            "mainspring 命名空间日志级别(默认 INFO;环境变量 MAINSPRING_LOG_LEVEL)。"
+            "T21:模型交互 / 工具调用 / hook / 护栏 / 审批全链路按 run_id 输出到 stderr"
+        ),
+    )
+    parser.add_argument(
         "--root",
         default=None,
         help="编码工具的安全边界目录(默认 = 启动目录;模型只能读写该目录下的文件)",
@@ -417,7 +428,9 @@ def main() -> None:
         help="web 构建产物目录(apps/web/dist);注入后 server 自持 UI,桌面壳直接开窗",
     )
     args = parser.parse_args()
-
+    # T21:只配 mainspring 命名空间,不碰 uvicorn 的 root/log_config;放在 main()
+    # 而不是 _serve,使 create_app 的 ASGI 测试不受全局 logger 状态影响。
+    configure_logging(args.log_level)
     asyncio.run(_serve(args))
 
 
