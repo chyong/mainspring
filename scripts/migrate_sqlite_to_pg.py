@@ -88,7 +88,7 @@ async def migrate(dsn: str, data_dir: Path, *, keep_files: bool) -> None:
 
     # 建表 DDL 从各层模块 import(不复制 SQL):表结构永远与运行时实现对齐
     from mainspring_memory.pg_backend import _schema as memory_schema
-    from mainspring_server.sessions import SESSIONS_SCHEMA, SESSIONS_UPGRADE
+    from mainspring_server.sessions import SESSIONS_SCHEMA, SESSIONS_UPGRADES
     from mainspring_session_postgres import _SCHEMA as session_schema
 
     pool = await asyncpg.create_pool(dsn, min_size=1, max_size=4)
@@ -97,7 +97,8 @@ async def migrate(dsn: str, data_dir: Path, *, keep_files: bool) -> None:
             await connection.execute(session_schema)
             await connection.execute(memory_schema("ms_memories"))
             await connection.execute(SESSIONS_SCHEMA)
-            await connection.execute(SESSIONS_UPGRADE)
+            for statement in SESSIONS_UPGRADES:
+                await connection.execute(statement)
 
         summary: list[tuple[str, int]] = []
 
@@ -153,6 +154,8 @@ async def migrate(dsn: str, data_dir: Path, *, keep_files: bool) -> None:
                     for record in data.get("sessions", {}).values()
                 ],
                 label="sessions.json → ms_sessions",
+                # message_count 故意不写:迁移进来的老会话留 NULL = 待重算,
+                # 避免把「明明有历史」误登记成 0 条
                 insert_sql=(
                     "INSERT INTO ms_sessions (session_id, created_at) VALUES ($1, $2) "
                     "ON CONFLICT (session_id) DO NOTHING"

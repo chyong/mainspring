@@ -28,6 +28,9 @@ server 地址可用 `MAINTSPRING_SERVER_URL` 环境变量覆盖;鉴权见仓库 
 - `src/SessionSidebar.tsx`、`src/TodoPanel.tsx` — T12-4 侧栏与三态面板;
   T17 起侧栏只展示 `SessionSummary.title`(server 首轮用户问题前缀),
   `session_id` 只作选择 / 删除的键,缺 title 降级「新会话」。
+  侧栏的「N 条」取自 `SessionSummary.message_count`:T18 起由 server 的 apps 层
+  会话索引维护(写路径标脏、终态后单会话重算),`GET /sessions` 不再逐会话读
+  全量历史;响应形状未变,前端零改动。**不要**为凑列表信息在前端逐个拉 history。
 - `src/index.css` — Tailwind v4 + shadcn/ui 设计令牌(light);`components.json`
   是 shadcn CLI 配置,后续 `npx shadcn@latest add <name>` 直接把组件源码生成到
   `src/components/ui/`;`@/` 别名由 `vite.config.ts` 与 `tsconfig.json` 同步声明。

@@ -18,6 +18,11 @@ load / append / delete,没有 list 能力——往 core 加方法会破 M-1 红�
 在 GET /sessions 时按 store 首条 user 消息懒回填。索引版本号保持 1:缺字段按
 「未命名」处理即可,升版本会让老 JSON 索引直接启动失败。
 
+列表元数据(T18):``message_count`` 一并登记在索引,``None`` = 待重算(旧档 /
+写路径失效)。列表只读索引即可出侧栏,不再为每个会话全量 load store(O(总消息数)
+→ O(会话数));POST /runs 与 approve/deny 把对应会话标脏,终态后第一次列表只
+重算这一个并批量落盘。JSON 档批量落盘一次(此前逐会话全量写是 O(N²))。
+
 恢复语义对齐内核:deps 不落库,server 每次 POST /runs 显式重注入
 (deps_factory);pending 的显式恢复走 T11-5 的 approve / deny。
 """
@@ -32,7 +37,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-__all__ = ["SESSIONS_SCHEMA", "SESSIONS_UPGRADE", "SessionIndex", "derive_title"]
+__all__ = ["SESSIONS_SCHEMA", "SESSIONS_UPGRADES", "SessionIndex", "derive_title"]
 
 # 旧 JSON 索引(version=1)恰好没有 title 字段;保持版本号不变,读取时按缺省空串补全。
 INDEX_VERSION = 1
@@ -43,16 +48,22 @@ TITLE_MAX_CHARS = 24
 _ATTACHMENT_PREFIX = re.compile(r"^\[附件:[^\]]*\]\s*")
 
 # apps 层私有表:与 ms_messages / ms_runs / ms_memories 同库(T15-⑭ 一个 pg 装全部状态)
+# message_count 故意不设 DEFAULT:新会话由 create() 显式写 0,旧表 ALTER 补列后
+# 已有行全是 NULL(= 展示元数据待重算),正好把「旧数据」与「新数据」区分开。
 SESSIONS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS ms_sessions (
     session_id TEXT PRIMARY KEY,
     created_at DOUBLE PRECISION NOT NULL,
-    title TEXT NOT NULL DEFAULT ''
+    title TEXT NOT NULL DEFAULT '',
+    message_count INTEGER
 );
 """
-# 两条语句都幂等:CREATE 管新库,ALTER 管 T15-⑭b 已建好的旧表补 title 列。
-# 分开执行(而非多语句拼串)避免依赖驱动的 simple-query 多语句行为。
-SESSIONS_UPGRADE = "ALTER TABLE ms_sessions ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT ''"
+# 逐条幂等:ALTER 管 T15-⑭b 已建好的旧表补列。分开执行(而非多语句拼串)
+# 避免依赖驱动的 simple-query 多语句行为。
+SESSIONS_UPGRADES = (
+    "ALTER TABLE ms_sessions ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE ms_sessions ADD COLUMN IF NOT EXISTS message_count INTEGER",
+)
 
 
 def derive_title(message: str) -> str:
@@ -90,7 +101,9 @@ class SessionIndex:
                 raise ValueError(f"会话索引版本不兼容:{path} (version={data.get('version')})")
             self._sessions = dict(data.get("sessions", {}))
             for record in self._sessions.values():
-                record.setdefault("title", "")  # v1 旧档:按未命名处理,不升版本号
+                # v1 旧档:标题按未命名、消息数按待重算处理,不升版本号
+                record.setdefault("title", "")
+                record.setdefault("message_count", None)
 
     @property
     def dsn(self) -> str | None:
@@ -107,12 +120,15 @@ class SessionIndex:
             return
         async with self._lock:
             pool = await self._ensure_pool()
-            rows = await pool.fetch("SELECT session_id, created_at, title FROM ms_sessions")
+            rows = await pool.fetch(
+                "SELECT session_id, created_at, title, message_count FROM ms_sessions"
+            )
             self._sessions = {
                 row["session_id"]: {
                     "session_id": row["session_id"],
                     "created_at": row["created_at"],
                     "title": row["title"] or "",
+                    "message_count": row["message_count"],
                 }
                 for row in rows
             }
@@ -131,7 +147,8 @@ class SessionIndex:
             pool = await asyncpg.create_pool(self._dsn, min_size=1, max_size=2)
             async with pool.acquire() as connection:
                 await connection.execute(SESSIONS_SCHEMA)
-                await connection.execute(SESSIONS_UPGRADE)
+                for statement in SESSIONS_UPGRADES:
+                    await connection.execute(statement)
             self._pool = pool
         return self._pool
 
@@ -158,14 +175,19 @@ class SessionIndex:
             record = self._sessions.get(sid)
             if record is not None:
                 return dict(record)
-            record = {"session_id": sid, "created_at": time.time(), "title": ""}
+            record = {
+                "session_id": sid,
+                "created_at": time.time(),
+                "title": "",
+                "message_count": 0,  # 新建即已知 0 条:列表不必为它读 store
+            }
             pool = await self._ensure_pool()
             if pool is not None:
                 # 先落 pg(唯一约束 + ON CONFLICT 幂等)成功后才进内存:两层面不漂移
                 # title 走列默认值 '';新会话尚无用户问题,不预置标题
                 await pool.execute(
-                    "INSERT INTO ms_sessions (session_id, created_at) VALUES ($1, $2) "
-                    "ON CONFLICT (session_id) DO NOTHING",
+                    "INSERT INTO ms_sessions (session_id, created_at, message_count) "
+                    "VALUES ($1, $2, 0) ON CONFLICT (session_id) DO NOTHING",
                     sid,
                     record["created_at"],
                 )
@@ -196,6 +218,52 @@ class SessionIndex:
             record["title"] = title
             self._persist_locked()  # pg 档 _path=None,此调用是 no-op
             return True
+
+    async def invalidate_meta(self, session_id: str) -> None:
+        """写路径标脏:消息数置 ``None``,终态后第一次列表只重算这一个会话。
+
+        所有会往 store 追加消息的入口(POST /runs、approve / deny)都调它;
+        run 仍活跃时列表读到的只是瞬时值,不落盘,脏标记会一直留到终态。
+        """
+        async with self._lock:
+            record = self._sessions.get(session_id)
+            if record is None:
+                return
+            pool = await self._ensure_pool()
+            if pool is not None:
+                await pool.execute(
+                    "UPDATE ms_sessions SET message_count = NULL WHERE session_id = $1",
+                    session_id,
+                )
+            record["message_count"] = None
+            self._persist_locked()
+
+    async def apply_meta(self, updates: dict[str, tuple[str, int | None]]) -> None:
+        """列表读面批量落盘展示元数据:``(title, message_count)``,count 为 None 保持待重算。
+
+        一次持锁、pg 一条 executemany、JSON 一次全量写——旧档首轮回填不再逐会话
+        写盘(此前 N 次全量写是 O(N²))。与其余写路径同纪律:先落库再改内存。
+        """
+        if not updates:
+            return
+        async with self._lock:
+            rows = [
+                (sid, title, count)
+                for sid, (title, count) in updates.items()
+                if sid in self._sessions
+            ]
+            if not rows:
+                return
+            pool = await self._ensure_pool()
+            if pool is not None:
+                await pool.executemany(
+                    "UPDATE ms_sessions SET title = $2, message_count = $3 WHERE session_id = $1",
+                    rows,
+                )
+            for sid, title, count in rows:
+                self._sessions[sid]["title"] = title
+                self._sessions[sid]["message_count"] = count
+            self._persist_locked()
 
     async def delete(self, session_id: str) -> bool:
         """移除登记;返回是否确有此会话(内容删除由 store 层完成)。"""

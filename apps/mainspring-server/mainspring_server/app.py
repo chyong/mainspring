@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import os
@@ -246,6 +247,8 @@ async def create_run(request: RunRequest, http: Request) -> JSONResponse:
             )
         # 首轮用户问题定名:索引里 title 为空即视为第一轮,定名后永不改写(T17)
         await ms.session_index.set_title(request.session_id, derive_title(request.message))
+        # 本轮会往 store 追加消息:消息数标脏,终态后第一次列表只重算这一个(T18)
+        await ms.session_index.invalidate_meta(request.session_id)
         session = ms.runner.session(request.session_id)
         if session.is_active:
             # core 的 SessionBusy 在 run_started 之前抛出(无事件可认领),HTTP 层
@@ -334,33 +337,54 @@ async def create_session(request: SessionRequest, http: Request) -> JSONResponse
 
 @sessions_router.get("")
 async def list_sessions(http: Request) -> Response:
-    """列出全部已创建会话(创建序);历史消息数按 store 实况统计。"""
+    """列侧栏会话(创建序):展示元数据全部来自 apps 层索引,不再逐会话读 store。
+
+    T18:旧实现为每个会话 ``load()`` 全量历史只为取 ``len()``,且每次刷新都重做——
+    复杂度 O(总消息数),会话一多启动就卡;旧档标题回填还逐个全量写盘(O(N²))。
+    现在只有「元数据待重算」(旧档 / 写路径标脏)与「仍活跃」的会话读一次 store,
+    并发读 + 批量落盘一次;活跃会话读到的是瞬时值,不落盘、脏标记留到终态。
+    """
     ms = http.app.state.ms
     if ms.runner is None:
         return _todo("T11-4")
+    ids = ms.session_index.list_ids()
+    active_ids = {sid for sid in ids if await _is_active(ms, sid)}
+    stale = [sid for sid in ids if (ms.session_index.get(sid) or {}).get("message_count") is None]
+    to_load = list(dict.fromkeys([*stale, *active_ids]))
+    loaded: dict[str, list[Any]] = {}
+    if to_load:
+        histories = await asyncio.gather(*(ms.runner.session(sid).load() for sid in to_load))
+        loaded = dict(zip(to_load, histories, strict=True))
+
+    updates: dict[str, tuple[str, int | None]] = {}
     items = []
-    for sid in ms.session_index.list_ids():
+    for sid in ids:
         record = ms.session_index.get(sid) or {}
-        messages = await ms.runner.session(sid).load()
-        # 旧索引 / 迁移进来的老会话没有 title:按 store 首条 user 消息懒回填一次,
-        # 之后走的都是首轮定名的常规路径(读面不做实时改名)。
         title = str(record.get("title") or "")
-        if not title:
-            first_user = next(
-                (m.content for m in messages if m.role == "user" and m.content.strip()), ""
-            )
-            derived = derive_title(first_user)
-            if derived:
-                await ms.session_index.set_title(sid, derived)
-                title = derived
+        if sid in loaded:
+            messages = loaded[sid]
+            # 旧索引 / 迁移进来的老会话没有 title:按 store 首条 user 消息回填一次。
+            # 派生不出标题(纯附件 / 空会话)也照常写回消息数,标记「已算过」,
+            # 避免每次列表都重新全量读一遍这个会话。
+            if not title:
+                first_user = next(
+                    (m.content for m in messages if m.role == "user" and m.content.strip()), ""
+                )
+                title = derive_title(first_user) or title
+            count = len(messages)
+            # 活跃会话仍在写:只落标题,消息数保持 NULL,终态后第一次列表再定稿
+            updates[sid] = (title, None if sid in active_ids else count)
+        else:
+            count = record.get("message_count") or 0
         items.append(
             {
                 **record,
                 "title": title,
-                "message_count": len(messages),
-                "active": (await _is_active(ms, sid)),
+                "message_count": count,
+                "active": sid in active_ids,
             }
         )
+    await ms.session_index.apply_meta(updates)
     return JSONResponse(content={"sessions": items, "count": len(items)})
 
 
@@ -485,6 +509,12 @@ async def _decide(
         )
     except AgentRunError as exc:
         raise _map_decision_error(exc, run_id) from exc
+    # 恢复执行同样会往会话追加消息:标脏消息数,终态后第一次列表重算(T18)。
+    # channel.thread_id 在带会话的 run 上就是 session_id;无会话 run 索引里查不到,
+    # invalidate_meta 对未知 id 是 no-op。
+    channel = ms.registry.get(run_id)
+    if channel is not None:
+        await ms.session_index.invalidate_meta(channel.thread_id)
     # result None = 仍有 pending(快照已更新),剩余清单由 GET /pending 给出;
     # RunResult = 恢复执行后的出口:finished 或再次挂起(新一轮审批)都原样透出
     content: dict[str, Any] = {"run_id": run_id, "decision": decision, "status": result.status}

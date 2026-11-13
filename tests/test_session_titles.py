@@ -30,6 +30,10 @@ class _FakePool:
         self.executed.append((sql, args))
         return "OK"
 
+    async def executemany(self, sql: str, rows: list[tuple[Any, ...]]) -> str:
+        self.executed.append((sql, tuple(rows)))
+        return "OK"
+
     async def fetch(self, sql: str) -> list[dict[str, Any]]:
         self.executed.append((sql, ()))
         return self.rows
@@ -132,8 +136,8 @@ async def test_index_title_pg_branch_updates_once_and_load_restores(
     """pg 档:INSERT 走列默认,定名只发一条 UPDATE,load() 恢复 title(NULL 按空串)。"""
     pool = _FakePool(
         [
-            {"session_id": "sess_a", "created_at": 1.0, "title": TITLE},
-            {"session_id": "sess_b", "created_at": 2.0, "title": None},
+            {"session_id": "sess_a", "created_at": 1.0, "title": TITLE, "message_count": 3},
+            {"session_id": "sess_b", "created_at": 2.0, "title": None, "message_count": None},
         ]
     )
     _patch_pool(monkeypatch, pool)
@@ -151,7 +155,9 @@ async def test_index_title_pg_branch_updates_once_and_load_restores(
     restored = SessionIndex(dsn="postgresql://fake")
     await restored.load()
     assert restored.get("sess_a")["title"] == TITLE
+    assert restored.get("sess_a")["message_count"] == 3
     assert restored.get("sess_b")["title"] == ""
+    assert restored.get("sess_b")["message_count"] is None  # 旧表补列后待重算
     assert any(sql.startswith("SELECT session_id, created_at, title") for sql, _ in pool.executed)
     await restored.aclose()
 
