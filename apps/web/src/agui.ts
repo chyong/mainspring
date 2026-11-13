@@ -161,11 +161,31 @@ export async function startRun(
   return { runId: body.run_id, eventsUrl: body.events_url, threadId: body.thread_id };
 }
 
-/** 上传结果:server 落盘后的模型可用相对路径(uploads/<name>,⑤)。 */
+/** 上传结果:server 落盘 + 应用端解析后的逐文件信息(T15-⑤ / T22)。 */
 export interface UploadedFile {
   name: string;
   path: string;
   size: number;
+  /** text / pdf / docx / xlsx / unsupported(解析器判定的来源类型)。 */
+  kind?: string;
+  /** false = 解析器给不出文本(二进制 / 扫描件 / 旧格式),`reason` 说明原因。 */
+  readable?: boolean;
+  encoding?: string | null;
+  /** 解析后的 UTF-8 副本(模型读它);不可解析时为 null。 */
+  text_path?: string | null;
+  chars?: number;
+  truncated?: boolean;
+  reason?: string | null;
+}
+
+/**
+ * 附件消息头:优先指向解析后的 UTF-8 副本(`text_path`),没有副本退回原件。
+ * 不可解析的附件不进消息头——模型读它只会拿到乱码,白烧一轮工具调用。
+ */
+export function attachmentNote(files: UploadedFile[]): string {
+  const readable = files.filter((file) => file.readable !== false);
+  if (readable.length === 0) return "";
+  return `[附件: ${readable.map((file) => file.text_path ?? file.path).join("、")}]`;
 }
 
 /** 上传附件(⑤):multipart 多文件,201 返回逐文件落盘信息,失败抛错带 detail。 */

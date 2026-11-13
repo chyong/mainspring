@@ -36,6 +36,7 @@ from mainspring.logconf import run_prefix
 from pydantic import BaseModel, Field
 from starlette.responses import Response
 
+from .parsing import parse_upload
 from .sessions import derive_title
 from .streaming import AppState
 
@@ -184,15 +185,20 @@ def _unique_name(directory: Path, name: str) -> str:
 
 @uploads_router.post("")
 async def upload_files(http: Request, files: Annotated[list[UploadFile], File()]) -> JSONResponse:
-    """上传文件落盘 workspace(T15-⑤):零改 core,消息侧以相对路径引用。
+    """上传文件落盘 workspace 并解析成模型可读文本(T15-⑤ / T22)。
 
     落盘目录是装配层注入的 uploads_dir(dev 入口 = `<root>/uploads`,与编码
     工具的 SafetyPolicy.root 同源),响应里的 `path` 是 `uploads/<name>` 相对
-    路径——模型拿它调 read_file 即可读到内容,文本类附件因此开箱可用;真正的
-    二进制多模态(图像进上下文)需要 core Part 支持,本卡不碰。
+    路径——原始文件原样保留,人工核对 / 下载看它。
 
-    边界:单文件 ≤ MAX_UPLOAD_BYTES(超了让模型自己分段读);文件名清洗 +
-    重名递增,绝不覆盖既有文件;目录遍历在清洗层被剥掉。
+    解析在应用端完成(`parsing.py`),产出 `<name>.parsed.txt` UTF-8 副本并回
+    `text_path`:纯文本按 UTF-8 / GB18030 探测转码(治 GBK 乱码),PDF / DOCX /
+    XLSX 抽文本;不可解析的类型回 `readable=False` + `reason`,前端据此提示,
+    不让模型读到乱码还以为是文件内容。core 与编码工具零改动。
+
+    边界:单文件 ≤ MAX_UPLOAD_BYTES(超了 413,让用户拆分);文件名清洗 +
+    重名递增,绝不覆盖既有文件;目录遍历在清洗层被剥掉;解析器异常收口成
+    `readable=False`,不把整批上传打红。
     """
     ms = http.app.state.ms
     if ms.uploads_dir is None:
@@ -214,11 +220,24 @@ async def upload_files(http: Request, files: Annotated[list[UploadFile], File()]
         ms.uploads_dir.mkdir(parents=True, exist_ok=True)
         stored = _unique_name(ms.uploads_dir, name)
         (ms.uploads_dir / stored).write_bytes(data)
+        parsed = parse_upload(stored, data)
+        text_path: str | None = None
+        if parsed.readable and parsed.text is not None:
+            parsed_name = f"{stored}.parsed.txt"
+            (ms.uploads_dir / parsed_name).write_text(parsed.text, encoding="utf-8", newline="\n")
+            text_path = f"{ms.uploads_dir.name}/{parsed_name}"
         saved.append(
             {
                 "name": stored,
                 "path": f"{ms.uploads_dir.name}/{stored}",
                 "size": len(data),
+                "kind": parsed.kind,
+                "readable": parsed.readable,
+                "encoding": parsed.encoding,
+                "text_path": text_path,
+                "chars": len(parsed.text) if parsed.text is not None else 0,
+                "truncated": parsed.truncated,
+                "reason": parsed.reason,
             }
         )
     return JSONResponse(status_code=201, content={"files": saved})

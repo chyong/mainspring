@@ -18,7 +18,10 @@ server 地址可用 `MAINTSPRING_SERVER_URL` 环境变量覆盖;鉴权见仓库 
 
 - `src/agui.ts` — AG-UI 1.0 协议客户端:wire 类型对齐 server `agui.py`(ADR-016 冻结);
   POST /runs → SSE 订阅,`?cursor=` 断线续读,终态收流不重连;会话 REST(T11-4)
-  与历史快照端点(T12-4)的类型与封装。
+  与历史快照端点(T12-4)的类型与封装。T22 起 `UploadedFile` 带解析结果
+  (`kind` / `readable` / `text_path` / `reason` 等),`attachmentNote` 纯函数决定
+  消息头指向哪个路径:优先 `text_path`(server 解析出的 UTF-8 副本),不可解析的
+  附件不进消息头——模型读它只会拿到乱码,白烧一轮工具调用。
 - `src/useChat.ts` — 事件 → 聊天条目:TEXT_MESSAGE_* 按 messageId 聚合流式渲染,
   TOOL_CALL_* 按 toolCallId 聚合;CUSTOM(approval)事件 T12-3 接手;T12-4 增补
   `itemsFromHistory`(快照重建)/ `extractTodos`(三态清单)/ `computeUsage`
@@ -28,7 +31,8 @@ server 地址可用 `MAINTSPRING_SERVER_URL` 环境变量覆盖;鉴权见仓库 
   回到正确 run;仍 pending 的详情照旧拉 `GET /runs/{id}/pending`。
 - `src/App.tsx` — 聊天页:侧栏(会话列表/新建/恢复/删除)+ 发送 / 流式气泡 / 工具条目 /
   审批卡片 / todo 面板 / 用量徽标。T20 起 assistant 气泡交给 `Markdown` 渲染,
-  流式与恢复态同一条路径。
+  流式与恢复态同一条路径。T22 起附件发送前先 `POST /uploads`,按响应里的
+  `readable` / `reason` 提示不可解析的附件,消息头只带可读文本副本的路径。
 - `src/Markdown.tsx` — T20 助手文本渲染层(`react-markdown` + `remark-gfm`):
   GFM 表格 / 任务列表 / 删除线、围栏代码块、外链新窗口。刻意不装
   `rehype-raw`,原始 HTML 按文本转义,危险协议由默认 `urlTransform` 清空;

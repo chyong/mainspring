@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadHistory, parseFrame, startRun, streamEvents } from "./agui";
+import { attachmentNote, loadHistory, parseFrame, startRun, streamEvents } from "./agui";
 
 function sseResponse(text: string): Response {
   const encoder = new TextEncoder();
@@ -123,5 +123,43 @@ describe("startRun", () => {
     expect(bodies[0]).toEqual({ message: "关网跑", session_id: "s1", web: false });
     expect(bodies[1]).toEqual({ message: "开网跑", session_id: "s1", web: true });
     expect(bodies[2]).toEqual({ message: "老客户端", session_id: "s1", web: null });
+  });
+});
+
+describe("attachmentNote:附件消息头指向解析副本(T22)", () => {
+  const base = { size: 10 };
+
+  it("优先用 text_path(解析后的 UTF-8 副本)", () => {
+    const note = attachmentNote([
+      { ...base, name: "gbk.txt", path: "uploads/gbk.txt", text_path: "uploads/gbk.txt.parsed.txt", readable: true },
+    ]);
+    expect(note).toBe("[附件: uploads/gbk.txt.parsed.txt]");
+  });
+
+  it("没有 text_path 时退回原件路径", () => {
+    const note = attachmentNote([
+      { ...base, name: "a.md", path: "uploads/a.md", text_path: null, readable: true },
+    ]);
+    expect(note).toBe("[附件: uploads/a.md]");
+  });
+
+  it("不可解析的附件不进消息头(避免模型读到乱码)", () => {
+    const note = attachmentNote([
+      { ...base, name: "a.txt", path: "uploads/a.txt", text_path: "uploads/a.txt.parsed.txt", readable: true },
+      { ...base, name: "pic.png", path: "uploads/pic.png", readable: false, reason: "图像解析需要多模态视觉通道" },
+    ]);
+    expect(note).toBe("[附件: uploads/a.txt.parsed.txt]");
+  });
+
+  it("全部不可解析时返回空串(调用方据此拦下空消息)", () => {
+    expect(
+      attachmentNote([{ ...base, name: "x.zip", path: "uploads/x.zip", readable: false }]),
+    ).toBe("");
+  });
+
+  it("旧服务端响应(无 readable 字段)按可读处理", () => {
+    expect(attachmentNote([{ ...base, name: "a.txt", path: "uploads/a.txt" }])).toBe(
+      "[附件: uploads/a.txt]",
+    );
   });
 });

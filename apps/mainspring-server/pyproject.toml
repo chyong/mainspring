@@ -14,6 +14,11 @@ dependencies = [
     "fastapi>=0.160,<0.170",
     "uvicorn>=0.30,<1",
     "python-multipart>=0.0.20,<0.1",
+    # 附件解析(T22):只在应用层抽文本,不进 core 与外挂(core 依赖红线:
+    # pydantic + httpx)。缺任何一个 = 装配装不上,不做运行时静默降级。
+    "pypdf>=5,<7",
+    "python-docx>=1.1,<2",
+    "openpyxl>=3.1,<4",
 ]
 
 [tool.uv.sources]

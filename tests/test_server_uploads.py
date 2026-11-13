@@ -32,8 +32,18 @@ async def test_upload_saves_files_and_returns_model_readable_paths(tmp_path: Any
     assert response.status_code == 201
     payload = response.json()
     assert [item["name"] for item in payload["files"]] == ["a.txt", "b.md"]
-    assert payload["files"][0] == {"name": "a.txt", "path": "uploads/a.txt", "size": 5}
+    first = payload["files"][0]
+    assert {key: first[key] for key in ("name", "path", "size")} == {
+        "name": "a.txt",
+        "path": "uploads/a.txt",
+        "size": 5,
+    }
+    # T22:文本附件同时产出 UTF-8 解析副本,模型读 text_path
+    assert first["readable"] is True
+    assert first["kind"] == "text"
+    assert first["text_path"] == "uploads/a.txt.parsed.txt"
     assert (tmp_path / "uploads" / "a.txt").read_bytes() == b"hello"
+    assert (tmp_path / "uploads" / "a.txt.parsed.txt").read_text(encoding="utf-8") == "hello"
     assert (tmp_path / "uploads" / "b.md").read_bytes() == b"# title"
 
 
@@ -69,7 +79,8 @@ async def test_upload_strips_path_traversal(tmp_path: Any, raw_name: str, expect
         response = await client.post("/uploads", files=[("files", (raw_name, b"x", "text/plain"))])
     assert response.status_code == 201
     assert response.json()["files"][0]["name"] == expected
-    assert [p.name for p in (tmp_path / "uploads").iterdir()] == [expected]
+    stored = sorted(p.name for p in (tmp_path / "uploads").iterdir())
+    assert stored == sorted([expected, f"{expected}.parsed.txt"])
 
 
 async def test_upload_rejects_oversize_and_blank_names(

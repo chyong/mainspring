@@ -40,6 +40,7 @@ import { SessionSidebar } from "./SessionSidebar";
 import { TodoPanel } from "./TodoPanel";
 import { ToolCard } from "./ToolCard";
 import {
+  attachmentNote,
   createSession,
   deleteSession,
   getToken,
@@ -175,10 +176,30 @@ export default function App() {
     void ensure
       .then((sessionId) => {
         if (files.length === 0) return { sessionId, message: text };
-        // 附件先落盘(POST /uploads),相对路径拼进消息头——模型用 read_file 直读
+        // 附件先落盘 + 应用端解析(POST /uploads),消息头指向可读文本副本;
+        // 不可解析的类型跳过并把原因告诉用户,不让模型读到乱码还以为读到了内容
         return uploadFiles(files).then((uploaded) => {
-          const note = `[附件: ${uploaded.map((f) => f.path).join("、")}]`;
-          return { sessionId, message: text === "" ? note : `${note}\n${text}` };
+          const dropped = uploaded.filter((file) => file.readable === false);
+          const clipped = uploaded.filter((file) => file.truncated === true);
+          const warnings = [
+            dropped.length > 0
+              ? `以下附件无法解析,已跳过:${dropped
+                  .map((file) => `${file.name}(${file.reason ?? "未知原因"})`)
+                  .join("、")}`
+              : "",
+            clipped.length > 0
+              ? `以下附件解析结果超过长度上限,只保留前部分:${clipped
+                  .map((file) => file.name)
+                  .join("、")}`
+              : "",
+          ].filter((line) => line !== "");
+          if (warnings.length > 0) showNotice(new Error(warnings.join(";")));
+          const note = attachmentNote(uploaded);
+          if (note === "" && text === "") throw new Error("附件均无法解析,消息未发送");
+          return {
+            sessionId,
+            message: note === "" ? text : text === "" ? note : `${note}\n${text}`,
+          };
         });
       })
       .then(({ sessionId, message }) => send(message, sessionId, webEnabled))
