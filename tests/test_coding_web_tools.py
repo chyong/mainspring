@@ -289,7 +289,8 @@ def test_web_fetch_segmented_read_continues(install_urlopen, fake_dns) -> None:
     first = web_fetch_payload(url="https://example.com/", max_chars=5)
     assert first["text"].startswith("abcde")
     second = web_fetch_payload(
-        url="https://example.com/", max_chars=DEFAULT_FETCH_MAX_CHARS,
+        url="https://example.com/",
+        max_chars=DEFAULT_FETCH_MAX_CHARS,
         start_chars=first["next_start_chars"],
     )
     assert second["start_chars"] == 6 and second["end_chars"] == second["total_chars"]

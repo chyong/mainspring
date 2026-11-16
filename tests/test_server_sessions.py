@@ -90,7 +90,9 @@ async def test_session_crud_full_lifecycle(tmp_path: Path) -> None:
         detail = await client.get("/sessions/sess_demo")
         assert detail.status_code == 200
         body = detail.json()
-        assert body["message_count"] >= 6  # 两轮:user+assistant(+tool) 全落库
+        assert (
+            body["message_count"] == 4
+        )  # 可见气泡口径:两轮 user+assistant 各 2;工具载体与 tool 结果不计
         roles = [m["role"] for m in body["messages"]]
         assert (
             roles[-1] == "assistant"
@@ -212,7 +214,7 @@ async def test_restart_session_listed_and_history_resumes(tmp_path: Path) -> Non
         assert [s["session_id"] for s in listing.json()["sessions"]] == ["sess_keep"]
 
         detail = await client.get("/sessions/sess_keep")
-        assert detail.json()["message_count"] >= 3  # 重启前历史仍在 sqlite
+        assert detail.json()["message_count"] >= 2  # 重启前历史仍在 sqlite(可见气泡口径)
 
         run = await client.post("/runs", json={"message": "重启后", "session_id": "sess_keep"})
         assert run.status_code == 202, run.text

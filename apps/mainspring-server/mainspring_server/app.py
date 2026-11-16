@@ -37,7 +37,7 @@ from pydantic import BaseModel, Field
 from starlette.responses import Response
 
 from .parsing import parse_upload, split_segments
-from .sessions import derive_title
+from .sessions import derive_title, visible_message_count
 from .streaming import AppState
 
 __all__ = ["AUTH_TOKEN_ENV", "create_app"]
@@ -422,7 +422,10 @@ async def list_sessions(http: Request) -> Response:
                     (m.content for m in messages if m.role == "user" and m.content.strip()), ""
                 )
                 title = derive_title(first_user) or title
-            count = len(messages)
+            # 「x 条」只数可见气泡:user + 有正文的 assistant;工具调用的中间
+            # assistant 载体与 tool 结果不计(全量 len 会把 1 问 1 答 + 2 次工具
+            # 往返显示成 6 条,用户视角虚高)。活跃会话仍是瞬时值,不落盘。
+            count = visible_message_count(messages)
             # 活跃会话仍在写:只落标题,消息数保持 NULL,终态后第一次列表再定稿
             updates[sid] = (title, None if sid in active_ids else count)
         else:
@@ -459,7 +462,9 @@ async def get_session(session_id: str, http: Request) -> JSONResponse:
         {"id": m.id, "role": m.role, "content": m.content[:200]}
         for m in messages[-5:]  # 尾部预览:最新对话上下文
     ]
-    return JSONResponse(content={**record, "message_count": len(messages), "messages": preview})
+    return JSONResponse(
+        content={**record, "message_count": visible_message_count(messages), "messages": preview}
+    )
 
 
 @sessions_router.get("/{session_id}/history")

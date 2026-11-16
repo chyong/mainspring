@@ -14,9 +14,13 @@ load / append / delete,没有 list 能力——往 core 加方法会破 M-1 红�
 - **两者都无 → 纯内存**(--memory-sessions,测试档)。
 
 会话标题(T17):索引登记 ``title``,取**第一轮用户问题**的前缀(derive_title),
-首轮 POST /runs 时定名,之后不再改写;旧档(v1 无 title 字段)与迁移进来的老会话
-在 GET /sessions 时按 store 首条 user 消息懒回填。索引版本号保持 1:缺字段按
-「未命名」处理即可,升版本会让老 JSON 索引直接启动失败。
+首轮 POST /runs 时定名,之后不再改写;旧档与迁移进来的老会话
+在 GET /sessions 时按 store 首条 user 消息懒回填。
+
+计数口径 v2:``message_count`` 只数聊天框可见气泡(visible_message_count)。
+v1 旧档(JSON version=1 / pg 无 ms_meta 标记)的计数是全量 len,虚高——载入时
+自动迁移:计数全量标脏,第一次列表用新口径重算并落盘,之后零 store 读的 T18
+语义保持不变。
 
 列表元数据(T18):``message_count`` 一并登记在索引,``None`` = 待重算(旧档 /
 写路径失效)。列表只读索引即可出侧栏,不再为每个会话全量 load store(O(总消息数)
@@ -34,13 +38,33 @@ import json
 import re
 import time
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-__all__ = ["SESSIONS_SCHEMA", "SESSIONS_UPGRADES", "SessionIndex", "derive_title"]
+__all__ = [
+    "SESSIONS_SCHEMA",
+    "SESSIONS_UPGRADES",
+    "SessionIndex",
+    "derive_title",
+    "visible_message_count",
+]
 
-# 旧 JSON 索引(version=1)恰好没有 title 字段;保持版本号不变,读取时按缺省空串补全。
-INDEX_VERSION = 1
+# 索引版本(T18=1 → 可见气泡计数口径=2):v2 起 ``message_count`` 只数聊天框
+# 可见气泡(``visible_message_count``);v1 旧档的计数是全量 len(把工具调用的
+# 中间 assistant 载体与 tool 结果都数了进去,虚高),读入时自动迁移——计数全部
+# 标脏(待重算),第一次列表用新口径重算落盘。旧 v1 不再启动失败,而是就地升级。
+INDEX_VERSION = 2
+
+# pg 档的同款迁移标记:pg 表没有版本字段,口径版本记在 ms_meta 里;无标记 =
+# 旧库(v1 口径),load 时全量标脏并写标记,之后重启不再重算(T18 零读语义保持)。
+META_VERSION_KEY = "sessions_meta_version"
+META_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ms_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
 
 # 侧栏标题长度:按 Unicode 字符(中文一字算一字),超出截断加省略号。
 TITLE_MAX_CHARS = 24
@@ -64,6 +88,22 @@ SESSIONS_UPGRADES = (
     "ALTER TABLE ms_sessions ADD COLUMN IF NOT EXISTS title TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE ms_sessions ADD COLUMN IF NOT EXISTS message_count INTEGER",
 )
+
+
+def visible_message_count(messages: Sequence[Any]) -> int:
+    """侧栏「x 条」的口径:只数聊天框里可见的气泡。
+
+    store 里的消息还包含模型调工具的中间 assistant 消息(只有 tool_calls,无正文)
+    与 tool 结果消息——按全量 len 计数会把「1 问 1 答 + 2 次工具往返」显示成
+    6 条,用户视角就是错的。可见气泡 = user 消息 + 有正文的 assistant 消息;
+    带 tool_calls 的 assistant 若同时有正文(工具调用前的说明文字)也可见,照数。
+    """
+    return sum(
+        1
+        for message in messages
+        if message.role == "user"
+        or (message.role == "assistant" and bool((message.content or "").strip()))
+    )
 
 
 def derive_title(message: str) -> str:
@@ -97,13 +137,20 @@ class SessionIndex:
         self._sessions: dict[str, dict[str, Any]] = {}
         if dsn is None and path is not None and path.exists():
             data = json.loads(path.read_text(encoding="utf-8"))
-            if data.get("version") != INDEX_VERSION:
-                raise ValueError(f"会话索引版本不兼容:{path} (version={data.get('version')})")
+            version = data.get("version")
+            if version not in (1, INDEX_VERSION):
+                raise ValueError(f"会话索引版本不兼容:{path} (version={version})")
             self._sessions = dict(data.get("sessions", {}))
             for record in self._sessions.values():
-                # v1 旧档:标题按未命名、消息数按待重算处理,不升版本号
+                # v1 旧档:标题按未命名、计数按待重算处理
                 record.setdefault("title", "")
                 record.setdefault("message_count", None)
+            if version == 1:
+                # v1 计数是旧口径(全量 len,虚高):全部标脏,就地升级落盘成 v2,
+                # 下次启动不再重迁移(迁移只发生一次,列表零读语义不受影响)
+                for record in self._sessions.values():
+                    record["message_count"] = None
+                self._persist_locked()
 
     @property
     def dsn(self) -> str | None:
@@ -132,6 +179,20 @@ class SessionIndex:
                 }
                 for row in rows
             }
+            marker = await pool.fetchval(
+                "SELECT value FROM ms_meta WHERE key = $1", META_VERSION_KEY
+            )
+            if marker is None:
+                # 旧库(无口径标记):message_count 是 v1 全量 len 口径,全部标脏,
+                # 第一次列表用可见气泡口径重算落盘;写标记定稿,之后重启不再重算
+                for record in self._sessions.values():
+                    record["message_count"] = None
+                await pool.execute(
+                    "INSERT INTO ms_meta (key, value) VALUES ($1, $2) "
+                    "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                    META_VERSION_KEY,
+                    str(INDEX_VERSION),
+                )
 
     async def _ensure_pool(self) -> Any:
         """pg 模式懒建池 + 建表;JSON / 内存模式返回 None。
@@ -147,6 +208,7 @@ class SessionIndex:
             pool = await asyncpg.create_pool(self._dsn, min_size=1, max_size=2)
             async with pool.acquire() as connection:
                 await connection.execute(SESSIONS_SCHEMA)
+                await connection.execute(META_SCHEMA)
                 for statement in SESSIONS_UPGRADES:
                     await connection.execute(statement)
             self._pool = pool

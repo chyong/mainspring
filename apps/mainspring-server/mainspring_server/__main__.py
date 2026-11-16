@@ -247,8 +247,7 @@ def _with_today(instructions: str) -> str:
     now = datetime.now()
     weekday = "一二三四五六日"[now.weekday()]
     return (
-        instructions
-        + f"\n\n[环境信息] 当前日期:{now:%Y-%m-%d}(星期{weekday})。"
+        instructions + f"\n\n[环境信息] 当前日期:{now:%Y-%m-%d}(星期{weekday})。"
         "涉及「今天 / 现在 / 最新」的问题,先据此判断时效,再决定是否联网核实;"
         "日期 / 星期类问题直接回答,不必联网查询。"
     )

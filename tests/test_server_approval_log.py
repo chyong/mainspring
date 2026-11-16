@@ -164,7 +164,7 @@ async def test_restarted_process_resolves_and_history_shows_decision(tmp_path: P
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
         run_id = await _start_pending(client, app, "sess_t19_resolve")
         before = (await client.get("/sessions")).json()["sessions"][0]
-        assert before["message_count"] == 2
+        assert before["message_count"] == 1  # 可见气泡:仅 user;挂起的工具调用载体无正文不数
 
     # 重启态:模型脚本重新装配(裁决会恢复执行,再走一轮模型)
     app2 = _make_app(tmp_path, ["已批准,完成"])
@@ -184,7 +184,7 @@ async def test_restarted_process_resolves_and_history_shows_decision(tmp_path: P
         assert record["resolved_at"] is not None
         # T18 索引标脏的重启态补路:裁决往 store 追加消息后计数必须重算
         after = (await client.get("/sessions")).json()["sessions"][0]
-        assert after["message_count"] == 4
+        assert after["message_count"] == 2  # 可见气泡:user + 批准后的 assistant 回答
 
 
 async def test_deny_and_delete_session_clear_records(tmp_path: Path) -> None:

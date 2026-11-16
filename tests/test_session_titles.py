@@ -38,6 +38,10 @@ class _FakePool:
         self.executed.append((sql, ()))
         return self.rows
 
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        self.executed.append((sql, args))
+        return "2"  # 口径标记已存在(ms_meta):v2 计数原样信任,不触发迁移
+
     async def close(self) -> None:
         return None
 
@@ -98,7 +102,7 @@ async def test_index_title_json_roundtrip_and_write_once(tmp_path: Path) -> None
     assert index.get("sess_a") == {**created, "title": TITLE}
 
     disk = json.loads(path.read_text(encoding="utf-8"))
-    assert disk["version"] == 1  # 老版本号不动:缺字段按未命名补全
+    assert disk["version"] == 2  # 新档直接落 v2 口径;v1 旧档由迁移逻辑就地升级
     assert disk["sessions"]["sess_a"]["title"] == TITLE
     assert SessionIndex(path).get("sess_a") is not None
     assert SessionIndex(path).get("sess_a")["title"] == TITLE
