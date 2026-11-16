@@ -71,6 +71,11 @@ export default function App() {
     });
   }, []);
   const listRef = useRef<HTMLDivElement>(null);
+  /**
+   * 贴底跟随:用户停在底部附近(距底 < 80px)时,新气泡与流式内容自动下滚;
+   * 用户向上翻阅历史时不打扰。发消息强制置回 true——发送者必然想看到自己的气泡。
+   */
+  const atBottomRef = useRef(true);
   const busy = runState === "running" || uploading;
   const todos = extractTodos(items);
 
@@ -83,6 +88,15 @@ export default function App() {
   useEffect(() => {
     refreshSessions();
   }, [refreshSessions]);
+
+  // 条目变化(新气泡 / 流式 token / 工具卡)且用户贴底时,滚到最新内容。
+  // rAF 等一帧让 DOM 先提交,scrollHeight 才包含刚追加的节点。
+  useEffect(() => {
+    if (!atBottomRef.current) return;
+    requestAnimationFrame(() => {
+      listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
+    });
+  }, [items]);
 
   const showNotice = useCallback((err: unknown) => {
     setNotice(err instanceof Error ? err.message : String(err));
@@ -167,6 +181,7 @@ export default function App() {
     const files = pendingFiles;
     setPendingFiles([]);
     if (files.length > 0) setUploading(true);
+    atBottomRef.current = true; // 发送即强制贴底:新气泡与回答必须看得见
     // 无活跃会话先补建:POST /runs 对未知 session_id 是显式 404,不做隐式建会话
     const ensure = activeId !== null ? Promise.resolve(activeId) : createSession().then((created) => {
       setActiveId(created.session_id);
@@ -204,7 +219,8 @@ export default function App() {
       })
       .then(({ sessionId, message }) => send(message, sessionId, webEnabled))
       .then(() => {
-        listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
+        // 终态不再手动滚动:贴底跟随 effect 已覆盖全程(send 的 promise 要到
+        // run 终态才 resolve,在这里滚会迟到整个回答的时长)
         refreshSessions(); // 消息数与活跃态变了
       })
       .catch((err: unknown) => {
@@ -275,7 +291,16 @@ export default function App() {
           </Alert>
         )}
 
-        <div className="chat-items scroll-slim flex-1 overflow-y-auto px-5 py-6" ref={listRef}>
+        <div
+          className="chat-items scroll-slim flex-1 overflow-y-auto px-5 py-6"
+          ref={listRef}
+          onScroll={() => {
+            const el = listRef.current;
+            if (el !== null) {
+              atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+            }
+          }}
+        >
           <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-4">
             {items.length === 0 && (
               <div className="flex flex-1 flex-col items-center justify-center gap-4 py-10 text-center">
