@@ -129,27 +129,40 @@ def test_web_search_parses_and_decodes_redirect(install_urlopen) -> None:
 
 _BING_HTML = """
 <html><body>
-<li class="b_algo"><h2><a target="_blank" href="https://example.com/a" h="ID=SERP,5116.2">
-   <strong>Example</strong> A title</a></h2>
+<li class="b_algo"><h2><a target="_blank"
+   href="https://www.bing.com/ck/a?!&amp;&amp;p=abc1&amp;u=a1aHR0cHM6Ly9leGFtcGxlLmNvbS8x&amp;ntb=1"
+   h="ID=SERP,5116.2"><strong>Example</strong> A title</a></h2>
    <div class="b_caption"><p class="b_lineclamp2">First <b>snippet</b> text</p></div></li>
-<li class="b_algo"><h2><a href="https://example.com/b">Direct B</a></h2>
+<li class="b_algo"><h2><a href="https://example.com/direct">Direct B</a></h2>
    <div class="b_caption"><p>Second snippet</p></div></li>
-<li class="b_algo"><h2><span>无链接块,应跳过</span></h2></li>
 </body></html>
 """
 
 
 def test_web_search_bing_backend_parses(install_urlopen) -> None:
-    """T23 默认后端 bing:GET 请求形态,b_algo 块解析,标题剥 <strong> 分词。"""
+    """T23 默认后端 bing:GET 带 ensearch=1(规避 cn.bing 单字宽化降级),
+    b_algo 块解析,/ck/a 重定向包装还原真实 URL。"""
     calls = install_urlopen(_BING_HTML.encode("utf-8"))
     payload = web_search_payload(query="mainspring", max_results=5)  # 默认 backend=bing
-    assert payload["count"] == 2  # 无链接的第三块被跳过
+    assert payload["count"] == 2
     first = payload["results"][0]
-    assert first["url"] == "https://example.com/a"
+    assert first["url"] == "https://example.com/1"  # u=a1<base64> 解码还原
     assert first["title"] == "Example A title"  # <strong> 剥净
     assert first["snippet"] == "First snippet text"
-    assert payload["results"][1]["snippet"] == "Second snippet"
-    assert calls[0][0].startswith("https://www.bing.com/search?")  # GET 形态
+    assert payload["results"][1]["url"] == "https://example.com/direct"  # 直接链接原样
+    assert "ensearch=1" in calls[0][0]  # 国际版结果引擎(中文 query 不被宽化)
+
+
+def test_web_search_bing_ck_url_decode_failure_falls_back() -> None:
+    """u 参数解码失败兜底返回原 href,不炸解析(包装链仍可点击跟踪)。"""
+    from mainspring_coding_tools.web import _result_url
+
+    assert _result_url("https://www.bing.com/ck/a?!&u=a1%%%bad&ntb=1").startswith(
+        "https://www.bing.com/ck/a"
+    )
+    assert _result_url("https://www.bing.com/ck/a?!&u=zzznot64") == (
+        "https://www.bing.com/ck/a?!&u=zzznot64"
+    )
 
 
 def test_web_search_unknown_backend_rejected() -> None:

@@ -38,6 +38,7 @@
 
 from __future__ import annotations
 
+import base64
 import html
 import ipaddress
 import re
@@ -200,14 +201,24 @@ def _strip_tags(fragment: str) -> str:
 
 
 def _result_url(href: str) -> str:
-    """DDG 结果链接还原:重定向包装(/l/?uddg=<encoded>)剥出真实 URL。"""
+    """结果链接还原:DDG(/l/?uddg=)与 Bing(/ck/a?u=a1<base64>)重定向包装剥出真实 URL。"""
     url = html.unescape(href)
     if url.startswith("//"):
         url = f"https:{url}"
     parsed = urllib.parse.urlsplit(url)
     if parsed.path.startswith("/l/"):
         target = urllib.parse.parse_qs(parsed.query).get("uddg", [url])
-        url = target[0]
+        return target[0]
+    if parsed.path.startswith("/ck/a"):
+        # Bing 国际版(ensearch=1)结果链接:u=a1<urlsafe_b64,无 padding>。真实
+        # URL 编码在 u 参数里,解码失败兜底返回原 href(降级为可点击的重定向链)
+        wrapped = urllib.parse.parse_qs(parsed.query).get("u", [None])[0]
+        if wrapped and wrapped.startswith("a1"):
+            try:
+                raw = wrapped[2:]
+                return base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode("utf-8")
+            except (ValueError, UnicodeDecodeError):
+                pass
     return url
 
 
@@ -298,8 +309,11 @@ def web_search_payload(
             headers={"User-Agent": _USER_AGENT},
         )
     else:
+        # ensearch=1 强制国际版结果引擎:cn.bing(www 302 落点)对无浏览器环境的
+        # 脚本请求会做「单字宽化」降级(实测完整中文 query 被宽化成首字),国际版
+        # 不降级;代价是结果链接变成 /ck/a 重定向包装,由 _result_url 还原
         request = urllib.request.Request(
-            f"{endpoint}?{urllib.parse.urlencode({'q': query, 'count': '10'})}",
+            f"{endpoint}?{urllib.parse.urlencode({'q': query, 'count': '10', 'ensearch': '1'})}",
             headers={"User-Agent": _USER_AGENT, "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"},
         )
     page = _urlopen_text(request)
@@ -427,8 +441,10 @@ def build_web_tools(backend: str = DEFAULT_SEARCH_BACKEND) -> list[Tool]:
             web_search,
             name="web_search",
             description=(
-                "搜索公网网页(DuckDuckGo),返回标题 / 链接 / 摘要列表;"
+                "搜索公网网页(Bing),返回标题 / 链接 / 摘要列表;"
                 "先搜后取:用 web_fetch 抓取感兴趣的结果页正文。"
+                "结果与查询明显无关时多为引擎查询纠错,换更具体的措辞重试一次,"
+                "仍不相关就换途经,不要反复空搜。"
             ),
             strict=True,
             timeout=30.0,
