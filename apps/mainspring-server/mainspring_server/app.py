@@ -36,7 +36,7 @@ from mainspring.logconf import run_prefix
 from pydantic import BaseModel, Field
 from starlette.responses import Response
 
-from .parsing import parse_upload
+from .parsing import parse_upload, split_segments
 from .sessions import derive_title
 from .streaming import AppState
 
@@ -196,6 +196,11 @@ async def upload_files(http: Request, files: Annotated[list[UploadFile], File()]
     XLSX 抽文本;不可解析的类型回 `readable=False` + `reason`,前端据此提示,
     不让模型读到乱码还以为是文件内容。core 与编码工具零改动。
 
+    长文本预切段(T22 补丁2):超过单段预算(`SEGMENT_CHARS`)且段数在
+    `MAX_PARTS` 内时,额外落盘 `<name>.parsed.partN.txt` 并回 `parts`——
+    每段是一次 read_file 的完整内容,段头自描述行号范围与续读指令;前端把
+    分段清单 + 「按序读完」写进附件消息头,治「模型读两段就下结论」。
+
     边界:单文件 ≤ MAX_UPLOAD_BYTES(超了 413,让用户拆分);文件名清洗 +
     重名递增,绝不覆盖既有文件;目录遍历在清洗层被剥掉;解析器异常收口成
     `readable=False`,不把整批上传打红。
@@ -222,10 +227,23 @@ async def upload_files(http: Request, files: Annotated[list[UploadFile], File()]
         (ms.uploads_dir / stored).write_bytes(data)
         parsed = parse_upload(stored, data)
         text_path: str | None = None
+        parts: list[str] = []
+        total_lines = 0
         if parsed.readable and parsed.text is not None:
             parsed_name = f"{stored}.parsed.txt"
             (ms.uploads_dir / parsed_name).write_text(parsed.text, encoding="utf-8", newline="\n")
             text_path = f"{ms.uploads_dir.name}/{parsed_name}"
+            total_lines = parsed.text.count("\n") + 1
+            # 预切段(T22 补丁2):仅当切成多段时落段文件,消息头给模型分段
+            # 清单 + 按序读指令;单段 / 超 MAX_PARTS 退回原文直读或 grep 模式
+            segments = split_segments(parsed.text)
+            if segments is not None and len(segments) > 1:
+                for segment in segments:
+                    part_name = f"{stored}.parsed.part{segment.index}.txt"
+                    (ms.uploads_dir / part_name).write_text(
+                        segment.text, encoding="utf-8", newline="\n"
+                    )
+                    parts.append(f"{ms.uploads_dir.name}/{part_name}")
         saved.append(
             {
                 "name": stored,
@@ -236,6 +254,8 @@ async def upload_files(http: Request, files: Annotated[list[UploadFile], File()]
                 "encoding": parsed.encoding,
                 "text_path": text_path,
                 "chars": len(parsed.text) if parsed.text is not None else 0,
+                "total_lines": total_lines,
+                "parts": parts,
                 "truncated": parsed.truncated,
                 "reason": parsed.reason,
             }

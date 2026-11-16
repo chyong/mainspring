@@ -209,6 +209,7 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
         "SessionBackend",
         "SessionConfig",
         "TracingConfig",
+        "WebSection",
         "build_agent",
         "build_model",
         "build_run_config",

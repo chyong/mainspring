@@ -8,13 +8,20 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
 from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from mainspring_server import create_app
 from mainspring_server import parsing as parsing_module
-from mainspring_server.parsing import MAX_PARSED_CHARS, parse_upload
+from mainspring_server.parsing import (
+    MAX_PARSED_CHARS,
+    MAX_PARTS,
+    SEGMENT_CHARS,
+    parse_upload,
+    split_segments,
+)
 
 CN_TEXT = "项目代号:苍梧\n负责人:林岚\n预算:3,280,000 元\n"
 
@@ -204,6 +211,69 @@ def test_limit_constant_is_positive() -> None:
     assert MAX_PARSED_CHARS > 1000
 
 
+# ------------------------------------------------------------------ 预切段(T22 补丁2)
+
+
+def _strip_headers(segmented: str) -> list[str]:
+    """把段文件内容还原成纯原文行(段头是单个 [...] 注释行)。"""
+    lines = segmented.split("\n")
+    assert lines[0].startswith("[分段 ")
+    return lines[1:]
+
+
+def test_split_short_text_is_single_segment_with_finish_hint() -> None:
+    segments = split_segments("line1\nline2\nline3")
+    assert segments is not None and len(segments) == 1
+    segment = segments[0]
+    assert (segment.start_line, segment.end_line) == (1, 3)
+    assert "1/1" in segment.text
+    assert "可以作答" in segment.text
+    assert _strip_headers(segment.text) == ["line1", "line2", "line3"]
+
+
+def test_split_multi_segment_lines_are_contiguous_and_complete() -> None:
+    text = "\n".join(f"第{i}行内容" for i in range(1, 301))
+    segments = split_segments(text, segment_chars=200)
+    assert segments is not None and len(segments) > 1
+    # 行号范围连续无缝
+    assert segments[0].start_line == 1
+    assert segments[-1].end_line == 300
+    for before, after in pairwise(segments):
+        assert before.end_line + 1 == after.start_line
+    # 拼回去等于原文(去段头)
+    rebuilt = "\n".join(line for segment in segments for line in _strip_headers(segment.text))
+    assert rebuilt == text
+    # 续读指令:非末段指名下一段,末段才放行作答
+    for position, segment in enumerate(segments[:-1], start=1):
+        assert f"{position}/{len(segments)}" in segment.text
+        assert f"part{position + 1}" in segment.text
+        assert "不要回答" in segment.text
+    assert "可以作答" in segments[-1].text
+
+
+def test_split_oversize_line_is_hard_cut_within_line() -> None:
+    """单行超段限:行内硬切,段内容不超预算,拼回仍是原行。"""
+    long_line = "X" * 2500
+    segments = split_segments(long_line, segment_chars=1000)
+    assert segments is not None and len(segments) == 3
+    rebuilt = "".join("".join(_strip_headers(s.text)) for s in segments)
+    assert rebuilt == long_line
+    for segment in segments:
+        body_chars = sum(len(line) for line in _strip_headers(segment.text))
+        assert body_chars <= 1000
+
+
+def test_split_beyond_max_parts_returns_none() -> None:
+    text = "\n".join("x" for _ in range(5000))  # 5000 行必超 MAX_PARTS
+    assert split_segments(text, segment_chars=10) is None
+
+
+def test_segment_constants_within_payload_budget() -> None:
+    """段预算必须落在 read_file payload 预算(12000)内,段文件一次读完不截断。"""
+    assert SEGMENT_CHARS < 12000 * 0.75  # 留行号前缀与 JSON 转义余量
+    assert MAX_PARTS >= 2
+
+
 # ------------------------------------------------------------------ 端点集成
 
 
@@ -257,3 +327,36 @@ async def test_upload_endpoint_parses_pdf(tmp_path: Any) -> None:
     assert item["readable"] is True
     text = (tmp_path / "uploads" / "r.pdf.parsed.txt").read_text(encoding="utf-8")
     assert "NEEDLE 8848" in text
+
+
+async def test_upload_endpoint_presegments_long_text(tmp_path: Any) -> None:
+    """长文本上传即切段:parts 落盘且段头带行号范围,短文本不切段。"""
+    long_text = "\n".join(f"第{i}行:苍梧预算明细" for i in range(1, 701))
+    async with _client(tmp_path) as client:
+        long_response = await client.post(
+            "/uploads", files=[("files", ("long.txt", long_text.encode("utf-8"), "text/plain"))]
+        )
+        short_response = await client.post(
+            "/uploads", files=[("files", ("short.txt", b"hello", "text/plain"))]
+        )
+    long_item = long_response.json()["files"][0]
+    assert long_item["readable"] is True
+    assert long_item["total_lines"] == 700
+    parts = long_item["parts"]
+    assert len(parts) > 1
+    # 段文件全部落盘,段头自描述行号范围,拼合去头 = 原文
+    rebuilt: list[str] = []
+    for index, part in enumerate(parts, start=1):
+        assert part == f"uploads/long.txt.parsed.part{index}.txt"
+        content = (tmp_path / "uploads" / f"long.txt.parsed.part{index}.txt").read_text(
+            encoding="utf-8"
+        )
+        assert content.startswith(f"[分段 {index}/{len(parts)}")
+        rebuilt.extend(content.split("\n")[1:])
+    assert "\n".join(rebuilt) == long_text
+    # 全量 parsed.txt 仍在(grep / 总行数用)
+    assert (tmp_path / "uploads" / "long.txt.parsed.txt").read_text(encoding="utf-8") == long_text
+    # 短文本不切段
+    short_item = short_response.json()["files"][0]
+    assert short_item["parts"] == []
+    assert short_item["total_lines"] == 1

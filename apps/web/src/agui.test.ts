@@ -179,3 +179,45 @@ describe("attachmentNote:大附件带检索提示(T22)", () => {
     expect(note).toBe("[附件: uploads/big.txt.parsed.txt]");
   });
 });
+
+describe("attachmentNote:预切段附件给分段清单与读完指令(T22 补丁2)", () => {
+  const base = { size: 10, readable: true, path: "uploads/long.txt", text_path: "uploads/long.txt.parsed.txt" };
+
+  it("有 parts 时输出分段清单 + 按序读完的硬指令,不再给 grep 提示", () => {
+    const note = attachmentNote([
+      {
+        ...base,
+        name: "long.txt",
+        chars: 30000,
+        total_lines: 700,
+        parts: [
+          "uploads/long.txt.parsed.part1.txt",
+          "uploads/long.txt.parsed.part2.txt",
+          "uploads/long.txt.parsed.part3.txt",
+        ],
+      },
+    ]);
+    expect(note).toContain("[附件: uploads/long.txt.parsed.txt(共 700 行,已切为 3 段)]");
+    expect(note).toContain("uploads/long.txt.parsed.part1.txt");
+    expect(note).toContain("uploads/long.txt.parsed.part3.txt");
+    expect(note).toContain("按顺序逐段读完");
+    expect(note).toContain("最后一段读完前不要回答");
+    expect(note).not.toContain("grep");
+  });
+
+  it("切段与未切段附件混排时各自走各自的提示", () => {
+    const note = attachmentNote([
+      { ...base, name: "long.txt", chars: 30000, total_lines: 700, parts: ["uploads/long.txt.parsed.part1.txt", "uploads/long.txt.parsed.part2.txt"] },
+      { ...base, name: "small.txt", path: "uploads/small.txt", text_path: "uploads/small.txt.parsed.txt", chars: 120 },
+    ]);
+    expect(note).toContain("[附件: uploads/small.txt.parsed.txt]");
+    expect(note).toContain("已切为 2 段");
+  });
+
+  it("parts 只有单段(≤1)按未切段处理", () => {
+    const note = attachmentNote([
+      { ...base, name: "one.txt", path: "uploads/one.txt", text_path: "uploads/one.txt.parsed.txt", chars: 5000, total_lines: 40, parts: ["uploads/one.txt.parsed.part1.txt"] },
+    ]);
+    expect(note).toBe("[附件: uploads/one.txt.parsed.txt]");
+  });
+});

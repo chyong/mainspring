@@ -9,8 +9,10 @@
 浏览器选文件 → POST /uploads(多文件,单文件 ≤ 10MB)
              → 落盘 <root>/uploads/<name>(原件,原样保留)
              → 应用端解析出 <name>.parsed.txt(UTF-8 副本)
-             → 响应回 text_path / readable / chars / reason
-浏览器把 [附件: <text_path>] 拼进消息 → 模型 read_file 读副本
+             → 超过单段预算再预切 <name>.parsed.partN.txt(每段带行号头注)
+             → 响应回 text_path / parts / total_lines / readable / chars / reason
+浏览器把 [附件: <text_path>(共 N 行,已切为 M 段)] 与分段清单拼进消息
+             → 模型 read_file 按段顺序读完(小文件直读副本,超限走检索)
 ```
 
 解析发生在 **apps 层**(`mainspring_server/parsing.py`),core 与编码工具零改动;
@@ -33,6 +35,7 @@
 {"name": "gbk.txt", "path": "uploads/gbk.txt", "size": 115,
  "kind": "text", "readable": true, "encoding": "gb18030",
  "text_path": "uploads/gbk.txt.parsed.txt", "chars": 72,
+ "total_lines": 5, "parts": [],
  "truncated": false, "reason": null}
 ```
 
@@ -59,6 +62,29 @@
 | `agent.context.tool_result_max_chars` | `mainspring.yaml` | 必须 ≥ `read_file` 的 payload 预算(16000),否则单段读结果会被头尾截断,续读提示一起丢 |
 
 `tests/test_coding_read_tools.py` 有一条用例把这两个数字的耦合钉死,改一个忘了另一个会红。
+
+## 3.5 预切段:把「读到尾」从自觉变成照单执行
+
+截断提示驱动的续读(`next_start_line`)依赖模型自觉。本地 14B 模型实测会
+读两段就下结论,逼用户人工再发一轮「继续读」。所以上传端在解析时就把长文本
+**预切好**:
+
+- 全文超过 `SEGMENT_CHARS`(8000 字符)按行切成段文件 `<name>.parsed.partN.txt`,
+  每段头部带自描述行:`[分段 2/8 | 原文件第 X-Y 行,共 N 行 | 请继续读下一段,全部段读完前不要回答]`;
+- 段数超过 `MAX_PARTS`(20)不切——那种规模数倍于窗口,硬切也是白切,退回
+  第 3 节的检索模式;
+- 响应回 `parts`(段文件清单)+ `total_lines`;前端把分段清单与「按序读完、
+  最后一段读完前不要回答」写进附件消息头。
+
+这样「读完全文」从动态判断变成静态清单:模型照单逐段 read_file,每段是一次
+完整内容(落在 payload 预算内,不会再吃到截断提示)。
+
+**真机实测与边界**(qwen3:14b,窗口 40960):59.7k 字符 / 1600 行切成 8 段,
+模型 3 轮、每轮并行 8 个 `read_file` 全部读完才回答,未出现「读两段就收工」;
+总行数与文件后段密钥全对。但全文数倍于窗口时,早期段落会被上下文压缩收走,
+模型对前段只剩模糊印象——前段密钥就答错成了幻觉值。**切段机制保证读到尾,
+不保证读过的都记得住**:全文 ≲ 窗口一半(本机约 2 万字符)时体验完整,
+再大靠 grep 定向,整篇摘要等 map-reduce。
 
 ## 4. 已知限制
 

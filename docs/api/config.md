@@ -20,6 +20,7 @@ yaml 配置装载与 Agent / Runner 装配
         - SessionBackend
         - SessionConfig
         - TracingConfig
+        - WebSection
         - build_agent
         - build_model
         - build_run_config

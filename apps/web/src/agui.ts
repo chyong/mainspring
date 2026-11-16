@@ -174,6 +174,13 @@ export interface UploadedFile {
   /** 解析后的 UTF-8 副本(模型读它);不可解析时为 null。 */
   text_path?: string | null;
   chars?: number;
+  /** 原文件总行数;不可解析时为 0。 */
+  total_lines?: number;
+  /**
+   * 预切段文件相对路径(T22 补丁2):每段是一次 read_file 的完整内容,
+   * 段头自描述行号范围与续读指令;空 = 未切段(短文直读 / 超限走 grep 模式)。
+   */
+  parts?: string[];
   truncated?: boolean;
   reason?: string | null;
 }
@@ -182,18 +189,37 @@ export interface UploadedFile {
  * 附件消息头:优先指向解析后的 UTF-8 副本(`text_path`),没有副本退回原件。
  * 不可解析的附件不进消息头——模型读它只会拿到乱码,白烧一轮工具调用。
  *
- * 大附件额外带一句检索提示(T22):实测本地 14B 模型收到大文件会从第 1 行线性
- * 往下读,读两三段就下结论说「文件里没有」。把「先 grep 定位」写在消息头里,
- * 比只靠工具描述更有效——这是唯一在每轮都被看到的位置。
+ * 长文本读取闭环(T22 补丁2):已预切段的附件,消息头不再是「先 grep 定位」
+ * 的检索提示,而是完整的分段清单 + 按序读完的硬指令。实测本地 14B 模型靠
+ * read_file 截断提示里的 next_start_line 自主续读不可靠——读两段就下结论;
+ * 把「要读哪些文件、按什么顺序、什么时候才能答」写成静态清单,模型照单
+ * 执行,读到尾不再需要人工催读。消息头是唯一每轮都被看到的位置。
  */
 export function attachmentNote(files: UploadedFile[], largeChars = 20000): string {
   const readable = files.filter((file) => file.readable !== false);
   if (readable.length === 0) return "";
-  const note = `[附件: ${readable.map((file) => file.text_path ?? file.path).join("、")}]`;
-  const large = readable.filter((file) => (file.chars ?? 0) > largeChars);
-  if (large.length === 0) return note;
-  const sizes = large.map((file) => `${file.name} 共 ${file.chars} 字符`).join("、");
-  return `${note}\n(附件较大:${sizes}。问哪个点就先 grep 定位再 read_file 局部读;需要通读时按 next_start_line 读到 total_lines 为止)`;
+  const segmented = readable.filter((file) => (file.parts?.length ?? 0) > 1);
+  const plain = readable.filter((file) => (file.parts?.length ?? 0) <= 1);
+  const pieces: string[] = [];
+  if (plain.length > 0) {
+    pieces.push(`[附件: ${plain.map((file) => file.text_path ?? file.path).join("、")}]`);
+    const large = plain.filter((file) => (file.chars ?? 0) > largeChars);
+    if (large.length > 0) {
+      const sizes = large.map((file) => `${file.name} 共 ${file.chars} 字符`).join("、");
+      pieces.push(
+        `(附件较大:${sizes}。问哪个点就先 grep 定位再 read_file 局部读;需要通读时按 next_start_line 读到 total_lines 为止)`,
+      );
+    }
+  }
+  for (const file of segmented) {
+    const partList = (file.parts ?? []).join("、");
+    pieces.push(
+      `[附件: ${file.text_path ?? file.path}(共 ${file.total_lines ?? "?"} 行,已切为 ${(file.parts ?? []).length} 段)]\n` +
+        `(通读全文:用 read_file 按顺序逐段读完 ${partList};` +
+        `每段是一次完整内容,最后一段读完前不要回答任何结论)`,
+    );
+  }
+  return pieces.join("\n");
 }
 
 /** 上传附件(⑤):multipart 多文件,201 返回逐文件落盘信息,失败抛错带 detail。 */

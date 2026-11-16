@@ -21,11 +21,31 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 
-__all__ = ["MAX_PARSED_CHARS", "ParsedUpload", "parse_upload"]
+__all__ = [
+    "MAX_PARSED_CHARS",
+    "MAX_PARTS",
+    "SEGMENT_CHARS",
+    "ParsedUpload",
+    "TextSegment",
+    "parse_upload",
+    "split_segments",
+]
 
 # 解析产物上限(字符)。超过就截断并如实标记 `truncated`,不假装全文已解析;
 # 真正「让模型吃下全文」靠分段读与上下文压缩(阶段 2),不靠这里放大上限。
 MAX_PARSED_CHARS = 4_000_000
+
+# 预切分单段字符上限(T22 补丁2):段是一次 read_file 的完整内容,必须落在
+# 编码工具 payload 预算(max_payload_chars=12000,含行号前缀与 JSON 转义开销)
+# 之内,模型读段文件才不会再吃到截断提示——截断提示驱动的续读依赖模型自觉,
+# 本地小模型实测会读两段就下结论;换成静态分段清单,「读到尾」从动态判断
+# 变成照单执行。
+SEGMENT_CHARS = 8_000
+
+# 段数上限:超过说明全文规模数倍于上下文窗口(20 段 ≈ 16 万字符),硬切也是
+# 白切——窗口装不下,读到后面的段,最前面的段已被上下文压缩收走。这种规模
+# 退回单文件 + grep 检索模式(T22 阶段 2 已验证有效),整篇摘要交给 v2 map-reduce。
+MAX_PARTS = 20
 
 # 纯文本类扩展名:走编码探测,不猜格式。
 TEXT_SUFFIXES = frozenset(
@@ -216,6 +236,83 @@ def _parse_xlsx(data: bytes) -> ParsedUpload:
     finally:
         workbook.close()
     return _finish("xlsx", "\n".join(blocks), None)
+
+
+@dataclass(frozen=True)
+class TextSegment:
+    """一个预切段:`text` 已带自描述头注,`start_line` / `end_line` 指回原文件。"""
+
+    index: int  # 1-based
+    start_line: int  # 原文件行号(1-based,含)
+    end_line: int  # 原文件行号(含)
+    text: str
+
+
+def split_segments(
+    text: str,
+    segment_chars: int = SEGMENT_CHARS,
+    max_parts: int = MAX_PARTS,
+) -> list[TextSegment] | None:
+    """全文预切分成模型可一次读完的段(T22 补丁2)。
+
+    按行累积、字符不超 ``segment_chars``;单行超限就在行内硬切(段边界永不
+    让一行跨段,行内超长才例外)。每段头部带自描述头注:段号 / 原文件行号范围
+    / 总行数 / 继续读的指令——段文件是独立交付物,模型不管从哪一段开始看都
+    知道自己读到哪了。
+
+    返回 None = 段数超 ``max_parts``,全文规模数倍于窗口,硬切无意义,
+    调用方应退回单文件 + grep 检索模式。单段即可容纳的短文也不切(返回单段
+    列表,调用方按「仅一段不落段文件」处理)。
+    """
+    lines = text.split("\n")
+    total_lines = len(lines)
+    # 先切裸段(不带头注):段数要判上限,头注长度不该影响切分决策
+    chunks: list[tuple[int, int, list[str]]] = []
+    current: list[str] = []
+    current_chars = 0
+    current_start = 1
+    for offset, line in enumerate(lines, start=1):
+        # 单行超限:行内硬切成多个片段,每个片段自成一个裸段
+        while len(line) > segment_chars:
+            if current:
+                chunks.append((current_start, offset - 1, current))
+                current, current_chars = [], 0
+                current_start = offset
+            chunks.append((offset, offset, [line[:segment_chars]]))
+            line = line[segment_chars:]
+        if current_chars + len(line) + 1 > segment_chars and current:
+            chunks.append((current_start, offset - 1, current))
+            current, current_chars = [line], len(line)
+            current_start = offset
+        else:
+            current.append(line)
+            current_chars += len(line) + 1
+    if current:
+        chunks.append((current_start, total_lines, current))
+
+    if len(chunks) > max_parts:
+        return None
+    count = len(chunks)
+    segments: list[TextSegment] = []
+    for position, (start, end, body) in enumerate(chunks, start=1):
+        header = (
+            f"[分段 {position}/{count} | 原文件第 {start}-{end} 行,共 {total_lines} 行 | "
+            + (
+                "本文件已全部读完,可以作答"
+                if position == count
+                else f"请继续用 read_file 读下一段 part{position + 1},全部段读完前不要回答"
+            )
+            + "]"
+        )
+        segments.append(
+            TextSegment(
+                index=position,
+                start_line=start,
+                end_line=end,
+                text="\n".join([header, *body]),
+            )
+        )
+    return segments
 
 
 def parse_upload(name: str, data: bytes) -> ParsedUpload:
