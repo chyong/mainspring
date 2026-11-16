@@ -63,6 +63,24 @@ def test_build_general_agent_web_flag_filters_web_tools(tmp_path: Path) -> None:
     assert len(offline_names) == len(names) - 2
 
 
+def test_general_agent_instructions_carry_today() -> None:
+    """T26:服务端装配注入当前日期锚点——日期类问题零工具调用可答。
+
+    只在 build_general_agent(服务端)注入;core 回放链路不注入,
+    否则 messages_digest 含消息全文,动态日期会让回放夹具每天过期。
+    """
+    from datetime import datetime
+
+    agent, _ = build_general_agent(
+        _config(), policy=SafetyPolicy(Path.cwd()), model=TestModel(["你好"])
+    )
+    now = datetime.now()
+    weekday = "一二三四五六日"[now.weekday()]
+    assert f"{now:%Y-%m-%d}" in agent.instructions
+    assert f"星期{weekday}" in agent.instructions
+    assert "不必联网查询" in agent.instructions
+
+
 async def test_default_run_uses_online_agent() -> None:
     """缺省(不带 web 字段)= 默认联网装配,旧客户端协议零改动。"""
     online, offline = _variant(web=True), _variant(web=False)

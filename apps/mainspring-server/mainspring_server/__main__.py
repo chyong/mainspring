@@ -30,6 +30,7 @@ import argparse
 import asyncio
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -224,13 +225,33 @@ def build_general_agent(
         chosen,
         [*tools, *extra],
         policy,
-        instructions=config.agent.instructions,
+        instructions=_with_today(config.agent.instructions),
         max_turns=config.agent.max_turns,
         context_policy=context_policy,
     )
     if extra:
         agent.hooks.append(ApprovalHook([tool.spec.name for tool in extra]))
     return agent, lambda call: preview_diff_payload(policy, call)
+
+
+def _with_today(instructions: str) -> str:
+    """系统提示追加当前日期(T26):给模型时间锚点。
+
+    LLM 对「今天星期几 / 今天几号」天然倾向用参数知识硬答(然后幻觉出一个
+    日期);注入后零工具调用即可正确回答。「最新」类问题模型也能据此判断
+    自己知识截止后的时效,主动配合 web_search——比引导模型联网查日期省一轮
+    工具调用,结果还更准。日期只在服务端装配层注入:core 回放链路
+    (build_coding_agent)不注入,因为 messages_digest 含消息全文,动态日期进
+    回放会让 coding_agent_replay.json 每天过期。
+    """
+    now = datetime.now()
+    weekday = "一二三四五六日"[now.weekday()]
+    return (
+        instructions
+        + f"\n\n[环境信息] 当前日期:{now:%Y-%m-%d}(星期{weekday})。"
+        "涉及「今天 / 现在 / 最新」的问题,先据此判断时效,再决定是否联网核实;"
+        "日期 / 星期类问题直接回答,不必联网查询。"
+    )
 
 
 async def build_mcp_tools(config: MainspringConfig) -> tuple[list[Any], list[Any]]:
