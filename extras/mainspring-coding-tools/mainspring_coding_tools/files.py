@@ -303,6 +303,7 @@ def build_read_file_tools(policy: SafetyPolicy) -> list[Tool]:
             name="read_file",
             description=(
                 "读取项目内文本文件的指定行范围,返回带行号的结构化内容与可读投影;"
+                "start_line 从 1 开始(首行是 1,从头读就传 start_line=1,不要传 0);"
                 "end_line=0 表示读到文件末尾;单次输出按行数与字符双上限截断,"
                 "截断时置 truncated 并给出 next_start_line——大文件按它逐段读完即可,"
                 "不要试图一次读完整个文件。路径必须相对项目根。"

@@ -3,7 +3,7 @@
   "provider": "testmodel",
   "model": "scripted",
   "case": "coding-agent",
-  "recorded_at": "2026-11-16T03:31:06+00:00",
+  "recorded_at": "2026-11-16T07:16:45+00:00",
   "interactions": [
     {
       "request": {
@@ -25,7 +25,7 @@
           "todo_update",
           "todo_list"
         ],
-        "tools_digest": "2ddd42dc4297e40b"
+        "tools_digest": "a35e5137b2c18f9d"
       },
       "response": {
         "message": {
@@ -78,7 +78,7 @@
           "todo_update",
           "todo_list"
         ],
-        "tools_digest": "2ddd42dc4297e40b"
+        "tools_digest": "a35e5137b2c18f9d"
       },
       "response": {
         "message": {
