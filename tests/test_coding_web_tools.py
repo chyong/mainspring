@@ -512,3 +512,87 @@ def test_search_payload_carries_note_on_generalized_results(install_urlopen) -> 
     payload = web_search_payload(query="极氪8X 详细参数 2026")
     assert payload["count"] == 1
     assert "极氪8X" in payload["note"]
+
+
+def test_core_token_extracts_longest_token() -> None:
+    """核心词 = 最长 token;同长取先出现的(模型习惯主题词在前);单 token 不给。"""
+    from mainspring_coding_tools.web import _core_token
+
+    assert _core_token("极氪8x 2026 最新信息") == "极氪8x"  # 同长取首,恰为主题词
+    assert _core_token("the zeekr 8x") == "zeekr"
+    assert _core_token("极氪8x") is None  # 单 token 无缩短空间
+    assert _core_token("") is None
+    assert _core_token("a b") is None  # 全是单字符
+
+
+def test_search_self_heals_by_core_word_retry(install_urlopen) -> None:
+    """T27b:泛化结果(限定词宽化)→ 程序自动用核心词重搜,命中即换用重搜结果。
+
+    fake 按 URL 的 q 参数分发:原 query 返回泛品牌页,核心词返回精准结果——
+    复刻真机「极氪8x 单词命中 / 加后缀必宽化」的 Bing 形态。
+    """
+    good = (
+        '<li class="b_algo"><h2><a href="https://autohome.com.cn/8148">极氪8X 报价</a></h2>'
+        '<div class="b_caption"><p>极氪8X参数配置</p></div></li>'
+    )
+    bad = (
+        '<li class="b_algo"><h2><a href="https://example.com/brand">极氪 官网</a></h2>'
+        '<div class="b_caption"><p>品牌介绍页</p></div></li>'
+    )
+
+    def handler(request: Any, timeout: float = 0.0) -> _FakeResponse:
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+        q = qs.get("q", [""])[0]
+        # 真机形态复刻:单词 query 命中,带后缀的多词 query 被宽化成泛品牌页
+        body = good if " " not in q else bad
+        return _FakeResponse(body.encode("utf-8"))
+
+    # mainspring_coding_tools.web 模块内的 urlopen 引用
+    import mainspring_coding_tools.web as web_module
+
+    original = web_module.urllib.request.urlopen
+    web_module.urllib.request.urlopen = handler
+    try:
+        payload = web_search_payload(query="极氪8x 2026 最新信息")
+    finally:
+        web_module.urllib.request.urlopen = original
+    assert payload["count"] == 1
+    assert "8148" in payload["results"][0]["url"]  # 换用了重搜结果
+    assert "自动改用核心词" in payload["note"]
+    assert "极氪8x" in payload["note"]
+
+
+def test_search_core_word_retry_still_miss_falls_back_to_note(install_urlopen) -> None:
+    """重搜也零命中(真机「领克10」形态:引擎确实没有)→ 退回原提示,不假装命中。"""
+    bad = (
+        '<li class="b_algo"><h2><a href="https://example.com/brand">领克 官网</a></h2>'
+        '<div class="b_caption"><p>品牌介绍页</p></div></li>'
+    )
+
+    def handler(request: Any, timeout: float = 0.0) -> _FakeResponse:
+        return _FakeResponse(bad.encode("utf-8"))
+
+    import mainspring_coding_tools.web as web_module
+
+    original = web_module.urllib.request.urlopen
+    web_module.urllib.request.urlopen = handler
+    try:
+        payload = web_search_payload(query="领克10 2026 最新信息")
+    finally:
+        web_module.urllib.request.urlopen = original
+    assert payload["count"] == 1
+    assert "领克10" in payload["note"]
+    assert "自动改用" not in payload["note"]
+
+
+def test_search_single_token_never_retries(install_urlopen) -> None:
+    """单 token query 无缩短空间,零命中只带 note,不发第二次请求。"""
+    bad = (
+        '<li class="b_algo"><h2><a href="https://example.com/brand">极氪 官网</a></h2>'
+        '<div class="b_caption"><p>品牌介绍页</p></div></li>'
+    )
+    calls = install_urlopen(bad.encode("utf-8"))
+    payload = web_search_payload(query="极氪8x")
+    assert payload["count"] == 1
+    assert "极氪8x" in payload["note"]
+    assert len(calls) == 1  # 只有原始请求

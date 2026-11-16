@@ -286,6 +286,20 @@ _SEARCH_PARSERS: dict[str, Any] = {
 }
 
 
+def _core_token(query: str) -> str | None:
+    """query 的核心词:最长 token;单 token 或过短(无缩短空间)时返回 None。
+
+    模型习惯把主题词放开头,同长并列时取先出现的(「极氪8x 2026 最新信息」
+    三段同长,取首段正是主题词)。核心词是原 query 的子集——用它重搜不引入
+    新意图,语义安全。
+    """
+    tokens = query.split()
+    if len(tokens) < 2:
+        return None
+    core = max(tokens, key=len)
+    return core if len(core) >= 2 else None
+
+
 def _relevance_note(query: str, results: list[dict[str, str]]) -> str | None:
     """结果与 query 核心词零命中时的泛化提示(T23d)。
 
@@ -331,8 +345,11 @@ def web_search_payload(
     空结果自愈(T23c):无 cookie 请求偶发命中引擎降级窗口——返回 200 但零结果,
     稍后重试即恢复(实测 0→5 条)。payload 层对空结果自愈重试一次,仍空则带
     note 降级提示引导模型换措辞,不让模型把「降级空窗」误读成「真的没有结果」。
-    结果泛化提示(T23d):结果非空但均未命中查询核心词(限定词过多把排序冲淡
-    的典型形态)同样带 note 引导换词重搜或 fetch 核实——见 _relevance_note。
+    结果泛化自愈(T27b):结果非空但均未命中查询核心词(限定词过多把排序冲淡的
+    典型形态,实测「极氪8x」单词命中、加任意后缀必宽化成品牌页)时,**程序层
+    自动用核心词重搜一次**——T27 的 note 只是建议,真机复测弱模型收到仍不重试
+    照旧下结论,自愈不能赌模型自觉;核心词是原 query 子集,重搜不引入新意图。
+    重搜命中则换用重搜结果并注明,仍零命中才退回 note 引导。
     """
     if max_results < 1:
         raise ValueError(f"max_results 必须为正,收到 {max_results}")
@@ -355,9 +372,24 @@ def web_search_payload(
                 "本次搜索返回 0 条结果,可能是引擎临时降级;可换更具体的措辞重试一次,"
                 "或直接告知用户当前搜索不可用,不要原地反复空搜"
             )
-    payload = base_payload("web_search", query=query, count=len(results), results=results)
     if note is None and results:
-        note = _relevance_note(query, results)
+        miss_note = _relevance_note(query, results)
+        core = _core_token(query)
+        if miss_note is not None and core is not None:
+            retry = _SEARCH_PARSERS[backend](
+                _urlopen_text(_search_request(backend, endpoint, core))
+            )[:max_results]
+            if retry and _relevance_note(core, retry) is None:
+                results = retry
+                note = (
+                    f"原始查询「{query}」的结果被引擎宽化(均为相近主题页),"
+                    f"已自动改用核心词「{core}」重搜,以下为重搜结果"
+                )
+            else:
+                note = miss_note
+        else:
+            note = miss_note
+    payload = base_payload("web_search", query=query, count=len(results), results=results)
     if note:
         payload["note"] = note
     return payload
