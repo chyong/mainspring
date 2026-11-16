@@ -27,6 +27,7 @@ from mainspring_coding_tools import (
     web_fetch_payload,
     web_search_payload,
 )
+from mainspring_coding_tools.web import _relevance_note
 
 
 class _FakeResponse:
@@ -436,3 +437,78 @@ async def test_permanent_failure_fills_error_without_retry(
     result = await tool.execute(ToolCall(id="c1", name="web_search", arguments='{"query": "x"}'))
     assert result.is_error is True
     assert calls["n"] == 1  # 未重试
+
+
+# --------------------------------------------------------- 结果泛化提示(T23d)
+
+# 真机实案(pg 会话 sess_9e77…原样):模型 query「极氪8X 详细参数 2026」,
+# 限定词把引擎排序冲淡,5 条全是泛品牌页,无一条含「8X」字样
+_GENERALIZED = [
+    {
+        "title": "极氪官网",
+        "url": "https://www.zeekrlife.com/home",
+        "snippet": "ZEEKR 极氪,共创极致体验的出行生活。",
+    },
+    {
+        "title": "极氪 官网",
+        "url": "https://www.zeekrlife.com/zeekrx",
+        "snippet": "打造出三款划时代产品,ZEEKR 001定位于豪华猎装轿",
+    },
+    {
+        "title": "极氪 (吉利控股集团旗下智能电动品牌)_百度百科",
+        "url": "https://baike.baidu.com/item/%E6%9E%81%E6%B0%AA/60147381",
+        "snippet": "极氪是浙江吉利控股集团有限公司旗下全球豪华科技品牌",
+    },
+    {
+        "title": "【 极氪 】_ 极氪 汽车价格_ 极氪 报价-汽车之家",
+        "url": "https://www.autohome.com.cn/cars/brand-456.html",
+        "snippet": "提供2026在售极氪车型的最新报价",
+    },
+    {
+        "title": "【 极氪 7X】 极氪 _ 极氪 7X报价_汽车之家",
+        "url": "https://www.autohome.com.cn/7777",
+        "snippet": "汽车之家极氪7X频道",
+    },
+]
+
+
+def test_relevance_note_flags_generalized_results() -> None:
+    """限定词冲淡排序的真机形态:核心词零命中 → note 引导换词重搜 / fetch 核实。"""
+    note = _relevance_note("极氪8X 详细参数 2026", _GENERALIZED)
+    assert note is not None
+    assert "极氪8X" in note
+    assert "重搜" in note
+    assert "web_fetch" in note
+
+
+def test_relevance_note_silent_on_hit() -> None:
+    """命中即静默:好结果的 title 去空白后含核心词(含空格排版也不误报)。"""
+    good = [
+        {
+            "title": "【 极氪8X 】 极氪 _ 极氪8X 报价_汽车之家",
+            "url": "https://www.autohome.com.cn/8148",
+            "snippet": "极氪8X报价",
+        },
+        {"title": "极氪官网", "url": "https://www.zeekrlife.com/home", "snippet": "品牌页"},
+    ]
+    assert _relevance_note("极氪8x", good) is None  # 大小写不敏感命中第一条
+
+
+def test_relevance_note_skips_short_core_and_empty() -> None:
+    """单字符核心词(「a b」类 query)与空结果不判——没有可锚定的核心词。"""
+    fake = [{"title": "x", "url": "u", "snippet": "s"}]
+    assert _relevance_note("a b", fake) is None
+    assert _relevance_note("极氪8x", []) is None
+    assert _relevance_note("极氪8x 详细参数", []) is None
+
+
+def test_search_payload_carries_note_on_generalized_results(install_urlopen) -> None:
+    """payload 集成:结果非空但泛化时 note 进 payload;正常结果不带。"""
+    page = (
+        '<li class="b_algo"><h2><a href="https://example.com/brand">极氪 官网</a></h2>'
+        '<div class="b_caption"><p>品牌介绍页</p></div></li>'
+    ).encode()
+    install_urlopen(page)
+    payload = web_search_payload(query="极氪8X 详细参数 2026")
+    assert payload["count"] == 1
+    assert "极氪8X" in payload["note"]

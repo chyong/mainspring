@@ -286,6 +286,38 @@ _SEARCH_PARSERS: dict[str, Any] = {
 }
 
 
+def _relevance_note(query: str, results: list[dict[str, str]]) -> str | None:
+    """结果与 query 核心词零命中时的泛化提示(T23d)。
+
+    真机实案:模型把 query 写成「极氪8X 详细参数 2026」,限定词把引擎排序冲淡,
+    返回的全是泛品牌页(无一条含「8X」字样),模型只看 snippet 就下结论「平台
+    未收录」——目标信息明明在结果之外的车型页里。判定:query 按空白切分取最长
+    token 为核心词(去空白、忽略大小写)对 title / snippet / url 做子串匹配,
+    全部零命中即附行动指引。命中判定从宽(子串即可),宁可漏报不误报:漏报维持
+    现状,误报会在正常结果上叠噪音;单字符 token 不判(「a b」类 query 无核心词
+    可言)。
+    """
+    tokens = query.split()
+    if not results or not tokens:
+        return None
+    core = max(tokens, key=len)
+    if len(core) < 2:
+        return None
+    needle = re.sub(r"\s+", "", core).lower()
+    for item in results:
+        haystack = re.sub(
+            r"\s+", "", f"{item.get('title', '')} {item.get('snippet', '')} {item.get('url', '')}"
+        ).lower()
+        if needle in haystack:
+            return None
+    return (
+        f"以上结果均未直接命中查询核心词「{core}」——常见原因是限定词过多把检索"
+        "泛化(返回的是更宽泛或相近的主题页),不代表目标信息不存在;建议缩短查询"
+        f"只保留核心词「{core}」重搜一次,或对疑似相关条目用 web_fetch 抓正文核实,"
+        "不要凭本列表直接下「查不到」的结论"
+    )
+
+
 def web_search_payload(
     *,
     query: str,
@@ -299,6 +331,8 @@ def web_search_payload(
     空结果自愈(T23c):无 cookie 请求偶发命中引擎降级窗口——返回 200 但零结果,
     稍后重试即恢复(实测 0→5 条)。payload 层对空结果自愈重试一次,仍空则带
     note 降级提示引导模型换措辞,不让模型把「降级空窗」误读成「真的没有结果」。
+    结果泛化提示(T23d):结果非空但均未命中查询核心词(限定词过多把排序冲淡
+    的典型形态)同样带 note 引导换词重搜或 fetch 核实——见 _relevance_note。
     """
     if max_results < 1:
         raise ValueError(f"max_results 必须为正,收到 {max_results}")
@@ -322,6 +356,8 @@ def web_search_payload(
                 "或直接告知用户当前搜索不可用,不要原地反复空搜"
             )
     payload = base_payload("web_search", query=query, count=len(results), results=results)
+    if note is None and results:
+        note = _relevance_note(query, results)
     if note:
         payload["note"] = note
     return payload
