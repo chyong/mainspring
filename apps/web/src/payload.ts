@@ -12,6 +12,8 @@ export interface ToolPayload {
   payload_version: number;
   truncated?: boolean;
   text?: string;
+  query?: string;
+  results?: unknown;
   [key: string]: unknown;
 }
 

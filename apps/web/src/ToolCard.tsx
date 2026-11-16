@@ -120,6 +120,8 @@ function CardBody({ name, payload }: { name: string; payload: ToolPayload }) {
     case "write_file":
     case "edit_file":
       return <DiffCardBody payload={payload} />;
+    case "web_search":
+      return <SearchCardBody payload={payload} />;
     default:
       // 未知工具:统一回退到 text 投影(协议新增工具时前端不至于裸奔)
       return (
@@ -161,8 +163,47 @@ function ReadCardBody({ payload }: { payload: ToolPayload }) {
   );
 }
 
-function GlobCardBody({ payload }: { payload: ToolPayload }) {
-  const matches = (payload.matches ?? []) as { path: string; size: number }[];
+/** web_search 结果(T23d):query + 标题链接 + 摘要;降级空窗带 note 提示。 */
+function SearchCardBody({ payload }: { payload: ToolPayload }) {
+  const results = (payload.results ?? []) as { title: string; url: string; snippet: string }[];
+  const note = typeof payload.note === "string" ? payload.note : null;
+  return (
+    <div className="tool-table">
+      <div className="tool-table-head mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        查询 {String(payload.query ?? "")} · {String(payload.count ?? results.length)} 条结果
+      </div>
+      {results.length === 0 ? (
+        <div className="rounded-lg border bg-card px-3 py-2 text-xs text-muted-foreground">
+          无结果
+        </div>
+      ) : (
+        <ul className="tool-list scroll-slim max-h-80 space-y-2 overflow-auto rounded-lg border bg-card px-3 py-2 text-xs">
+          {results.map((r, i) => (
+            <li key={`${r.url}-${i}`} className="leading-relaxed">
+              <a
+                href={r.url}
+                target="_blank"
+                rel="noreferrer"
+                className="font-medium text-sky-700 underline-offset-2 hover:underline dark:text-sky-400"
+              >
+                {r.title}
+              </a>
+              {r.snippet ? (
+                <div className="mt-0.5 text-muted-foreground">{r.snippet}</div>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+      {note ? (
+        <div className="mt-2 rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-800">{note}</div>
+      ) : null}
+      <TruncatedHint payload={payload} />
+    </div>
+  );
+}
+
+function GlobCardBody({ payload }: { payload: ToolPayload }) {  const matches = (payload.matches ?? []) as { path: string; size: number }[];
   return (
     <div className="tool-table">
       <div className="tool-table-head mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">

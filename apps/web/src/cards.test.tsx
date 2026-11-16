@@ -277,4 +277,38 @@ describe("五类工具卡片:SSR 渲染关键面", () => {
     expect(html).toContain("失败");
     expect(html).not.toContain("tool-card done");
   });
+
+  it("web_search 卡片:查询 + 标题链接 + 摘要,不再落空 text 兜底(T23d)", () => {
+    const search: Extract<ChatItem, { kind: "tool" }> = {
+      kind: "tool",
+      id: "c-web",
+      name: "web_search",
+      args: '{"query":"领克Z10 售价"}',
+      result:
+        "<tool_result>{\"tool\":\"web_search\",\"payload_version\":1,\"query\":\"领克Z10 售价\"," +
+        "\"count\":2,\"results\":[" +
+        "{\"title\":\"领克官网\",\"url\":\"https://www.lynkco.com.cn/\",\"snippet\":\"领克官方\"}," +
+        "{\"title\":\"汽车之家\",\"url\":\"https://www.autohome.com.cn/\",\"snippet\":\"\"}]}<\/tool_result>",
+      isError: false,
+    };
+    const html = render(search);
+    expect(html).toContain("领克Z10 售价");
+    expect(html).toContain("条结果"); // SSR 插值分隔,断言子串而非整句
+    expect(html).toContain("领克官网");
+    expect(html).toContain("https://www.lynkco.com.cn/");
+    expect(html).toContain("领克官方");
+    // 空 snippet 条目不渲染摘要 div,但标题链接仍在
+    expect(html).toContain("汽车之家");
+    // 降级 note 可见
+    const withNote: Extract<ChatItem, { kind: "tool" }> = {
+      ...search,
+      id: "c-web-note",
+      result:
+        "<tool_result>{\"tool\":\"web_search\",\"payload_version\":1,\"query\":\"x\",\"count\":0," +
+        "\"results\":[],\"note\":\"可能是引擎临时降级\"}<\/tool_result>",
+    };
+    const noteHtml = render(withNote);
+    expect(noteHtml).toContain("无结果");
+    expect(noteHtml).toContain("可能是引擎临时降级");
+  });
 });
