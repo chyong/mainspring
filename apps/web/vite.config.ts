@@ -15,9 +15,12 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // 与 server 的协议面前缀(_PROTECTED_PREFIXES)一一对应:新增 REST 组时
+    // 两边同步追加,漏一条就是 dev 页 404(生产 server 自持 UI 同源不受影响)。
     proxy: {
       "/runs": SERVER,
       "/sessions": SERVER,
+      "/uploads": SERVER,
       "/healthz": SERVER,
     },
   },
