@@ -494,9 +494,9 @@ def build_web_tools(backend: str = DEFAULT_SEARCH_BACKEND) -> list[Tool]:
             name="web_search",
             description=(
                 "搜索公网网页(Bing),返回标题 / 链接 / 摘要列表;"
-                "先搜后取:用 web_fetch 抓取感兴趣的结果页正文。"
-                "结果与查询明显无关时多为引擎查询纠错,换更具体的措辞重试一次,"
-                "仍不相关就换途经,不要反复空搜。"
+                "snippet 只是内容预览,价格 / 参数 / 日期等具体数据必须用"
+                " web_fetch 抓正文核实。结果与查询明显无关时多为引擎查询纠错,"
+                "换更具体的措辞重试一次,仍不相关就换途经,不要反复空搜。"
             ),
             strict=True,
             timeout=30.0,
@@ -510,6 +510,10 @@ def build_web_tools(backend: str = DEFAULT_SEARCH_BACKEND) -> list[Tool]:
                 "返回标题、正文与截断标志;内网 / 回环地址一律拒绝。"
                 "长文会按 max_chars 分段:截断时带 next_start_chars,按提示用"
                 " start_chars 续读,全文读完之前不要下结论。"
+                "注意:部分站点(电商 / 车型报价等)正文由 JS 动态渲染,纯抓取只能"
+                "拿到导航骨架——正文里没有目标数据时,换信息源交叉验证"
+                "(官方新闻稿 / 百科 / 媒体报道多为服务端渲染),不要凭单一页面"
+                "下「没有」的结论。"
             ),
             strict=True,
             timeout=30.0,
