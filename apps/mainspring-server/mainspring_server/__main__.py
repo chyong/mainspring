@@ -214,6 +214,7 @@ def build_general_agent(
         policy,
         engine=engine,
         command_policy=CommandPolicy(env_allowlist=("PATH",)),
+        web_backend=config.agent.web.search_backend,  # T23:yaml agent.web 段选搜索后端
     )
     if not web:
         tools = [t for t in tools if t.spec.name not in _WEB_TOOL_NAMES]

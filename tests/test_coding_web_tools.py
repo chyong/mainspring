@@ -5,6 +5,8 @@
 网络出口经 monkeypatch urlopen / getaddrinfo 替换,CI 无网可跑。
 T15-⑪ REST 重试:瞬时故障(网络异常 / 5xx / 429)抛 ToolRetryError,
 配合幂等声明由 core 执行管道按 RetryPolicy 退避重试;4xx 永久故障不重试。
+T23 双改动:Bing 搜索后端(默认 bing,大陆 DDG 被墙)+ connect 探测快速
+失败(端点不可达 5s 判死,ValueError 不进重试循环)。
 """
 
 from __future__ import annotations
@@ -53,6 +55,28 @@ class _FakeResponse:
         return None
 
 
+class _FakeSocket:
+    """connect 探测替身:context manager 形态,连通即返回。"""
+
+    def __enter__(self) -> _FakeSocket:
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        return None
+
+
+@pytest.fixture(autouse=True)
+def fake_probe(monkeypatch: pytest.MonkeyPatch):
+    """网络替身(autouse):getaddrinfo 解析成公网 IP + connect 探测全通。
+
+    T23 后 web_search 也走 _assert_public_http(校验 + 探测),不替身必撞
+    conftest 的 block_network。个别测试(SRRF 拒绝 / 探测失败)局部再覆盖。
+    """
+    public = [(socket.AF_INET, None, None, None, ("93.184.216.34", 0))]
+    monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: public)
+    monkeypatch.setattr("socket.create_connection", lambda *a, **k: _FakeSocket())
+
+
 @pytest.fixture
 def install_urlopen(monkeypatch: pytest.MonkeyPatch):
     """替换 urllib.request.urlopen:记录请求 URL,返回预置响应体,零真实出网。"""
@@ -93,7 +117,7 @@ _DDG_HTML = """
 def test_web_search_parses_and_decodes_redirect(install_urlopen) -> None:
     """解析 DDG 结果页:重定向包装还原真实 URL,标题 / 摘要剥内联标签。"""
     calls = install_urlopen(_DDG_HTML.encode("utf-8"))
-    payload = web_search_payload(query="mainspring", max_results=5)
+    payload = web_search_payload(query="mainspring", max_results=5, backend="duckduckgo")
     assert payload["count"] == 2
     first = payload["results"][0]
     assert first["url"] == "https://example.com/a"  # uddg 参数解码
@@ -103,9 +127,70 @@ def test_web_search_parses_and_decodes_redirect(install_urlopen) -> None:
     assert calls[0][0].startswith("https://html.duckduckgo.com/html/")
 
 
+_BING_HTML = """
+<html><body>
+<li class="b_algo"><h2><a target="_blank" href="https://example.com/a" h="ID=SERP,5116.2">
+   <strong>Example</strong> A title</a></h2>
+   <div class="b_caption"><p class="b_lineclamp2">First <b>snippet</b> text</p></div></li>
+<li class="b_algo"><h2><a href="https://example.com/b">Direct B</a></h2>
+   <div class="b_caption"><p>Second snippet</p></div></li>
+<li class="b_algo"><h2><span>无链接块,应跳过</span></h2></li>
+</body></html>
+"""
+
+
+def test_web_search_bing_backend_parses(install_urlopen) -> None:
+    """T23 默认后端 bing:GET 请求形态,b_algo 块解析,标题剥 <strong> 分词。"""
+    calls = install_urlopen(_BING_HTML.encode("utf-8"))
+    payload = web_search_payload(query="mainspring", max_results=5)  # 默认 backend=bing
+    assert payload["count"] == 2  # 无链接的第三块被跳过
+    first = payload["results"][0]
+    assert first["url"] == "https://example.com/a"
+    assert first["title"] == "Example A title"  # <strong> 剥净
+    assert first["snippet"] == "First snippet text"
+    assert payload["results"][1]["snippet"] == "Second snippet"
+    assert calls[0][0].startswith("https://www.bing.com/search?")  # GET 形态
+
+
+def test_web_search_unknown_backend_rejected() -> None:
+    """未知后端显式报错,不静默回落(与装配纪律同口径)。"""
+    with pytest.raises(ValueError, match="未知搜索后端"):
+        web_search_payload(query="x", backend="baidu")
+
+
+def test_probe_failure_fails_fast_without_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """T23 快速失败:connect 探测连不上 → ValueError(永久故障),urlopen 零调用。
+
+    被墙端点的故障形态就是 connect 挂起——错误文本带「请勿重试」指引,
+    模型不该在 15s x 3 次的重试循环里空转近一分钟。
+    """
+
+    def refused(*args: Any, **kwargs: Any) -> None:
+        raise OSError("connection timed out")
+
+    monkeypatch.setattr("socket.create_connection", refused)
+    calls = _urlopen_raises(monkeypatch, AssertionError("探测失败后不该走到 urlopen"))
+    with pytest.raises(ValueError, match="不可达"):
+        web_search_payload(query="x")
+    assert calls["n"] == 0
+
+
+async def test_build_web_tools_binds_backend(install_urlopen) -> None:
+    """T23 装配绑定:工厂 backend 闭包绑定,模型 schema 不含 backend 字段。"""
+    calls = install_urlopen(_DDG_HTML.encode("utf-8"))
+    tools = build_web_tools(backend="duckduckgo")
+    schema = tools[0].spec.parameters
+    assert "backend" not in schema.get("properties", {})  # digest 安全:模型不可见
+    result = await tools[0].execute(
+        ToolCall(id="c1", name="web_search", arguments='{"query": "x"}')
+    )
+    assert result.is_error is False
+    assert calls[0][0].startswith("https://html.duckduckgo.com/html/")
+
+
 def test_web_search_respects_max_results_and_validates(install_urlopen) -> None:
     install_urlopen(_DDG_HTML.encode("utf-8"))
-    assert web_search_payload(query="x", max_results=1)["count"] == 1
+    assert web_search_payload(query="x", max_results=1, backend="duckduckgo")["count"] == 1
     with pytest.raises(ValueError, match="max_results"):
         web_search_payload(query="x", max_results=0)
 
@@ -240,7 +325,7 @@ async def test_tool_execute_retries_transient_then_succeeds(
     core_tool = importlib.import_module("mainspring.tool")
     monkeypatch.setattr(core_tool.asyncio, "sleep", fake_sleep)  # 退避不真等
 
-    tool = build_web_tools()[0]
+    tool = build_web_tools(backend="duckduckgo")[0]
     assert tool.spec.idempotent is True
     result = await tool.execute(ToolCall(id="c1", name="web_search", arguments='{"query": "x"}'))
     assert result.is_error is False

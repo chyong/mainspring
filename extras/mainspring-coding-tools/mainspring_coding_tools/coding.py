@@ -50,7 +50,7 @@ from .persona import CODING_PERSONA, PERSONA_NAME, PERSONA_VERSION
 from .safety import SafetyPolicy
 from .search import build_search_tools
 from .shell import CommandEngine, CommandPolicy, build_shell_tools
-from .web import build_web_tools
+from .web import DEFAULT_SEARCH_BACKEND, build_web_tools
 
 __all__ = [
     "CODING_AGENT_NAME",
@@ -254,6 +254,7 @@ def build_coding_tools(
     *,
     engine: CommandEngine | None = None,
     command_policy: CommandPolicy | None = None,
+    web_backend: str = DEFAULT_SEARCH_BACKEND,
 ) -> list[Tool]:
     """编码智能体的标准工具全集(T10-2 ~ T10-5),顺序即模型看到的工具清单顺序。
 
@@ -265,11 +266,14 @@ def build_coding_tools(
     引擎由装配层注入:本模块不 import ``mainspring_sandbox``,守住 extras
     independence 契约;不注入时 ``build_shell_tools`` 落 LocalEngine(①防误伤档)。
     后台任务三件套(T15-⑨)紧跟前台 bash:同一引擎、同一审批链,登记表独立。
+
+    ``web_backend``(T23):web_search 后端选型,闭包绑定进工具——不进模型可见
+    schema,digest 不受影响;默认 bing(大陆直连可达),yaml ``agent.web`` 段可改。
     """
     return [
         *build_file_tools(policy),
         *build_search_tools(policy),
-        *build_web_tools(),
+        *build_web_tools(backend=web_backend),
         *build_shell_tools(policy, engine=engine, command_policy=command_policy),
         *build_background_tools(policy, engine=engine, command_policy=command_policy),
         *build_todo_tools(),

@@ -20,12 +20,20 @@
   执行管道按 RetryPolicy 指数退避重试(默认 3 次);永久故障(4xx、SSRF 拒绝、
   参数非法)仍抛 ValueError,由 core 收口成 ``is_error=True`` 的 ToolResult,
   不向 run 抛异常,也不浪费重试。
+- **快速失败(T23)**:被墙 / 不可达端点的故障形态是 connect 阶段挂起(实测
+  DDG 在大陆网络 10s 内无响应)——urlopen 之前先做 TCP 连通探测(5s 上限,
+  逐解析地址尝试),连不上直接判永久故障回填「请勿重试」的行动指引,不让
+  模型在 15s x 3 次的重试循环里干等近一分钟。读超时 / 5xx 仍是瞬时故障照旧重试。
+- **搜索后端可配置(T23)**:端点与解析函数成对注册(``_SEARCH_BACKENDS`` /
+  ``_SEARCH_PARSERS``),yaml ``agent.web.search_backend`` 选型;默认 bing
+  (大陆直连可达),海外部署可切回 duckduckgo。换引擎只动本文件,不牵动依赖树。
 
 用法示例::
 
     from mainspring_coding_tools.web import build_web_tools
 
-    agent = Agent(..., tools=[*build_web_tools()])
+    agent = Agent(..., tools=[*build_web_tools()])          # 默认 bing
+    agent = Agent(..., tools=[*build_web_tools("duckduckgo")])
 """
 
 from __future__ import annotations
@@ -47,6 +55,7 @@ from .payload import base_payload
 
 __all__ = [
     "DEFAULT_FETCH_MAX_CHARS",
+    "DEFAULT_SEARCH_BACKEND",
     "DEFAULT_SEARCH_RESULTS",
     "build_web_tools",
     "web_fetch_payload",
@@ -55,15 +64,21 @@ __all__ = [
 
 DEFAULT_SEARCH_RESULTS = 6
 DEFAULT_FETCH_MAX_CHARS = 20_000
+DEFAULT_SEARCH_BACKEND = "bing"
 _FETCH_TIMEOUT_S = 15.0
 _FETCH_MAX_BYTES = 4 * 1024 * 1024  # 响应体硬顶:防超大响应吃满内存
+_CONNECT_TIMEOUT_S = 5.0  # TCP 连通探测上限(T23):被墙端点 connect 挂起,5s 判死快速失败
 _USER_AGENT = "mainspring-agent/0.1 (web-tools)"
 
 # 瞬时 HTTP 状态(⑪):值得按 RetryPolicy 退避重试;其余 4xx 是永久故障,不重试
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 
-# DuckDuckGo HTML 版端点:无 key、返回稳定的服务端渲染结果页(⑥ 选型依据)
-_SEARCH_ENDPOINT = "https://html.duckduckgo.com/html/"
+# 搜索后端注册表(T23):端点与解析函数成对声明;默认 bing(大陆直连可达,
+# DDG 被墙时 web_search 100% 失败)。换引擎 = 加一对注册项,不动请求与装配。
+_SEARCH_BACKENDS: dict[str, str] = {
+    "bing": "https://www.bing.com/search",
+    "duckduckgo": "https://html.duckduckgo.com/html/",
+}
 
 # 块级标签 → 换行;剥离区 → 内容整个丢弃
 _BLOCK_TAGS = frozenset(
@@ -130,7 +145,8 @@ class _TextExtractor(HTMLParser):
 
 
 def _assert_public_http(url: str) -> None:
-    """SSRF 防线:scheme 限 http/https,主机解析出的所有 IP 必须公网(见模块 docstring)。"""
+    """SSRF 防线 + 连通探测:scheme 限 http/https,解析出的所有 IP 必须公网,
+    再做 TCP 连通探测(见模块 docstring 快速失败一节)。"""
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme not in {"http", "https"}:
         raise ValueError(f"仅支持 http/https URL,收到:{url!r}")
@@ -141,8 +157,10 @@ def _assert_public_http(url: str) -> None:
         infos = socket.getaddrinfo(hostname, None)
     except socket.gaierror as exc:
         raise ValueError(f"主机名解析失败:{hostname}") from exc
+    addresses: list[str] = []
     for info in infos:
         address = ipaddress.ip_address(info[4][0])
+        addresses.append(str(address))
         if (
             address.is_private
             or address.is_loopback
@@ -151,6 +169,28 @@ def _assert_public_http(url: str) -> None:
             or address.is_multicast
         ):
             raise ValueError(f"拒绝访问非公网地址:{hostname} → {address}")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    _probe_connect(hostname, port, addresses)
+
+
+def _probe_connect(hostname: str, port: int, addresses: list[str]) -> None:
+    """TCP 连通探测(T23 快速失败):urlopen 之前先连一次,逐解析地址尝试。
+
+    被墙 / 不可达端点的故障形态是 connect 阶段挂起(DNS 污染返回假 IP 后
+    TCP 无响应),读超时重试救不了——5s 内任一地址连不上即判永久故障,错误
+    文本带「请勿重试」的行动指引,让模型直接告知用户而不是空转重试循环。
+    连接成功即关闭(探测不作传输),真实请求仍由 urlopen 自己建连。
+    """
+    for target in addresses:
+        try:
+            with socket.create_connection((target, port), timeout=_CONNECT_TIMEOUT_S):
+                return
+        except OSError:
+            continue
+    raise ValueError(
+        f"端点连接不可达({hostname}:{port},connect 在 {_CONNECT_TIMEOUT_S}s 内未成功,"
+        "可能被墙或网络受限):属永久故障,请勿重试本工具,直接向用户说明无法联网访问"
+    )
 
 
 def _strip_tags(fragment: str) -> str:
@@ -198,17 +238,72 @@ def _parse_ddg(page: str) -> list[dict[str, str]]:
     return results
 
 
-def web_search_payload(*, query: str, max_results: int = DEFAULT_SEARCH_RESULTS) -> dict[str, Any]:
-    """web_search 的纯逻辑:查询 DDG HTML 端点,产出结构化结果(便于直接做快照测试)。"""
+# Bing 结果块:主结果区 li.b_algo 内,h2>a 是标题链接(含 <strong> 分词),摘要
+# 在 b_caption>p。先切块再解析——页面其他区域的 h2>a(侧栏推荐)不混入。
+_BING_RESULT_RE = re.compile(
+    r'<h2[^>]*><a[^>]+href="(?P<href>[^"]+)"[^>]*>(?P<title>.*?)</a>', re.DOTALL
+)
+_BING_SNIPPET_RE = re.compile(r'class="b_caption"[^>]*>\s*<p[^>]*>(?P<snippet>.*?)</p>', re.DOTALL)
+_BING_BLOCK_RE = re.compile(r'<li class="b_algo".*?</li>', re.DOTALL)
+
+
+def _parse_bing(page: str) -> list[dict[str, str]]:
+    """Bing HTML 结果页 → 结构化列表;端点改版时只改这里(与请求解耦,便于 mock)。"""
+    results: list[dict[str, str]] = []
+    for block in _BING_BLOCK_RE.finditer(page):
+        anchor = _BING_RESULT_RE.search(block.group(0))
+        if anchor is None:
+            continue
+        title = _strip_tags(anchor.group("title"))
+        if not title:
+            continue
+        snippet = _BING_SNIPPET_RE.search(block.group(0))
+        results.append(
+            {
+                "title": title,
+                "url": _result_url(anchor.group("href")),
+                "snippet": _strip_tags(snippet.group("snippet")) if snippet else "",
+            }
+        )
+    return results
+
+
+_SEARCH_PARSERS: dict[str, Any] = {
+    "bing": _parse_bing,
+    "duckduckgo": _parse_ddg,
+}
+
+
+def web_search_payload(
+    *,
+    query: str,
+    max_results: int = DEFAULT_SEARCH_RESULTS,
+    backend: str = DEFAULT_SEARCH_BACKEND,
+) -> dict[str, Any]:
+    """web_search 的纯逻辑:查询选定后端的 HTML 端点,产出结构化结果(便于直接做快照测试)。
+
+    backend(T23):bing(默认,大陆直连可达)/ duckduckgo;请求形态随端点差异
+    分支(DDG 用 POST 表单,Bing 用 GET query),解析函数按注册表分派。
+    """
     if max_results < 1:
         raise ValueError(f"max_results 必须为正,收到 {max_results}")
-    request = urllib.request.Request(
-        _SEARCH_ENDPOINT,
-        data=urllib.parse.urlencode({"q": query}).encode("utf-8"),
-        headers={"User-Agent": _USER_AGENT},
-    )
+    endpoint = _SEARCH_BACKENDS.get(backend)
+    if endpoint is None:
+        raise ValueError(f"未知搜索后端:{backend!r};可选:{', '.join(_SEARCH_BACKENDS)}")
+    _assert_public_http(endpoint)  # 校验 + 连通探测:被墙端点在此快速失败,不进重试
+    if backend == "duckduckgo":
+        request = urllib.request.Request(
+            endpoint,
+            data=urllib.parse.urlencode({"q": query}).encode("utf-8"),
+            headers={"User-Agent": _USER_AGENT},
+        )
+    else:
+        request = urllib.request.Request(
+            f"{endpoint}?{urllib.parse.urlencode({'q': query, 'count': '10'})}",
+            headers={"User-Agent": _USER_AGENT, "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"},
+        )
     page = _urlopen_text(request)
-    results = _parse_ddg(page)[:max_results]
+    results = _SEARCH_PARSERS[backend](page)[:max_results]
     return base_payload("web_search", query=query, count=len(results), results=results)
 
 
@@ -300,14 +395,18 @@ def _urlopen_full(request: urllib.request.Request) -> tuple[str, str, str]:
     return final_url, content_type, raw.decode(charset, errors="replace")
 
 
-def build_web_tools() -> list[Tool]:
+def build_web_tools(backend: str = DEFAULT_SEARCH_BACKEND) -> list[Tool]:
     """web 工具(T15-⑥):web_search / web_fetch。工厂内闭包 + 显式注解还原
     (与 files.py 同款解法:``from __future__ import annotations`` 下闭包拿到
-    的是字符串注解,@tool 生成不了 schema)。"""
+    的是字符串注解,@tool 生成不了 schema)。
+
+    ``backend``(T23):搜索后端由宿主装配决定,闭包绑定后不进模型可见的
+    参数 schema——schema 变动会牵动 core 的 tools_digest 回放指纹。
+    """
 
     def web_search(query: str, max_results: int = DEFAULT_SEARCH_RESULTS) -> dict[str, Any]:
         """搜索公网网页,返回 title / url / snippet 列表。"""
-        return web_search_payload(query=query, max_results=max_results)
+        return web_search_payload(query=query, max_results=max_results, backend=backend)
 
     def web_fetch(url: str, max_chars: int = DEFAULT_FETCH_MAX_CHARS) -> dict[str, Any]:
         """抓取公网网页正文(纯文本,已剥 script/style),超长按 max_chars 截断。"""

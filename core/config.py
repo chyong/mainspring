@@ -20,7 +20,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
 from pydantic import (
     BaseModel,
@@ -70,6 +70,7 @@ __all__ = [
     "SessionBackend",
     "SessionConfig",
     "TracingConfig",
+    "WebSection",
     "build_agent",
     "build_model",
     "build_run_config",
@@ -189,6 +190,19 @@ class ContextSection(BaseModel):
         )
 
 
+class WebSection(BaseModel):
+    """web 工具段(T23):搜索后端选型。
+
+    大陆网络 DDG 被墙(connect 挂起,原默认端点 100% 失败),默认 bing 直连
+    可达;海外部署可切回 duckduckgo。工具参数 schema 不随之变化——后端在
+    装配层闭包绑定,core 的 tools_digest 回放指纹不受影响。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    search_backend: Literal["bing", "duckduckgo"] = "bing"
+
+
 class AgentConfig(BaseModel):
     """Agent 中可配置的声明部分;工具 / system_sources 是运行时对象,由代码注入。"""
 
@@ -199,6 +213,7 @@ class AgentConfig(BaseModel):
     max_turns: int = 20
     allowed_tools: list[str] | None = None  # T2-2 白名单(精确名 + 通配符);None = 不启用
     context: ContextSection | None = None  # T3-7 上下文压缩;None = 不压缩
+    web: WebSection = WebSection()  # T23 搜索后端选型;缺省段 = 默认 bing
 
 
 class RunSection(BaseModel):

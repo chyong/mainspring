@@ -266,6 +266,22 @@ def test_context_section_is_off_by_default() -> None:
     assert build_agent(load_config(MINIMAL, env={})).context_policy is None
 
 
+def test_web_section_defaults_to_bing_and_validates_backend() -> None:
+    """T23:web 段缺省 = bing(大陆 DDG 被墙);未知后端 yaml 层即拒。"""
+    from mainspring.config import WebSection
+
+    config = load_config(MINIMAL, env={})
+    assert config.agent.web.search_backend == "bing"
+
+    explicit = load_config(MINIMAL + "  web:\n    search_backend: duckduckgo\n", env={})
+    assert explicit.agent.web.search_backend == "duckduckgo"
+
+    with pytest.raises(Exception, match="search_backend"):
+        load_config(MINIMAL + "  web:\n    search_backend: baidu\n", env={})
+
+    assert WebSection().search_backend == "bing"  # 直接构造同样默认 bing
+
+
 def test_unknown_provider_is_rejected() -> None:
     config = load_config("model:\n  provider: unknown-vendor\n  model: x\n", env={})
 
