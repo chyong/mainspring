@@ -122,6 +122,8 @@ function CardBody({ name, payload }: { name: string; payload: ToolPayload }) {
       return <DiffCardBody payload={payload} />;
     case "web_search":
       return <SearchCardBody payload={payload} />;
+    case "web_fetch":
+      return <FetchCardBody payload={payload} />;
     default:
       // 未知工具:统一回退到 text 投影(协议新增工具时前端不至于裸奔)
       return (
@@ -198,6 +200,26 @@ function SearchCardBody({ payload }: { payload: ToolPayload }) {
       {note ? (
         <div className="mt-2 rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-800">{note}</div>
       ) : null}
+      <TruncatedHint payload={payload} />
+    </div>
+  );
+}
+
+/** web_fetch 结果(T24 分段读):分段区间头 + 正文;truncated 与续读句柄可视化。 */
+function FetchCardBody({ payload }: { payload: ToolPayload }) {
+  const segmented =
+    payload.start_chars !== undefined && payload.total_chars !== undefined;
+  return (
+    <div className="tool-table">
+      {segmented ? (
+        <div className="tool-table-head mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          第 {String(payload.start_chars)} ~ {String(payload.end_chars)} 字符 / 共{" "}
+          {String(payload.total_chars)} 字符
+        </div>
+      ) : null}
+      <pre className="tool-plain scroll-slim overflow-auto rounded-lg border bg-card p-3 font-code text-xs whitespace-pre-wrap break-all">
+        {String(payload.text ?? "")}
+      </pre>
       <TruncatedHint payload={payload} />
     </div>
   );

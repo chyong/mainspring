@@ -341,10 +341,25 @@ def _search_request(backend: str, endpoint: str, query: str) -> urllib.request.R
     )
 
 
-def web_fetch_payload(*, url: str, max_chars: int = DEFAULT_FETCH_MAX_CHARS) -> dict[str, Any]:
-    """web_fetch 的纯逻辑:抓取公网网页,剥 script/style 输出纯文本正文。"""
+def web_fetch_payload(
+    *,
+    url: str,
+    max_chars: int = DEFAULT_FETCH_MAX_CHARS,
+    start_chars: int = 1,
+) -> dict[str, Any]:
+    """web_fetch 的纯逻辑:抓取公网网页,剥 script/style 输出纯文本正文。
+
+    分段读(T24,与 read_file 闭环对齐):超长文章按字符分窗,截断时带
+    ``next_start_chars`` 续读句柄,text 末尾追加显式续读指令——模型不必自己
+    推算下一段从哪开始,也不会把「只读了前一半」当成全文下结论。参数用
+    ``start_chars=1`` 起始(首字符是 1)而非 0,与 read_file 的 start_line 口径一致。
+    """
     if max_chars < 1:
         raise ValueError(f"max_chars 必须为正,收到 {max_chars}")
+    if start_chars < 1:
+        raise ValueError(
+            f"start_chars 必须从 1 开始(首字符是 1;要从头读就传 start_chars=1),收到 {start_chars}"
+        )
     _assert_public_http(url)
     request = urllib.request.Request(
         url,
@@ -357,18 +372,32 @@ def web_fetch_payload(*, url: str, max_chars: int = DEFAULT_FETCH_MAX_CHARS) -> 
     extractor = _TextExtractor()
     extractor.feed(page)
     extractor.close()
-    text = extractor.text()
-    truncated = len(text) > max_chars
-    if truncated:
-        text = text[:max_chars]
+    full_text = extractor.text()
+    total = len(full_text)
+    start = start_chars
+    window = full_text[start - 1 : start - 1 + max_chars]
+    end = start + len(window) - 1  # 闭区间:本段最后一个字符的序号
+    truncated = end < total  # 还有剩余未读
+    next_start_chars = end + 1 if truncated else None
+    if next_start_chars is not None:
+        remaining = total - end
+        window += (
+            f"\n[本段只读到第 {end} 字符,共 {total} 字符,还有 {remaining} 字符未读。"
+            f'必须继续调用 web_fetch(url="{url}", start_chars={next_start_chars}) '
+            f"读完剩余内容;全文读完之前不要下结论。]"
+        )
     return base_payload(
         "web_fetch",
         url=url,
         final_url=final_url,
         content_type=content_type,
         title=extractor.title,
+        start_chars=start,
+        end_chars=end,
+        total_chars=total,
         truncated=truncated,
-        text=text,
+        next_start_chars=next_start_chars,
+        text=window,
     )
 
 
@@ -442,9 +471,11 @@ def build_web_tools(backend: str = DEFAULT_SEARCH_BACKEND) -> list[Tool]:
         """搜索公网网页,返回 title / url / snippet 列表。"""
         return web_search_payload(query=query, max_results=max_results, backend=backend)
 
-    def web_fetch(url: str, max_chars: int = DEFAULT_FETCH_MAX_CHARS) -> dict[str, Any]:
-        """抓取公网网页正文(纯文本,已剥 script/style),超长按 max_chars 截断。"""
-        return web_fetch_payload(url=url, max_chars=max_chars)
+    def web_fetch(
+        url: str, max_chars: int = DEFAULT_FETCH_MAX_CHARS, start_chars: int = 1
+    ) -> dict[str, Any]:
+        """抓取公网网页正文(纯文本,已剥 script/style);长文按 start_chars 分段读。"""
+        return web_fetch_payload(url=url, max_chars=max_chars, start_chars=start_chars)
 
     web_search.__annotations__ = {
         "query": str,
@@ -454,6 +485,7 @@ def build_web_tools(backend: str = DEFAULT_SEARCH_BACKEND) -> list[Tool]:
     web_fetch.__annotations__ = {
         "url": str,
         "max_chars": int,
+        "start_chars": int,
         "return": dict[str, Any],
     }
     return [
@@ -476,6 +508,8 @@ def build_web_tools(backend: str = DEFAULT_SEARCH_BACKEND) -> list[Tool]:
             description=(
                 "抓取公网 http(s) 网页并转成纯文本(自动剥 script/style),"
                 "返回标题、正文与截断标志;内网 / 回环地址一律拒绝。"
+                "长文会按 max_chars 分段:截断时带 next_start_chars,按提示用"
+                " start_chars 续读,全文读完之前不要下结论。"
             ),
             strict=True,
             timeout=30.0,

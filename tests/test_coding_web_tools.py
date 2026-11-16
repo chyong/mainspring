@@ -20,6 +20,7 @@ import pytest
 from mainspring.errors import ToolRetryError
 from mainspring.types import ToolCall
 from mainspring_coding_tools import (
+    DEFAULT_FETCH_MAX_CHARS,
     SafetyPolicy,
     build_coding_tools,
     build_web_tools,
@@ -273,8 +274,38 @@ def test_web_fetch_strips_script_and_extracts_title(install_urlopen, fake_dns) -
 def test_web_fetch_truncates_with_flag(install_urlopen, fake_dns) -> None:
     install_urlopen(b"<html><body>abcdefghij klmno</body></html>")
     payload = web_fetch_payload(url="https://example.com/", max_chars=5)
-    assert payload["text"] == "abcde"
+    assert payload["text"].startswith("abcde")
     assert payload["truncated"] is True
+    assert payload["start_chars"] == 1 and payload["end_chars"] == 5
+    assert payload["total_chars"] > 5
+    assert payload["next_start_chars"] == 6  # T24 续读句柄
+    assert "start_chars=6" in payload["text"]  # text 投影带显式续读指令
+
+
+def test_web_fetch_segmented_read_continues(install_urlopen, fake_dns) -> None:
+    """T24 分段读闭环:第二段从 next_start_chars 续读,读完后无截断无句柄。"""
+    install_urlopen(b"<html><body>abcdefghij klmno</body></html>")
+    # 正文 "abcdefghij klmno"(16 字符,含空格);首段 5 字符,续段读到底
+    first = web_fetch_payload(url="https://example.com/", max_chars=5)
+    assert first["text"].startswith("abcde")
+    second = web_fetch_payload(
+        url="https://example.com/", max_chars=DEFAULT_FETCH_MAX_CHARS,
+        start_chars=first["next_start_chars"],
+    )
+    assert second["start_chars"] == 6 and second["end_chars"] == second["total_chars"]
+    assert second["truncated"] is False
+    assert second["next_start_chars"] is None
+    assert "fghij klmno" in second["text"]
+
+
+def test_web_fetch_start_chars_validates(install_urlopen, fake_dns) -> None:
+    """start_chars 口径与 read_file.start_line 一致:从 1 起,非法显式报错。"""
+    install_urlopen(_PAGE.encode("utf-8"))
+    with pytest.raises(ValueError, match="start_chars"):
+        web_fetch_payload(url="https://example.com/", start_chars=0)
+    # 起始超出文末:返回空窗口不报错,模型据此自行判断(read_file 同款)
+    payload = web_fetch_payload(url="https://example.com/", start_chars=10_000)
+    assert payload["text"] == "" and payload["truncated"] is False
 
 
 @pytest.mark.parametrize(

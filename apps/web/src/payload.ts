@@ -14,6 +14,10 @@ export interface ToolPayload {
   text?: string;
   query?: string;
   results?: unknown;
+  start_chars?: number;
+  end_chars?: number;
+  total_chars?: number;
+  next_start_chars?: number;
   [key: string]: unknown;
 }
 

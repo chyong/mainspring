@@ -263,6 +263,28 @@ describe("五类工具卡片:SSR 渲染关键面", () => {
     expect(html).toContain("-1");
   });
 
+  it("web_fetch 卡片:分段区间头 + 正文 + 截断提示(T24 分段读)", () => {
+    const fetchCard: Extract<ChatItem, { kind: "tool" }> = {
+      kind: "tool",
+      id: "c-fetch",
+      name: "web_fetch",
+      args: '{"url":"https://example.com/a","start_chars":101}',
+      result:
+        "<tool_result>{\"tool\":\"web_fetch\",\"payload_version\":1," +
+        "\"url\":\"https://example.com/a\",\"title\":\"A\",\"text\":\"正文片段\"," +
+        "\"start_chars\":101,\"end_chars\":8100,\"total_chars\":30000," +
+        "\"truncated\":true,\"next_start_chars\":8101}<\/tool_result>",
+      isError: false,
+    };
+    const html = render(fetchCard);
+    expect(html).toContain("第");
+    expect(html).toContain("101");
+    expect(html).toContain("8100");
+    expect(html).toContain("30000");
+    expect(html).toContain("正文片段");
+    expect(html).toContain("已截断");
+  });
+
   it("错误卡片(isError=true)与正常卡片样式可辨", () => {
     const failed: Extract<ChatItem, { kind: "tool" }> = {
       kind: "tool",

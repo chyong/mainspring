@@ -84,13 +84,20 @@ from .safety import (
 )
 from .search import build_search_tools
 from .shell import CommandEngine, CommandPolicy, LocalEngine, build_shell_tools, run_command
-from .web import DEFAULT_SEARCH_BACKEND, build_web_tools, web_fetch_payload, web_search_payload
+from .web import (
+    DEFAULT_FETCH_MAX_CHARS,
+    DEFAULT_SEARCH_BACKEND,
+    build_web_tools,
+    web_fetch_payload,
+    web_search_payload,
+)
 
 __all__ = [
     "CODING_AGENT_NAME",
     "CODING_PERSONA",
     "COMMAND_TOOLS",
     "CONTROL_TOOLS",
+    "DEFAULT_FETCH_MAX_CHARS",
     "DEFAULT_INSTRUCTIONS",
     "DEFAULT_MAX_TURNS",
     "DEFAULT_SEARCH_BACKEND",
