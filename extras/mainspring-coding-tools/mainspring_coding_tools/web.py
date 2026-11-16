@@ -43,6 +43,7 @@ import html
 import ipaddress
 import re
 import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -295,6 +296,9 @@ def web_search_payload(
 
     backend(T23):bing(默认,大陆直连可达)/ duckduckgo;请求形态随端点差异
     分支(DDG 用 POST 表单,Bing 用 GET query),解析函数按注册表分派。
+    空结果自愈(T23c):无 cookie 请求偶发命中引擎降级窗口——返回 200 但零结果,
+    稍后重试即恢复(实测 0→5 条)。payload 层对空结果自愈重试一次,仍空则带
+    note 降级提示引导模型换措辞,不让模型把「降级空窗」误读成「真的没有结果」。
     """
     if max_results < 1:
         raise ValueError(f"max_results 必须为正,收到 {max_results}")
@@ -302,23 +306,39 @@ def web_search_payload(
     if endpoint is None:
         raise ValueError(f"未知搜索后端:{backend!r};可选:{', '.join(_SEARCH_BACKENDS)}")
     _assert_public_http(endpoint)  # 校验 + 连通探测:被墙端点在此快速失败,不进重试
+    request = _search_request(backend, endpoint, query)
+    page = _urlopen_text(request)
+    results = _SEARCH_PARSERS[backend](page)[:max_results]
+    note: str | None = None
+    if not results:
+        # 无 cookie 请求偶发命中引擎降级窗口(同 query 稍后重试即恢复,实测 0→5 条):
+        # 空「成功响应」RetryPolicy 不管(非异常),payload 层自愈一次,仍空带降级提示
+        time.sleep(1.5)
+        page = _urlopen_text(_search_request(backend, endpoint, query))
+        results = _SEARCH_PARSERS[backend](page)[:max_results]
+        if not results:
+            note = (
+                "本次搜索返回 0 条结果,可能是引擎临时降级;可换更具体的措辞重试一次,"
+                "或直接告知用户当前搜索不可用,不要原地反复空搜"
+            )
+    payload = base_payload("web_search", query=query, count=len(results), results=results)
+    if note:
+        payload["note"] = note
+    return payload
+
+
+def _search_request(backend: str, endpoint: str, query: str) -> urllib.request.Request:
+    """构造搜索请求:DDG 用 POST 表单,Bing 用 GET query(ensearch=1 规避降级)。"""
     if backend == "duckduckgo":
-        request = urllib.request.Request(
+        return urllib.request.Request(
             endpoint,
             data=urllib.parse.urlencode({"q": query}).encode("utf-8"),
             headers={"User-Agent": _USER_AGENT},
         )
-    else:
-        # ensearch=1 强制国际版结果引擎:cn.bing(www 302 落点)对无浏览器环境的
-        # 脚本请求会做「单字宽化」降级(实测完整中文 query 被宽化成首字),国际版
-        # 不降级;代价是结果链接变成 /ck/a 重定向包装,由 _result_url 还原
-        request = urllib.request.Request(
-            f"{endpoint}?{urllib.parse.urlencode({'q': query, 'count': '10', 'ensearch': '1'})}",
-            headers={"User-Agent": _USER_AGENT, "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"},
-        )
-    page = _urlopen_text(request)
-    results = _SEARCH_PARSERS[backend](page)[:max_results]
-    return base_payload("web_search", query=query, count=len(results), results=results)
+    return urllib.request.Request(
+        f"{endpoint}?{urllib.parse.urlencode({'q': query, 'count': '10', 'ensearch': '1'})}",
+        headers={"User-Agent": _USER_AGENT, "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"},
+    )
 
 
 def web_fetch_payload(*, url: str, max_chars: int = DEFAULT_FETCH_MAX_CHARS) -> dict[str, Any]:

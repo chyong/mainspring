@@ -171,6 +171,51 @@ def test_web_search_unknown_backend_rejected() -> None:
         web_search_payload(query="x", backend="baidu")
 
 
+_EMPTY_PAGE = "<html><body><input name='q' value='x'></body></html>"
+
+
+def test_web_search_empty_result_self_heals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """T23c 空结果自愈:降级空窗(200 但零结果)自动重试一次,第二次命中结果。"""
+    import time as _time
+
+    pages = [_EMPTY_PAGE.encode("utf-8"), _DDG_HTML.encode("utf-8")]
+    calls: list[Any] = []
+
+    def fake_urlopen(request: Any, timeout: float = 0.0) -> _FakeResponse:
+        calls.append(request)
+        return _FakeResponse(pages[len(calls) - 1])
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(_time, "sleep", lambda s: sleeps.append(s))  # 重试间隔不真等
+    payload = web_search_payload(query="x", backend="duckduckgo")
+    assert len(calls) == 2  # 空结果触发一次自愈重试
+    assert payload["count"] == 2
+    assert "note" not in payload
+
+
+def test_web_search_persistent_empty_carries_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    """T23c:自愈重试后仍空 → note 引导模型换措辞,而非让空窗被误读成无结果。"""
+    import time as _time
+
+    calls: list[Any] = []
+
+    def fake_urlopen(request: Any, timeout: float = 0.0) -> _FakeResponse:
+        calls.append(request)
+        return _FakeResponse(_EMPTY_PAGE.encode("utf-8"))
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr(_time, "sleep", lambda s: None)
+    payload = web_search_payload(query="x", backend="duckduckgo")
+    assert len(calls) == 2
+    assert payload["count"] == 0
+    assert "降级" in payload["note"]
+
+
 def test_probe_failure_fails_fast_without_retry(monkeypatch: pytest.MonkeyPatch) -> None:
     """T23 快速失败:connect 探测连不上 → ValueError(永久故障),urlopen 零调用。
 
