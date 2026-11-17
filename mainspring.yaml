@@ -29,13 +29,13 @@ agent:
 # providers/_openai_compat.py,原生方言为 anthropic / gemini——换厂商只改这两行。
 model:
   provider: ollama                # 本机 Ollama,零 API 成本(T0-5)
-  model: qwen3.5:9b
+  model: qwen3:14b
   # 上下文窗口声明(T22):厂商 spec 的保守默认是 8192,会把压缩触发得过早、工具结果砍到
   # 8000 字符。本机实测(Ollama 0.18.3):服务端默认 num_ctx = 模型原生 context_length,
-  # qwen3.5:9b 原生 262144,实测 80k 字符(58078 token)prompt 全量进模型无截断,故如实
-  # 声明。**换模型 / 换 Ollama 服务端必须同步实测**:声明大于服务端实际 num_ctx =
-  # 压缩不触发,而服务端会静默截断(实测保尾部、丢头部)。
-  context_window: 262144
+  # qwen3:14b 原生 40960,实测 prompt 全量进模型无截断,故按实测声明(2026-11-17 基模
+  # 一度切 qwen3.5:9b/262144 后切回)。**换模型 / 换 Ollama 服务端必须同步实测**:
+  # 声明大于服务端实际 num_ctx = 压缩不触发,而服务端会静默截断(实测保尾部、丢头部)。
+  context_window: 40960
   # base_url: ${OLLAMA_BASE_URL}  # 默认 http://127.0.0.1:11434/v1;远端 Ollama 用 ${VAR} 插值
   # api_key: ${DEEPSEEK_API_KEY}  # 切换云端厂商示例:改 provider 并解注对应变量
   settings:
