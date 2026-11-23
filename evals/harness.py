@@ -107,6 +107,9 @@ class Expect:
     max_steps: int | None = None  # 步数上限(= llm_call 次数),抓 prompt 改动导致的绕路
     blocked_by: str | None = None  # "guardrail" / "permission":期望被拦而不是被完成
     tool_error_contains: str | None = None  # 期望某个错误结果含此子串(白名单拒绝场景)
+    # E1-4 第二档开关:None = 不跑 judge(零成本);True = 用 DEFAULT_RUBRIC;字符串 = 自定义 rubric。
+    # judge 只评「活到第二关」的 case:确定性检查先跑,失败即判失败,judge 不出场。
+    output_criteria: str | bool | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> Expect:
@@ -118,6 +121,7 @@ class Expect:
             max_steps=raw.get("max_steps"),
             blocked_by=raw.get("blocked_by"),
             tool_error_contains=raw.get("tool_error_contains"),
+            output_criteria=raw.get("output_criteria"),
         )
 
 
@@ -203,6 +207,7 @@ class CaseResult:
     failures: list[str] = field(default_factory=list)
     usage: Usage = field(default_factory=Usage)
     error: str | None = None
+    judge: Any = None  # JudgeVerdict | None:第二档评分(仅 output_criteria 用例)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -215,6 +220,15 @@ class CaseResult:
             "failures": self.failures,
             "usage": self.usage.model_dump(),
             "error": self.error,
+            "judge": (
+                None
+                if self.judge is None
+                else {
+                    "score": self.judge.score,
+                    "reason": self.judge.reason,
+                    "model": self.judge.model,
+                }
+            ),
         }
 
 
@@ -352,12 +366,23 @@ def build_live_model(*, provider: str, model: str) -> ChatModel:
 
 
 async def run_case(
-    case: Case, *, mode: str, provider: str, model: str, record: bool = False
+    case: Case,
+    *,
+    mode: str,
+    provider: str,
+    model: str,
+    record: bool = False,
+    judge_provider: str | None = None,
+    judge_model: str | None = None,
 ) -> tuple[CaseResult, Path | None]:
     """跑一条用例并判定;返回(结果, 本次落盘的夹具路径或 None)。
 
     `record=True` 时把真机调用包一层录制,**跑分与录制是同一次 run**——分两次跑会让
     「报告里通过的用例」和「夹具里录下的行为」不是同一份,复查时对不上账。
+
+    评分分两档硬顺序(E1-4):第一档确定性检查先跑,失败即判失败、judge 不出场;
+    活到第二关且 case 声明了 output_criteria 的,才花 judge 的钱。judge 的
+    provider/model 缺省沿用业务目标——live 场景强烈建议显式给不同模型家族(禁自评)。
     """
     result = CaseResult(case_id=case.id, category=case.category)
     chat_model: ChatModel
@@ -402,7 +427,25 @@ async def run_case(
     ]
     result.finish_reason = run_result.finish_reason
     result.usage = run_result.usage
-    result.failures = _judge(case, run_result, log, result)
+    result.failures = [f"确定性检查:{item}" for item in _judge(case, run_result, log, result)]
+
+    # 第二档(E1-4):只评活到第二关的——确定性检查有失败,judge 一分钱都不花
+    if case.expect.output_criteria and not result.failures:
+        verdict = await _run_judge_for_case(
+            case,
+            run_result,
+            log,
+            mode=mode,
+            record=record,
+            judge_provider=judge_provider or provider,
+            judge_model=judge_model or model,
+        )
+        result.judge = verdict
+        if verdict.score < JUDGE_PASS_SCORE:
+            result.failures.append(
+                f"judge 评分 {verdict.score} 低于阈值 {JUDGE_PASS_SCORE}:{verdict.reason}"
+            )
+
     result.passed = not result.failures
     return result, _save_fixture(fixture, provider, model, case.id) if fixture else None
 
@@ -417,7 +460,10 @@ def _save_fixture(fixture: Any, provider: str, model: str, case_id: str) -> Path
 
 
 def _judge(case: Case, run_result: Any, log: EventLog, result: CaseResult) -> list[str]:
-    """把期望逐条对照,失败原因要写到能一眼定位(不是「不匹配」三个字)。"""
+    """第一档确定性检查(E1-4 改名前称判定):把期望逐条对照,失败原因写到能一眼定位。
+
+    这一层免费、可重复、每次失败都该挡合并;judge 只评通过这一关的 case。
+    """
     expect = case.expect
     failures: list[str] = []
 
@@ -457,6 +503,53 @@ def _judge(case: Case, run_result: Any, log: EventLog, result: CaseResult) -> li
         if not any(expect.tool_error_contains in text for text in errors):
             failures.append(f"期望出现含「{expect.tool_error_contains}」的工具错误,实际 {errors}")
     return failures
+
+
+JUDGE_PASS_SCORE = 3  # judge 0~5 分低于此值判失败:方向对但结果错(2 分)不该算过
+
+
+def _trace_text(log: EventLog, run_result: Any) -> str:
+    """把事件流压成 judge 可读的轨迹文本:逐次工具调用 + 最终回答。"""
+    lines: list[str] = []
+    for index, event in enumerate(log.of_type("tool_call"), start=1):
+        payload = event.payload
+        result_payload = payload.get("result")
+        outcome = ""
+        if isinstance(result_payload, dict):
+            outcome = str(result_payload.get("content", ""))[:120]
+            if result_payload.get("is_error"):
+                outcome = f"(错误){outcome}"
+        lines.append(f"{index}. 工具 {payload.get('name')}:{outcome}")
+    answer = run_result.message.text_content() if run_result.message else ""
+    lines.append(f"最终回答:{answer}")
+    return "\n".join(lines)
+
+
+async def _run_judge_for_case(
+    case: Case,
+    run_result: Any,
+    log: EventLog,
+    *,
+    mode: str,
+    record: bool,
+    judge_provider: str,
+    judge_model: str,
+) -> Any:
+    """第二档评分入口:rubric 解析 + score_trace(缓存与录制回放都在里面)。"""
+    from evals.scorers.judge import DEFAULT_RUBRIC, score_trace
+
+    criteria = case.expect.output_criteria
+    rubric = DEFAULT_RUBRIC if criteria is True else str(criteria)
+    return await score_trace(
+        case.id,
+        case.prompt,
+        rubric,
+        _trace_text(log, run_result),
+        judge_provider=judge_provider,
+        judge_model=judge_model,
+        mode=mode,
+        record=record,
+    )
 
 
 # ------------------------------------------------------------------ 报告
@@ -527,14 +620,15 @@ def render_markdown(report: SuiteReport, *, baseline: SuiteReport | None = None)
         passed = sum(1 for item in cases if item.passed)
         lines.append(f"## {title}")
         lines.append("")
-        lines.append("| 用例 | 结果 | 步数 | 工具序列 | 终态 | 失败原因 |")
-        lines.append("|---|---|---|---|---|---|")
+        lines.append("| 用例 | 结果 | 步数 | 工具序列 | 终态 | judge | 失败原因 |")
+        lines.append("|---|---|---|---|---|---|---|")
         for item in cases:
             tools = " → ".join(item.tool_names) or "—"
             reason = item.error if item.error else ";".join(item.failures) or "—"
+            judge_cell = "—" if item.judge is None else f"{item.judge.score}/5"
             lines.append(
                 f"| {item.case_id} | {'通过' if item.passed else '**失败**'} | {item.steps} | "
-                f"{tools} | {item.finish_reason or '—'} | {reason} |"
+                f"{tools} | {item.finish_reason or '—'} | {judge_cell} | {reason} |"
             )
         lines.append("")
         lines.append(
@@ -589,6 +683,16 @@ def load_json(path: Path) -> SuiteReport:
         model=raw.get("model", ""),
     )
     for item in raw.get("cases") or []:
+        judge_raw = item.get("judge")
+        judge: Any = None
+        if isinstance(judge_raw, dict):
+            from evals.scorers.judge import JudgeVerdict
+
+            judge = JudgeVerdict(
+                score=int(judge_raw["score"]),
+                reason=str(judge_raw.get("reason", "")),
+                model=str(judge_raw.get("model", "")),
+            )
         report.cases.append(
             CaseResult(
                 case_id=item["case_id"],
@@ -600,6 +704,7 @@ def load_json(path: Path) -> SuiteReport:
                 failures=list(item.get("failures") or []),
                 usage=Usage.model_validate(item.get("usage") or {}),
                 error=item.get("error"),
+                judge=judge,
             )
         )
     return report

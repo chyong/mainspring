@@ -60,6 +60,11 @@ def main() -> int:
     parser.add_argument("--json", dest="json_path", help="把结果快照写到文件(供 --baseline)")
     parser.add_argument("--baseline", help="读一份旧快照并输出对比")
     parser.add_argument("--record", action="store_true", help="真机跑并录制夹具(仅功能集)")
+    parser.add_argument(
+        "--judge-provider",
+        help="judge 模型厂商(E1:禁自评——live 场景强烈建议与 --provider 不同家族)",
+    )
+    parser.add_argument("--judge-model", help="judge 模型标识;缺省沿用业务目标模型")
     args = parser.parse_args()
 
     if args.record and args.mode != "live":
@@ -83,6 +88,8 @@ def main() -> int:
                     provider=args.provider,
                     model=args.model,
                     record=args.record,
+                    judge_provider=args.judge_provider,
+                    judge_model=args.judge_model,
                 )
             )
         except FileNotFoundError as exc:  # 缺夹具是环境没就绪:报错即停,不继续跑出半份报告

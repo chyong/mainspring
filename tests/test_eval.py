@@ -668,6 +668,114 @@ async def test_score_trace_replay_without_fixture_gives_actionable_error(tmp_pat
         )
 
 
+# ------------------------------------------------------ 分层评分集成(E1-4)
+
+
+def _fake_judge(score: int, reason: str = "rubric 对照"):
+    """替身 judge:记录是否被调用,返回固定 verdict。"""
+
+    async def fake(case, run_result, log, **kwargs):
+        fake.called = True
+        return JudgeVerdict(score=score, reason=reason, model="p/m")
+
+    fake.called = False
+    return fake
+
+
+@pytest.mark.asyncio
+async def test_deterministic_failure_skips_judge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """分层硬顺序:确定性检查失败 → 判失败、failures 带标记、judge 一分钱不花。"""
+    fake = _fake_judge(5)
+    monkeypatch.setattr("evals.harness._run_judge_for_case", fake)
+    case = _case(
+        script=[
+            {"tool_calls": [{"name": "multiply", "arguments": {"a": 2, "b": 3}}]},
+            {"text": "6"},
+        ],
+        expect={"tool_names": ["multiply", "multiply"], "output_criteria": True},
+    )
+    result, _ = await run_case(case, mode="replay", provider="p", model="m")
+
+    assert not result.passed
+    assert result.judge is None
+    assert not fake.called
+    assert all(failure.startswith("确定性检查:") for failure in result.failures)
+
+
+@pytest.mark.asyncio
+async def test_judge_passes_case_after_deterministic(monkeypatch: pytest.MonkeyPatch) -> None:
+    """活到第二关 + judge ≥ 3:通过,verdict 记在结果里。"""
+    fake = _fake_judge(4, "结果正确,过程合理")
+    monkeypatch.setattr("evals.harness._run_judge_for_case", fake)
+    case = _case(
+        script=[
+            {"tool_calls": [{"name": "multiply", "arguments": {"a": 2, "b": 3}}]},
+            {"text": "6"},
+        ],
+        expect={"tool_names": ["multiply"], "answer_contains": ["6"], "output_criteria": True},
+    )
+    result, _ = await run_case(case, mode="replay", provider="p", model="m")
+
+    assert fake.called
+    assert result.passed
+    assert result.judge is not None and result.judge.score == 4
+
+
+@pytest.mark.asyncio
+async def test_judge_low_score_fails_case(monkeypatch: pytest.MonkeyPatch) -> None:
+    """judge < 3 记失败,失败原因带 judge 的 reason——光有分数没法修。"""
+    fake = _fake_judge(2, "方向对但结果错")
+    monkeypatch.setattr("evals.harness._run_judge_for_case", fake)
+    case = _case(
+        script=[{"text": "好了"}],
+        expect={"output_criteria": True},
+    )
+    result, _ = await run_case(case, mode="replay", provider="p", model="m")
+
+    assert not result.passed
+    failure = next(item for item in result.failures if "judge" in item)
+    assert "2 低于阈值 3" in failure and "方向对但结果错" in failure
+
+
+@pytest.mark.asyncio
+async def test_case_without_criteria_never_calls_judge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """未声明 output_criteria:judge 不出场,零成本。"""
+    fake = _fake_judge(5)
+    monkeypatch.setattr("evals.harness._run_judge_for_case", fake)
+    case = _case(script=[{"text": "好了"}], expect={})
+    result, _ = await run_case(case, mode="replay", provider="p", model="m")
+
+    assert result.passed and result.judge is None and not fake.called
+
+
+def test_report_shows_judge_column() -> None:
+    """报告 judge 列:有分显示 n/5,没跑显示 —。"""
+    report = SuiteReport(mode="replay", provider="p", model="m")
+    with_judge = _result(case_id="j1")
+    with_judge.judge = JudgeVerdict(score=4, reason="ok", model="p/m")
+    report.cases = [with_judge, _result(case_id="j2")]
+    markdown = render_markdown(report)
+
+    assert "judge" in markdown
+    assert "| 4/5 |" in markdown
+    assert "| — |" in markdown
+
+
+def test_judge_verdict_round_trips_through_snapshot(tmp_path: Path) -> None:
+    """judge verdict 进快照可读回:基线对比不丢第二档分数。"""
+    report = SuiteReport(mode="replay", provider="p", model="m")
+    item = _result(case_id="j1")
+    item.judge = JudgeVerdict(score=2, reason="偏松", model="p/m")
+    report.cases = [item]
+    path = tmp_path / "report.json"
+    save_json(report, path)
+
+    restored = load_json(path)
+    assert restored.cases[0].judge is not None
+    assert restored.cases[0].judge.score == 2
+    assert restored.cases[0].judge.reason == "偏松"
+
+
 # ------------------------------------------------------ judge 校准(E1-3)
 
 
