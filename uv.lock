@@ -11,6 +11,7 @@ resolution-markers = [
 members = [
     "mainspring",
     "mainspring-coding-tools",
+    "mainspring-eval-online",
     "mainspring-mcp",
     "mainspring-memory",
     "mainspring-otel",
@@ -1062,6 +1063,7 @@ config = [
 dev = [
     { name = "import-linter" },
     { name = "mainspring-coding-tools" },
+    { name = "mainspring-eval-online" },
     { name = "mainspring-mcp" },
     { name = "mainspring-memory", extra = ["postgres"] },
     { name = "mainspring-otel" },
@@ -1096,6 +1098,7 @@ provides-extras = ["config"]
 dev = [
     { name = "import-linter", specifier = ">=2.0" },
     { name = "mainspring-coding-tools", editable = "extras/mainspring-coding-tools" },
+    { name = "mainspring-eval-online", editable = "extras/mainspring-eval-online" },
     { name = "mainspring-mcp", editable = "extras/mainspring-mcp" },
     { name = "mainspring-memory", extras = ["postgres"], editable = "extras/mainspring-memory" },
     { name = "mainspring-otel", editable = "extras/mainspring-otel" },
@@ -1122,6 +1125,17 @@ docs = [
 name = "mainspring-coding-tools"
 version = "0.1.0"
 source = { editable = "extras/mainspring-coding-tools" }
+dependencies = [
+    { name = "mainspring" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "mainspring", editable = "." }]
+
+[[package]]
+name = "mainspring-eval-online"
+version = "0.1.0"
+source = { editable = "extras/mainspring-eval-online" }
 dependencies = [
     { name = "mainspring" },
 ]

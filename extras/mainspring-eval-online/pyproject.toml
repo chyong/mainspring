@@ -1,0 +1,20 @@
+[project]
+name = "mainspring-eval-online"
+version = "0.1.0"
+description = "mainspring 外挂:线上评估闭环(E3)——逐轮安全分类器 + 抽样评分 + 失败反哺"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "mainspring",
+]
+
+[tool.uv.sources]
+mainspring = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<2"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "mainspring_eval_online"
+module-root = ""

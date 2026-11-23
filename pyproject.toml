@@ -39,6 +39,8 @@ dev = [
     "mainspring-memory[postgres]",
     "mainspring-sandbox",
     "mainspring-coding-tools",
+    # 线上评估闭环外挂(E3):逐轮分类器 + 抽样评分 + 反哺
+    "mainspring-eval-online",
     # 应用层(M10):workspace 成员,随裸 uv sync 装齐,但发布流不构建它
     "mainspring-server",
 ]
@@ -61,6 +63,7 @@ mainspring-otel = { workspace = true }
 mainspring-memory = { workspace = true }
 mainspring-sandbox = { workspace = true }
 mainspring-coding-tools = { workspace = true }
+mainspring-eval-online = { workspace = true }
 mainspring-server = { workspace = true }
 
 [build-system]
@@ -172,6 +175,7 @@ root_packages = [
     "mainspring_memory",
     "mainspring_sandbox",
     "mainspring_coding_tools",
+    "mainspring_eval_online",
     "mainspring_server",
 ]
 
@@ -189,6 +193,7 @@ forbidden_modules = [
     "mainspring_memory",
     "mainspring_sandbox",
     "mainspring_coding_tools",
+    "mainspring_eval_online",
 ]
 
 [[tool.importlinter.contracts]]
@@ -204,6 +209,7 @@ modules = [
     "mainspring_memory",
     "mainspring_sandbox",
     "mainspring_coding_tools",
+    "mainspring_eval_online",
 ]
 
 [[tool.importlinter.contracts]]
@@ -240,6 +246,7 @@ source_modules = [
     "mainspring_memory",
     "mainspring_sandbox",
     "mainspring_coding_tools",
+    "mainspring_eval_online",
 ]
 forbidden_modules = ["mainspring_server"]
 # 目录一致性由 tests/test_memory_backends.py 的守卫按 extras/* 与 apps/* 自动枚举盯住
