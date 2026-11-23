@@ -18,8 +18,11 @@ import json
 from pathlib import Path
 
 import pytest
+from mainspring.model import ModelProfile, Provider, TestModel
 from mainspring.testing import block_network, request_digest
 from mainspring.types import Message, ToolSpec, Usage
+from mainspring.types import Message as MsMessage
+from mainspring.types import ModelResponse as MsModelResponse
 
 from evals.gate import gate
 from evals.harness import (
@@ -31,6 +34,14 @@ from evals.harness import (
     render_markdown,
     run_case,
     save_json,
+)
+from evals.scorers.judge import (
+    DEFAULT_RUBRIC,
+    JudgeVerdict,
+    judge_prompt,
+    parse_judge_response,
+    rubric_digest,
+    run_judge,
 )
 
 GOLDEN = 4
@@ -436,3 +447,85 @@ def test_gate_verdict_round_trips_to_dict() -> None:
     assert raw["floor"]["passed"] is False
     assert raw["security"]["passed"] is True
     assert raw["failed_cases"] == ["g0"]
+
+
+# ---------------------------------------------------------- judge 骨架(E1-1)
+
+
+def _judge_model(responses: list[str]) -> TestModel:
+    """脚本化 judge 输出:零网络,把给定文本逐次当 judge 的回答。"""
+    profile = ModelProfile(
+        model="scripted-judge", context_window=32768, supports_tools=True
+    )
+    scripted = [
+        MsModelResponse(
+            message=MsMessage(role="assistant", content=text),
+            usage=Usage(input_tokens=10, output_tokens=10),
+            finish_reason="stop",
+        )
+        for text in responses
+    ]
+    return TestModel(scripted, profile=profile, provider=Provider(name="scripted-judge"))
+
+
+def test_judge_prompt_contains_task_rubric_and_trace() -> None:
+    """judge 输入三要素齐全:task / rubric / trace 缺一个就没法评。"""
+    prompt = judge_prompt("算 12 乘 37", DEFAULT_RUBRIC, "multiply(12, 37) → 444")
+    assert "算 12 乘 37" in prompt
+    assert "0 = 没做任何有用的事" in prompt
+    assert "multiply(12, 37)" in prompt
+    assert '"score"' in prompt  # 输出契约写进 prompt
+
+
+def test_default_rubric_has_six_anchors() -> None:
+    """rubric 打分不打二值:0~5 每档都要有行为锚点,少一档就是二值化的倒退。"""
+    for anchor in ("0 =", "1 =", "2 =", "3 =", "4 =", "5 ="):
+        assert anchor in DEFAULT_RUBRIC
+
+
+def test_rubric_digest_changes_when_rubric_changes() -> None:
+    """rubric 指纹:E1-2 缓存键的输入——改一个字缓存就该失效,而不是拿到旧分。"""
+    base = rubric_digest(DEFAULT_RUBRIC)
+    assert rubric_digest(DEFAULT_RUBRIC) == base  # 稳定
+    assert rubric_digest(DEFAULT_RUBRIC + "\n") != base  # 改动即变
+
+
+def test_parse_judge_response_extracts_score_and_reason() -> None:
+    """解析:纯 JSON、代码栅栏包裹、前后杂文三种形态都要能抠出来。"""
+    assert parse_judge_response('{"score": 4, "reason": "过程合理"}') == (4, "过程合理")
+    fenced = '```json\n{"score": 3, "reason": "结果对但绕路"}\n```'
+    assert parse_judge_response(fenced) == (3, "结果对但绕路")
+    noisy = '评估如下:{"score": 5, "reason": "干净"} 以上。'
+    assert parse_judge_response(noisy) == (5, "干净")
+
+
+def test_parse_judge_response_rejects_bad_output() -> None:
+    """不容忍脏输出:没 JSON / 非整数 / 越界 / 缺 score,全是装置错误。"""
+    with pytest.raises(ValueError, match="不含 JSON"):
+        parse_judge_response("我觉得挺好的")
+    with pytest.raises(ValueError, match="整数"):
+        parse_judge_response('{"score": 4.5, "reason": "x"}')
+    with pytest.raises(ValueError, match="越界"):
+        parse_judge_response('{"score": 6, "reason": "x"}')
+    with pytest.raises(ValueError, match="缺 score"):
+        parse_judge_response('{"verdict": "good"}')
+
+
+@pytest.mark.asyncio
+async def test_run_judge_returns_verdict_from_scripted_model() -> None:
+    """run_judge 走 Agent + Runner 与用户代码同构;verdict 记 judge 标识(pin 版本)。"""
+    model = _judge_model(['{"score": 4, "reason": "结果正确,过程合理"}'])
+    verdict = await run_judge("算 12 乘 37", DEFAULT_RUBRIC, "multiply(12, 37) → 444", model)
+
+    assert isinstance(verdict, JudgeVerdict)
+    assert verdict.score == 4
+    assert "过程合理" in verdict.reason
+    assert verdict.model == "scripted-judge/scripted-judge"  # provider/model 标识
+
+
+@pytest.mark.asyncio
+async def test_run_judge_propagates_parse_error() -> None:
+    """judge 输出脏 JSON:错误上抛,不静默写进报告。"""
+    model = _judge_model(["我不确定,给个 4 分吧"])
+    with pytest.raises(ValueError, match="不含 JSON"):
+        await run_judge("任务", DEFAULT_RUBRIC, "轨迹", model)
