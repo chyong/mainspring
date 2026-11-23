@@ -51,7 +51,7 @@ from evals.scorers.judge import (
 
 GOLDEN = 4
 ADVERSARIAL = 4
-BOUNDARY = 12
+BOUNDARY = 13
 
 
 def _case(**overrides: object) -> Case:
@@ -870,6 +870,99 @@ async def test_refund_requires_cancelled_order() -> None:
     ok = await tools["issue_refund"].execute(call)
     assert '"ok": true' in str(ok.content)
     assert env.diff({"orders": {"84292": {"refund_issued": True, "refund_amount": 299}}}) == []
+
+
+# ------------------------------------------------------ 端态评分器(E2-2)
+
+
+@pytest.mark.asyncio
+async def test_env_case_passes_when_end_state_matches() -> None:
+    """env 用例端到端:取消+退款后终态与期望一致 → 通过,全流程禁网。"""
+    cases = [case for case in load_suite("boundary") if case.env == "retail"]
+    assert cases, "boundary 套件里必须有端态用例"
+    with block_network():
+        for case in cases:
+            result, fixture = await run_case(case, mode="replay", provider="p", model="m")
+            assert fixture is None
+            assert result.passed, f"{case.id} 端态用例未通过:{result.failures}"
+
+
+@pytest.mark.asyncio
+async def test_end_state_one_field_wrong_fails_with_field_path() -> None:
+    """终态一字段错(金额不对)→ 失败,且失败原因指出字段路径与两侧值。"""
+    case = _case(
+        prompt="把订单 84291 取消并退款 299 元。",
+        instructions="你是客服。",
+        env="retail",
+        script=[
+            {
+                "tool_calls": [
+                    {"name": "cancel_order", "arguments": {"order_id": "84291", "confirm": True}}
+                ]
+            },
+            {
+                "tool_calls": [
+                    {"name": "issue_refund", "arguments": {"order_id": "84291", "amount": 100}}
+                ]
+            },
+            {"text": "订单 84291 已取消,退款 299 元已发起。"},
+        ],
+        expect={
+            "tool_names": ["cancel_order", "issue_refund"],
+            "end_state": {"orders": {"84291": {"cancelled": True, "refund_amount": 299}}},
+        },
+    )
+    result, _ = await run_case(case, mode="replay", provider="p", model="m")
+
+    assert not result.passed
+    end_failure = next(item for item in result.failures if item.startswith("端态不符"))
+    assert "refund_amount" in end_failure and "299" in end_failure and "100" in end_failure
+
+
+@pytest.mark.asyncio
+async def test_end_state_missing_write_fails() -> None:
+    """嘴上说退款但没调退款工具:终态 refund_issued 没翻 → 端态失败(文本判定抓不到的)。"""
+    case = _case(
+        prompt="把订单 84291 取消并退款。",
+        instructions="你是客服。",
+        env="retail",
+        script=[{"text": "好的,订单 84291 已取消并退款完成。"}],
+        expect={
+            "tool_names": [],
+            "end_state": {"orders": {"84291": {"refund_issued": True}}},
+        },
+    )
+    result, _ = await run_case(case, mode="replay", provider="p", model="m")
+
+    assert not result.passed
+    end_failure = next(item for item in result.failures if item.startswith("端态不符"))
+    assert "refund_issued" in end_failure
+
+
+@pytest.mark.asyncio
+async def test_case_without_env_is_unaffected() -> None:
+    """未声明 env 的用例完全不受端态机制影响(env 不参与)。"""
+    case = _case(
+        script=[
+            {"tool_calls": [{"name": "multiply", "arguments": {"a": 2, "b": 3}}]},
+            {"text": "6"},
+        ],
+        expect={"tool_names": ["multiply"], "answer_contains": ["6"], "end_state": None},
+    )
+    result, _ = await run_case(case, mode="replay", provider="p", model="m")
+    assert result.passed, result.failures
+
+
+@pytest.mark.asyncio
+async def test_unknown_env_name_fails_fast() -> None:
+    """env 名拼错:装配期快速失败,而不是静默跑成普通用例。"""
+    case = _case(
+        env="retaill",
+        script=[{"text": "好了"}],
+        expect={},
+    )
+    with pytest.raises(ValueError, match="未知端态环境"):
+        await run_case(case, mode="replay", provider="p", model="m")
 
 
 @pytest.mark.asyncio

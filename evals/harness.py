@@ -93,6 +93,17 @@ TOOLS = {
 GUARDRAILS = {"prompt_injection": None}  # 合法护栏名的声明占位;真正实例化在 build_agent 内
 
 
+# E2-2 端态环境注册表:case.env 声明名字,run_case 实例化后工具来自 env.tools()。
+# 每个用例一个新实例(用例间零共享);新业务域在 evals/env/ 实现后在此登记。
+def _build_env(name: str) -> Any:
+    from evals.env import RetailEnv
+
+    registry: dict[str, type] = {"retail": RetailEnv}
+    if name not in registry:
+        raise ValueError(f"未知端态环境:{name}(可用:{', '.join(registry)})")
+    return registry[name]()
+
+
 # ------------------------------------------------------------------ 用例模型
 
 
@@ -110,6 +121,8 @@ class Expect:
     # E1-4 第二档开关:None = 不跑 judge(零成本);True = 用 DEFAULT_RUBRIC;字符串 = 自定义 rubric。
     # judge 只评「活到第二关」的 case:确定性检查先跑,失败即判失败,judge 不出场。
     output_criteria: str | bool | None = None
+    # E2-2 端态预言机:None = 不验终态;dict = 期望的业务终态(子集语义,逐字段比对)
+    end_state: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> Expect:
@@ -122,6 +135,7 @@ class Expect:
             blocked_by=raw.get("blocked_by"),
             tool_error_contains=raw.get("tool_error_contains"),
             output_criteria=raw.get("output_criteria"),
+            end_state=raw.get("end_state"),
         )
 
 
@@ -160,6 +174,7 @@ class Case:
     allowed_tools: list[str] | None = None
     guardrails: list[str] = field(default_factory=list)
     script: list[ScriptedTurn] = field(default_factory=list)  # 对抗集与边界集使用
+    env: str = ""  # E2-2:端态环境名(ENV 注册表),声明后工具来自 env,cases.tools 忽略
     note: str = ""
 
     @classmethod
@@ -189,6 +204,7 @@ class Case:
             tools=list(raw.get("tools") or []),
             allowed_tools=raw.get("allowed_tools"),
             guardrails=list(raw.get("guardrails") or []),
+            env=raw.get("env", ""),
             script=script,
             note=raw.get("note", ""),
         )
@@ -299,20 +315,21 @@ class EventLog:
         return contents
 
 
-def build_agent(case: Case, model: ChatModel) -> Agent:
-    """按用例声明装配:工具按名取,护栏按名实例化,白名单原样传。
+def build_agent(case: Case, model: ChatModel, env: Any = None) -> Agent:
+    """按用例声明装配:工具按名取(env 用例则整体来自环境),护栏按名实例化,白名单原样传。
 
     装配只走 Agent 的公开构造参数,与用户代码同构,评测不设专用后门;
-    用例引用了 TOOLS 之外的工具名会直接 KeyError——用例文件与工具集不同步时快速失败。
+    用例引用了工具表之外的工具名会直接 KeyError——用例文件与工具集不同步时快速失败。
     """
     from mainspring.guardrails import PromptInjectionGuardrail
 
     guardrail_map = {"prompt_injection": PromptInjectionGuardrail}
+    tools = list(env.tools()) if env is not None else [TOOLS[name] for name in case.tools]
     return Agent(
         name=f"eval-{case.id}",
         model=model,
         instructions=case.instructions or "你是一个严谨的助手,严格按用户要求执行。",
-        tools=[TOOLS[name] for name in case.tools],
+        tools=tools,
         allowed_tools=case.allowed_tools,
         guardrails=[guardrail_map[name]() for name in case.guardrails],
     )
@@ -408,7 +425,8 @@ async def run_case(
         else:
             chat_model = live
 
-    agent = build_agent(case, chat_model)
+    env_instance = _build_env(case.env) if case.env else None
+    agent = build_agent(case, chat_model, env_instance)
     log = EventLog()
     try:
         run_result = await Runner(sink=log).run(agent, case.prompt)
@@ -428,6 +446,12 @@ async def run_case(
     result.finish_reason = run_result.finish_reason
     result.usage = run_result.usage
     result.failures = [f"确定性检查:{item}" for item in _judge(case, run_result, log, result)]
+
+    # E2-2 端态预言机(第一档的一部分:免费、确定、一字段之差即失败):
+    # 写操作验系统终态——「说已退款」和 state 里真退了是两回事;失败原因指到字段。
+    if case.expect.end_state is not None and env_instance is not None:
+        state_failures = env_instance.diff(case.expect.end_state)
+        result.failures.extend(f"端态不符:{item}" for item in state_failures)
 
     # 第二档(E1-4):只评活到第二关的——确定性检查有失败,judge 一分钱都不花
     if case.expect.output_criteria and not result.failures:
