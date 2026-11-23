@@ -39,6 +39,8 @@ htmlcov/
 # 评测产物(每次跑都不一样;夹具是数据要提交,报告不是)
 evals/report.md
 evals/report.json
+# judge 结果缓存(E1-2:命中读分不调模型;键含 trace/rubric/judge 模型哈希)
+evals/.judge_cache/
 /mainspring-tech-implementation-deepdive.html
 /.trae-html-share-packages/mainspring-tech-implementation-deepdive.html.zip
 /.spec/spec.md

@@ -18,6 +18,7 @@ import json
 from pathlib import Path
 
 import pytest
+from mainspring.errors import AgentRunError
 from mainspring.model import ModelProfile, Provider, TestModel
 from mainspring.testing import block_network, request_digest
 from mainspring.types import Message, ToolSpec, Usage
@@ -42,6 +43,7 @@ from evals.scorers.judge import (
     parse_judge_response,
     rubric_digest,
     run_judge,
+    score_trace,
 )
 
 GOLDEN = 4
@@ -529,3 +531,143 @@ async def test_run_judge_propagates_parse_error() -> None:
     model = _judge_model(["我不确定,给个 4 分吧"])
     with pytest.raises(ValueError, match="不含 JSON"):
         await run_judge("任务", DEFAULT_RUBRIC, "轨迹", model)
+
+
+# ------------------------------------------------------ judge 缓存与录制回放(E1-2)
+
+
+@pytest.mark.asyncio
+async def test_score_trace_second_call_hits_cache(tmp_path: Path) -> None:
+    """同一 trace 两次评分:第二次命中缓存,断言模型只被调用一次。"""
+    model = _judge_model(['{"score": 4, "reason": "过程合理"}'])
+    task, rubric, trace = "算 12 乘 37", DEFAULT_RUBRIC, "multiply(12, 37) → 444"
+
+    first = await score_trace(
+        "unit", task, rubric, trace, mode="live", model=model, cache_root=tmp_path
+    )
+    second = await score_trace(
+        "unit", task, rubric, trace, mode="live", model=model, cache_root=tmp_path
+    )
+
+    assert (first.score, first.reason) == (second.score, second.reason)
+    assert second.model == first.model
+    assert model.call_count == 1  # 第二次没调模型
+    assert any(tmp_path.iterdir())  # 缓存文件落盘
+
+
+@pytest.mark.asyncio
+async def test_score_trace_cache_disabled_pays_twice(tmp_path: Path) -> None:
+    """关缓存:第二次真调模型——脚本耗尽即炸,证明缓存确实在挡第二次调用。"""
+    model = _judge_model(['{"score": 4, "reason": "过程合理"}'])
+    kwargs: dict[str, object] = {
+        "mode": "live",
+        "model": model,
+        "cache_root": tmp_path,
+        "use_cache": False,
+    }
+    await score_trace("unit", "任务", DEFAULT_RUBRIC, "轨迹", **kwargs)  # type: ignore[arg-type]
+    with pytest.raises(AgentRunError, match="耗尽"):
+        await score_trace("unit", "任务", DEFAULT_RUBRIC, "轨迹", **kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_score_trace_rubric_version_invalidates_cache(tmp_path: Path) -> None:
+    """rubric 升版本:同 trace 也要重新评——旧分是旧标尺量出来的,不能复用。"""
+    model = _judge_model(
+        ['{"score": 4, "reason": "v1"}', '{"score": 2, "reason": "v2 标尺更严"}']
+    )
+    kwargs: dict[str, object] = {
+        "task": "任务",
+        "rubric": DEFAULT_RUBRIC,
+        "trace": "轨迹",
+        "mode": "live",
+        "model": model,
+        "cache_root": tmp_path,
+    }
+    v1 = await score_trace("unit", rubric_version="v1", **kwargs)  # type: ignore[arg-type]
+    v2 = await score_trace("unit", rubric_version="v2", **kwargs)  # type: ignore[arg-type]
+
+    assert v1.score == 4 and v2.score == 2  # 两次都真调了模型
+
+
+@pytest.mark.asyncio
+async def test_score_trace_records_judge_fixture_then_replays(tmp_path: Path) -> None:
+    """录制→回放闭环:live+record 落 judge 夹具,replay 零网络重放同一 verdict。"""
+    fixtures = tmp_path / "fixtures"
+    task, rubric, trace = "算 12 乘 37", DEFAULT_RUBRIC, "multiply(12, 37) → 444"
+
+    recorded_model = _judge_model(['{"score": 4, "reason": "过程合理"}'])
+    recorded = await score_trace(
+        "unit",
+        task,
+        rubric,
+        trace,
+        mode="live",
+        record=True,
+        model=recorded_model,
+        cache_root=tmp_path / "cache",
+        fixture_root=fixtures,
+        use_cache=False,  # 录制场景不读缓存,保证夹具真的录上
+    )
+    fixture_file = next(fixtures.rglob("unit.json"))
+    assert fixture_file.exists()
+
+    replayed = await score_trace(
+        "unit",
+        task,
+        rubric,
+        trace,
+        mode="replay",
+        cache_root=tmp_path / "cache2",
+        fixture_root=fixtures,
+        use_cache=False,
+    )
+    assert (replayed.score, replayed.reason) == (recorded.score, recorded.reason)
+
+
+@pytest.mark.asyncio
+async def test_score_trace_replay_reds_on_prompt_drift(tmp_path: Path) -> None:
+    """judge prompt 漂移即红:trace 变了,strict 回放指纹比对当场炸,不拿旧分装绿。"""
+    fixtures = tmp_path / "fixtures"
+    task, rubric = "算 12 乘 37", DEFAULT_RUBRIC
+    recorded_model = _judge_model(['{"score": 4, "reason": "过程合理"}'])
+    await score_trace(
+        "unit",
+        task,
+        rubric,
+        "multiply(12, 37) → 444",
+        mode="live",
+        record=True,
+        model=recorded_model,
+        cache_root=tmp_path / "cache",
+        fixture_root=fixtures,
+        use_cache=False,
+    )
+
+    with pytest.raises(Exception, match="漂移"):
+        await score_trace(
+            "unit",
+            task,
+            rubric,
+            "multiply(12, 37) → 445",  # trace 变了
+            mode="replay",
+            cache_root=tmp_path / "cache2",
+            fixture_root=fixtures,
+            use_cache=False,
+        )
+
+
+@pytest.mark.asyncio
+async def test_score_trace_replay_without_fixture_gives_actionable_error(tmp_path: Path) -> None:
+    """缺 judge 夹具:报错要直接告诉人怎么录,而不是 FileNotFoundError 了事。"""
+    with pytest.raises(FileNotFoundError, match="record=True"):
+        await score_trace(
+            "nobody",
+            "任务",
+            DEFAULT_RUBRIC,
+            "轨迹",
+            mode="replay",
+            cache_root=tmp_path,
+            fixture_root=tmp_path / "fixtures",
+            use_cache=False,
+        )
