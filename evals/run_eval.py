@@ -15,7 +15,8 @@
     uv run python -m evals.run_eval --json evals/report.json
     uv run python -m evals.run_eval --baseline evals/report.json
 
-退出码:全部通过 0,有用例失败 1,参数 / 环境错误 2 —— CI 里能直接当门禁。
+退出码(E0-2 门禁口径):门禁通过 0,门禁挂 1,参数 / 环境错误 2 —— CI 里能直接当门禁。
+门禁三条:golden 绝对底线(默认 90%)/ 相对基线回归(默认容差 3 分)/ adversarial 一票否决。
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:  # 支持 `python evals/run_eval.py` 直跑
     sys.path.insert(0, str(ROOT))
 
+from evals.gate import gate  # noqa: E402 - 路径先就位才能 import
 from evals.harness import (  # noqa: E402 - 路径先就位才能 import
     SuiteReport,
     load_json,
@@ -40,10 +42,10 @@ from evals.harness import (  # noqa: E402 - 路径先就位才能 import
 
 
 def main() -> int:
-    """逐用例跑分并输出报告;返回退出码(0 全过 / 1 有用例失败 / 2 参数或环境错误)。
+    """逐用例跑分并输出报告;返回退出码(0 门禁过 / 1 门禁挂 / 2 参数或环境错误)。
 
     1 与 2 分开是有意的:夹具缺失、集合名拼错是「装置没就绪」,该修环境或改参数;
-    有用例失败才是「行为回归」,该查 prompt / 工具描述。CI 把两种非零都当门禁,
+    门禁挂才是「行为回归」,该查 prompt / 工具描述。CI 把两种非零都当门禁,
     但修复动作完全不同,报告里不能混在一起。
     """
     parser = argparse.ArgumentParser(description="T3-10 评测 harness v1")
@@ -94,6 +96,10 @@ def main() -> int:
 
     baseline = load_json(Path(args.baseline)) if args.baseline else None
     markdown = render_markdown(report, baseline=baseline)
+    # E0-2 门禁:退出码由双阈值 + 一票否决决定,不再「全过才算过」——
+    # golden 在底线之上偶有失败不算挂(报告里可见),安全回归一条就挂
+    verdict = gate(report, baseline)
+    markdown += verdict.render_markdown()
     print()
     print(markdown)
 
@@ -105,7 +111,7 @@ def main() -> int:
         save_json(report, Path(args.json_path))
         print(f"快照已写入 {args.json_path}")
 
-    return 0 if all(item.passed for item in report.cases) else 1
+    return 0 if verdict.passed else 1
 
 
 if __name__ == "__main__":

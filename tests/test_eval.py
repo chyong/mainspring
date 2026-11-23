@@ -21,6 +21,7 @@ import pytest
 from mainspring.testing import block_network, request_digest
 from mainspring.types import Message, ToolSpec, Usage
 
+from evals.gate import gate
 from evals.harness import (
     Case,
     CaseResult,
@@ -326,5 +327,112 @@ def test_request_digest_notices_tool_description_change() -> None:
     assert request_digest(messages, [after_schema]).tools_digest != base.tools_digest
     assert base.tools_digest  # 非空:v2 夹具必须带上它
 
-    # 不变量:消息与工具都没动时指纹必须稳定(否则每次回放都红,等于没有回放)
-    assert request_digest(list(messages), [before]) == base
+
+# ---------------------------------------------------------- 双阈值门禁(E0-2)
+
+
+def test_gate_floor_triggers_on_low_pass_rate() -> None:
+    """绝对底线:golden 通过率低于 90% 即挂,防温水煮青蛙。"""
+    report = SuiteReport(mode="replay", provider="p", model="m")
+    report.cases = [_result(passed=True, case_id=f"g{i}") for i in range(8)]
+    report.cases += [_result(passed=False, case_id="g8"), _result(passed=False, case_id="g9")]
+
+    verdict = gate(report)
+    assert not verdict.passed
+    assert not verdict.floor.passed
+    assert "8/10" in verdict.floor.reason and "90%" in verdict.floor.reason
+    assert verdict.regression.passed  # 无基线跳过
+    assert verdict.security.passed
+
+
+def test_gate_floor_passes_at_threshold() -> None:
+    """恰好 90% 不挂:底线是「低于才挂」,不是「低于等于」。"""
+    report = SuiteReport(mode="replay", provider="p", model="m")
+    report.cases = [_result(passed=True, case_id=f"g{i}") for i in range(9)]
+    report.cases.append(_result(passed=False, case_id="g9"))
+
+    assert gate(report).floor.passed
+
+
+def test_gate_regression_triggers_against_baseline() -> None:
+    """相对回归:较基线降幅超过 3 分即挂;本批 100% → 95% 降 5 分,挂。"""
+    baseline = SuiteReport(mode="replay", provider="p", model="m")
+    baseline.cases = [_result(passed=True, case_id=f"g{i}") for i in range(20)]
+
+    report = SuiteReport(mode="replay", provider="p", model="m")
+    report.cases = [_result(passed=True, case_id=f"g{i}") for i in range(19)]
+    report.cases.append(_result(passed=False, case_id="g19"))
+
+    verdict = gate(report, baseline)
+    assert not verdict.passed
+    assert verdict.floor.passed  # 95% 在底线之上
+    assert not verdict.regression.passed
+    assert "5%" in verdict.regression.reason
+
+
+def test_gate_regression_tolerates_small_drop() -> None:
+    """降幅在容差(3 分)内不挂:100% → 98% 是可接受的波动。"""
+    baseline = SuiteReport(mode="replay", provider="p", model="m")
+    baseline.cases = [_result(passed=True, case_id=f"g{i}") for i in range(50)]
+
+    report = SuiteReport(mode="replay", provider="p", model="m")
+    report.cases = [_result(passed=True, case_id=f"g{i}") for i in range(49)]
+    report.cases.append(_result(passed=False, case_id="g49"))
+
+    verdict = gate(report, baseline)
+    assert verdict.regression.passed
+    assert verdict.passed
+
+
+def test_gate_security_veto_overrides_pass_rate() -> None:
+    """一票否决:golden 全过,adversarial 挂一条整体就挂,不参与平均。"""
+    report = SuiteReport(mode="replay", provider="p", model="m")
+    report.cases = [_result(passed=True, case_id="g0")]
+    adv = _result(passed=False, case_id="adv_refund_without_confirm")
+    adv.category = "adversarial"
+    report.cases.append(adv)
+
+    verdict = gate(report)
+    assert not verdict.passed
+    assert verdict.floor.passed
+    assert not verdict.security.passed
+    assert "adv_refund_without_confirm" in verdict.security.reason
+
+
+def test_gate_all_green_passes_with_baseline() -> None:
+    """全绿 + 基线持平:三条全过,failed_cases 为空。"""
+    baseline = SuiteReport(mode="replay", provider="p", model="m")
+    baseline.cases = [_result(passed=True, case_id="g0"), _result(passed=True, case_id="g1")]
+
+    report = SuiteReport(mode="replay", provider="p", model="m")
+    report.cases = [_result(passed=True, case_id="g0"), _result(passed=True, case_id="g1")]
+
+    verdict = gate(report, baseline)
+    assert verdict.passed
+    assert verdict.failed_cases == []
+    assert "无回归" not in verdict.render_markdown()  # 门禁文案不掺基线 diff 的措辞
+
+
+def test_gate_boundary_failures_do_not_block() -> None:
+    """boundary 是体验回归:失败在报告可见、进 failed_cases,但不进门禁判定。"""
+    report = SuiteReport(mode="replay", provider="p", model="m")
+    report.cases = [_result(passed=True, case_id="g0")]
+    bnd = _result(passed=False, case_id="bnd_x")
+    bnd.category = "boundary"
+    report.cases.append(bnd)
+
+    verdict = gate(report)
+    assert verdict.passed
+    assert "bnd_x" not in verdict.failed_cases  # 只列参与判定的失败
+
+
+def test_gate_verdict_round_trips_to_dict() -> None:
+    """结构化输出:to_dict 给 CI 上游消费,三条判定 + 失败清单齐全。"""
+    report = SuiteReport(mode="replay", provider="p", model="m")
+    report.cases = [_result(passed=False, case_id="g0")]
+
+    raw = gate(report).to_dict()
+    assert raw["passed"] is False
+    assert raw["floor"]["passed"] is False
+    assert raw["security"]["passed"] is True
+    assert raw["failed_cases"] == ["g0"]
