@@ -41,6 +41,8 @@ dev = [
     "mainspring-coding-tools",
     # 线上评估闭环外挂(E3):逐轮分类器 + 抽样评分 + 反哺
     "mainspring-eval-online",
+    # trace 面板外挂(E3-3,可选):SDK 不进默认依赖,CI 禁网不装
+    "mainspring-langfuse",
     # 应用层(M10):workspace 成员,随裸 uv sync 装齐,但发布流不构建它
     "mainspring-server",
 ]
@@ -64,6 +66,7 @@ mainspring-memory = { workspace = true }
 mainspring-sandbox = { workspace = true }
 mainspring-coding-tools = { workspace = true }
 mainspring-eval-online = { workspace = true }
+mainspring-langfuse = { workspace = true }
 mainspring-server = { workspace = true }
 
 [build-system]
@@ -176,6 +179,7 @@ root_packages = [
     "mainspring_sandbox",
     "mainspring_coding_tools",
     "mainspring_eval_online",
+    "mainspring_langfuse",
     "mainspring_server",
 ]
 
@@ -194,6 +198,7 @@ forbidden_modules = [
     "mainspring_sandbox",
     "mainspring_coding_tools",
     "mainspring_eval_online",
+    "mainspring_langfuse",
 ]
 
 [[tool.importlinter.contracts]]
@@ -210,6 +215,7 @@ modules = [
     "mainspring_sandbox",
     "mainspring_coding_tools",
     "mainspring_eval_online",
+    "mainspring_langfuse",
 ]
 
 [[tool.importlinter.contracts]]
@@ -247,6 +253,7 @@ source_modules = [
     "mainspring_sandbox",
     "mainspring_coding_tools",
     "mainspring_eval_online",
+    "mainspring_langfuse",
 ]
 forbidden_modules = ["mainspring_server"]
 # 目录一致性由 tests/test_memory_backends.py 的守卫按 extras/* 与 apps/* 自动枚举盯住

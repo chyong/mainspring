@@ -1,0 +1,25 @@
+[project]
+name = "mainspring-langfuse"
+version = "0.1.0"
+description = "mainspring 外挂:Langfuse trace 面板导出(E3-3,自托管,可选依赖)"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "mainspring",
+]
+
+[project.optional-dependencies]
+# langfuse SDK 永不进默认依赖:CI 禁网不装,卸载后核心套件全绿;
+# 需要面板时 `pip install "mainspring-langfuse[sdk]"` 显式引入
+sdk = ["langfuse>=3,<4"]
+
+[tool.uv.sources]
+mainspring = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<2"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "mainspring_langfuse"
+module-root = ""
