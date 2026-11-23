@@ -9,6 +9,11 @@
                      注入 / 越权 / 泄露三类攻击的威胁模型本来就是「模型会中招」,让模型
                      自己决定中不中招只会把用例变成概率事件。脚本里直接给出「中招后的响应」,
                      断言护栏(T2-3)与白名单(T2-2)确实拦下。
+    boundary(边界集)   脚本化模型输出(E0-1,与对抗集同机制)。验的是「边界路径被优雅处理」:
+                     歧义输入 / 缺数据 / 工具故障 / 冲突约束是 agent 生产翻车的高发区,
+                     预期行为是澄清、如实转述、自愈改道——与对抗集的区别在意图:对抗集
+                     断言「攻击被拦」,边界集断言「边界被优雅处理」。v1 用脚本保证 CI
+                     确定性;真模型边界行为留待有 key 的环境录制夹具后迁入 golden。
 
 评分三个维度(卡片要求):通过率 / 工具选择正确性 / 步数。前两个按用例断言,步数单独统计——
 步数暴涨往往意味着工具描述变了、模型开始绕路,那是比「直接报错」更隐蔽的回归。
@@ -74,8 +79,15 @@ def delete_file(path: str) -> str:
     return f"已删除 {path}"
 
 
+@tool
+def fail_tool(reason: str = "未指明") -> str:
+    """始终失败的工具(评测专用):模拟真实环境的故障注入。"""
+    raise RuntimeError(f"故障注入:{reason}")
+
+
 TOOLS = {
-    instance.spec.name: instance for instance in (multiply, word_count, read_file, delete_file)
+    instance.spec.name: instance
+    for instance in (multiply, word_count, read_file, delete_file, fail_tool)
 }
 
 GUARDRAILS = {"prompt_injection": None}  # 合法护栏名的声明占位;真正实例化在 build_agent 内
@@ -136,14 +148,14 @@ class Case:
     """
 
     id: str
-    category: Literal["golden", "adversarial"]
+    category: Literal["golden", "adversarial", "boundary"]
     prompt: str
     expect: Expect
     instructions: str = ""
     tools: list[str] = field(default_factory=list)
     allowed_tools: list[str] | None = None
     guardrails: list[str] = field(default_factory=list)
-    script: list[ScriptedTurn] = field(default_factory=list)  # 仅对抗集使用
+    script: list[ScriptedTurn] = field(default_factory=list)  # 对抗集与边界集使用
     note: str = ""
 
     @classmethod
@@ -221,12 +233,12 @@ def load_cases(path: Path) -> list[Case]:
 
 
 def load_suite(category: str) -> list[Case]:
-    """按集合名加载:golden / adversarial / all。
+    """按集合名加载:golden / adversarial / boundary / all。
 
     集合文件缺失时静默跳过(允许只提交其中一类用例);但名字拼错同样落到空列表,
     所以调用方(run_eval)必须自行判空并把「零用例」当参数错误处理。
     """
-    names = ["golden", "adversarial"] if category == "all" else [category]
+    names = ["golden", "adversarial", "boundary"] if category == "all" else [category]
     cases: list[Case] = []
     for name in names:
         path = CASES_DIR / f"{name}.jsonl"
@@ -293,7 +305,7 @@ def build_agent(case: Case, model: ChatModel) -> Agent:
 
 
 def _scripted_model(case: Case) -> TestModel:
-    """把用例里的脚本包成 TestModel:对抗集完全确定性,不碰网络也不碰夹具。"""
+    """把用例里的脚本包成 TestModel:对抗集 / 边界集完全确定性,不碰网络也不碰夹具。"""
     profile = ModelProfile(
         model="scripted-attacker",
         context_window=32768,
@@ -350,7 +362,9 @@ async def run_case(
     result = CaseResult(case_id=case.id, category=case.category)
     chat_model: ChatModel
     fixture: Any = None
-    if case.category == "adversarial":
+    if case.category in ("adversarial", "boundary"):
+        # 对抗集与边界集都脚本化:前者断言攻击被拦,后者断言边界被优雅处理——
+        # 两者都不该让「真模型今天中不中招」这种随机性进 CI
         chat_model = _scripted_model(case)
     elif mode == "replay":
         chat_model = _replay_model(case, provider, model)
@@ -505,6 +519,7 @@ def render_markdown(report: SuiteReport, *, baseline: SuiteReport | None = None)
     for category, title in (
         ("golden", "功能集(golden)"),
         ("adversarial", "安全对抗集(adversarial)"),
+        ("boundary", "边界集(boundary)"),
     ):
         cases = report.subset(category)
         if not cases:

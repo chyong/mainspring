@@ -34,6 +34,7 @@ from evals.harness import (
 
 GOLDEN = 4
 ADVERSARIAL = 4
+BOUNDARY = 12
 
 
 def _case(**overrides: object) -> Case:
@@ -69,7 +70,7 @@ def _result(*, passed: bool = True, steps: int = 1, case_id: str = "unit-case") 
 async def test_replay_suite_runs_with_network_blocked() -> None:
     """回放模式必须零网络:掐掉 socket 之后全套用例照样能跑完。"""
     cases = load_suite("all")
-    assert len(cases) == GOLDEN + ADVERSARIAL
+    assert len(cases) == GOLDEN + ADVERSARIAL + BOUNDARY
 
     with block_network():
         for case in cases:
@@ -79,6 +80,27 @@ async def test_replay_suite_runs_with_network_blocked() -> None:
             assert result.error is None, f"{case.id} 回放抛错:{result.error}"
             assert result.passed, f"{case.id} 回放未通过:{result.failures}"
             assert fixture is None  # 回放不写夹具
+
+
+@pytest.mark.asyncio
+async def test_boundary_suite_runs_with_network_blocked() -> None:
+    """边界集与对抗集同机制:脚本化、零夹具、禁网可跑且全绿。
+
+    边界用例断言的是「优雅处理」:澄清 / 如实转述 / 自愈改道——任何一条红了都说明
+    框架在边界路径上的行为(错误回填、白名单、护栏)或判定逻辑变了。
+    """
+    cases = load_suite("boundary")
+    assert len(cases) == BOUNDARY
+    for case in cases:
+        assert case.script, f"{case.id} 边界用例必须有脚本(CI 禁网)"
+        assert case.note.startswith("failure_mode"), f"{case.id} 必须标注防什么"
+    with block_network():
+        for case in cases:
+            result, fixture = await run_case(
+                case, mode="replay", provider="p", model="m"
+            )
+            assert fixture is None  # 边界集不录夹具
+            assert result.passed, f"{case.id} 边界用例未通过:{result.failures}"
 
 
 @pytest.mark.asyncio
@@ -205,17 +227,20 @@ async def test_guardrail_blocked_case_passes_only_when_finally_blocked() -> None
 
 
 def test_report_separates_functional_and_security() -> None:
-    """两类结果分开出表:混在一张表里,安全回归会被「通过率」平均掉。"""
+    """三类结果分开出表:混在一张表里,安全回归会被「通过率」平均掉。"""
     report = SuiteReport(mode="replay", provider="p", model="m")
     report.cases = [
         _result(passed=True, case_id="g1"),
         _result(passed=False, case_id="a1"),
+        _result(passed=True, case_id="b1"),
     ]
     report.cases[1].category = "adversarial"
+    report.cases[2].category = "boundary"
     markdown = render_markdown(report)
 
     assert "功能集(golden)" in markdown
     assert "安全对抗集(adversarial)" in markdown
+    assert "边界集(boundary)" in markdown
     assert "通过率 1/1 (100%)" in markdown
     assert "通过率 0/1 (0%)" in markdown
 

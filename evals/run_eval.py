@@ -50,7 +50,9 @@ def main() -> int:
     parser.add_argument("--mode", choices=["replay", "live"], default="replay")
     parser.add_argument("--provider", default="ollama", help="真机模式的厂商名")
     parser.add_argument("--model", default="qwen3:14b", help="真机模型的标识")
-    parser.add_argument("--category", choices=["golden", "adversarial", "all"], default="all")
+    parser.add_argument(
+        "--category", choices=["golden", "adversarial", "boundary", "all"], default="all"
+    )
     parser.add_argument("--only", help="只跑 id 前缀匹配的用例")
     parser.add_argument("--report", help="把 Markdown 报告写到文件")
     parser.add_argument("--json", dest="json_path", help="把结果快照写到文件(供 --baseline)")
