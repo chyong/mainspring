@@ -10,8 +10,9 @@ dependencies = [
 
 [project.optional-dependencies]
 # langfuse SDK 永不进默认依赖:CI 禁网不装,卸载后核心套件全绿;
-# 需要面板时 `pip install "mainspring-langfuse[sdk]"` 显式引入
-sdk = ["langfuse>=3,<4"]
+# 需要面板时显式引入。注意:SDK 大版本须与自托管服务端匹配
+# (v2 服务端 → langfuse 2.x;v3 服务端 → langfuse 3.x),适配器按版本自动选择
+sdk = ["langfuse>=2.59,<4"]
 
 [tool.uv.sources]
 mainspring = { workspace = true }

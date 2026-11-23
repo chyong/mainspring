@@ -1,0 +1,51 @@
+# Langfuse v2 本地自托管栈(E3-3 面板验证用):随起随停,与 mainspring 主 compose 分开,
+# 不进 CI。宿主端口 3000(UI/API);数据卷保留,down 不删数据。
+# 用法:docker compose -f docker-compose.langfuse.yml up -d
+# 首次启动需在 http://localhost:3000 注册账号 → 建组织/项目 → 生成 API key。
+
+services:
+  langfuse-db:
+    image: postgres:16-alpine
+    container_name: mainspring-langfuse-db
+    environment:
+      POSTGRES_USER: mainspring
+      POSTGRES_PASSWORD: mainspring
+      POSTGRES_DB: langfuse
+    ports:
+      - "5433:5432"   # 避开主栈 postgres 的 5432
+    volumes:
+      - langfuse-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mainspring -d langfuse"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  langfuse:
+    image: langfuse/langfuse:2
+    container_name: mainspring-langfuse
+    depends_on:
+      langfuse-db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://mainspring:mainspring@langfuse-db:5432/langfuse
+      # 本地一次性栈的随机密钥(仅本机用;换机器请重新生成)
+      # 注意:v2 镜像的变量名是 SALT(旧文档写 SALT_KEY),两者都留以防版本差异
+      NEXTAUTH_SECRET: b6ec5a5c2622c00f1ea8722ee9e29a5da9efcd867b33ed72
+      SALT: 69158686f7b45e6e4f2a78b01ec9c02feb36192dfbbcb59a
+      SALT_KEY: 69158686f7b45e6e4f2a78b01ec9c02feb36192dfbbcb59a
+      NEXTAUTH_URL: http://localhost:3000
+      TELEMETRY_ENABLED: "false"
+      LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:3000/api/public/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  langfuse-db-data:

@@ -123,15 +123,66 @@ def langfuse_sink(
             "不需要面板时不要装——判定与门禁全部走离线 harness,不依赖本外挂。"
         ) from exc
 
-    client = Langfuse(public_key=public_key, secret_key=secret_key, host=host, tracing_enabled=True)
-    return LangfuseSink(_SdkAdapter(client))
+    try:
+        # v3 有 tracing_enabled 开关;v2 没有这个参数
+        client = Langfuse(
+            public_key=public_key, secret_key=secret_key, host=host, tracing_enabled=True
+        )
+    except TypeError:
+        client = Langfuse(public_key=public_key, secret_key=secret_key, host=host)
+    # SDK 大版本须与自托管服务端匹配:适配器按 SDK 能力自动选择
+    # (v3 用 start_span/update_trace;v2 用 .trace/.span——v2 服务端没有 v3 的 OTLP 端点)
+    adapter: LangfuseClient = (
+        _SdkV3Adapter(client) if hasattr(client, "start_span") else _SdkV2Adapter(client)
+    )
+    return LangfuseSink(adapter)
 
 
-class _SdkAdapter:
-    """SDK 适配器:把 langfuse SDK 的 trace/span 面适配到 LangfuseClient 协议。
+class _SdkV3Adapter:
+    """SDK 适配器(langfuse 3.x):观测面适配到 LangfuseClient 协议。
 
-    适配面极小(start_trace / start_span / end),SDK 升级改这一个类就够;
-    版本兼容以 langfuse>=3 文档为准,部署时按实际版本核对方法名。
+    v3 API:根观测 = client.start_span(即开新 trace,session 用 update_trace 落);
+    子观测 = span.start_span;level 用 span.update(level=...) 设置;
+    收尾 = update(metadata) + end()。SDK 升级只改这一个类。
+    """
+
+    def __init__(self, sdk: Any) -> None:
+        self._sdk = sdk
+
+    def start_trace(
+        self, name: str, *, metadata: dict[str, Any] | None = None, session_id: str | None = None
+    ) -> Any:
+        root = self._sdk.start_span(name=name, metadata=metadata)
+        if session_id:
+            root.update_trace(session_id=session_id)
+        return root
+
+    def start_span(
+        self,
+        trace: Any,
+        name: str,
+        *,
+        metadata: dict[str, Any] | None = None,
+        level: str = "DEFAULT",
+    ) -> Any:
+        span = trace.start_span(name=name, metadata=metadata)
+        if level != "DEFAULT":
+            span.update(level=level)
+        return span
+
+    def end(self, observation: Any, *, metadata: dict[str, Any] | None = None) -> None:
+        if metadata:
+            observation.update(metadata=metadata)
+        # v2 的 trace 观测(StatefulTraceClient)没有 end(),用 update 收尾
+        if hasattr(observation, "end"):
+            observation.end()
+
+
+class _SdkV2Adapter:
+    """SDK 适配器(langfuse 2.x,自托管 v2 服务端):.trace / .span / update / end。
+
+    v2 API:根观测 = client.trace(session_id 原生支持);子观测 = trace.span;
+    level / metadata 用 span.update 设置;收尾 = end()(metadata 已在 update 落过)。
     """
 
     def __init__(self, sdk: Any) -> None:
@@ -150,7 +201,14 @@ class _SdkAdapter:
         metadata: dict[str, Any] | None = None,
         level: str = "DEFAULT",
     ) -> Any:
-        return trace.span(name=name, metadata=metadata, level=level)
+        span = trace.span(name=name, metadata=metadata)
+        if level != "DEFAULT":
+            span.update(level=level)
+        return span
 
     def end(self, observation: Any, *, metadata: dict[str, Any] | None = None) -> None:
-        observation.end(metadata=metadata)
+        if metadata:
+            observation.update(metadata=metadata)
+        # v2 的 trace 观测(StatefulTraceClient)没有 end(),用 update 收尾
+        if hasattr(observation, "end"):
+            observation.end()
