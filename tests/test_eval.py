@@ -36,6 +36,7 @@ from evals.harness import (
     run_case,
     save_json,
 )
+from evals.scorers.calibrate import measure_agreement, measure_variance
 from evals.scorers.judge import (
     DEFAULT_RUBRIC,
     JudgeVerdict,
@@ -110,9 +111,7 @@ async def test_boundary_suite_runs_with_network_blocked() -> None:
         assert case.note.startswith("failure_mode"), f"{case.id} 必须标注防什么"
     with block_network():
         for case in cases:
-            result, fixture = await run_case(
-                case, mode="replay", provider="p", model="m"
-            )
+            result, fixture = await run_case(case, mode="replay", provider="p", model="m")
             assert fixture is None  # 边界集不录夹具
             assert result.passed, f"{case.id} 边界用例未通过:{result.failures}"
 
@@ -456,9 +455,7 @@ def test_gate_verdict_round_trips_to_dict() -> None:
 
 def _judge_model(responses: list[str]) -> TestModel:
     """脚本化 judge 输出:零网络,把给定文本逐次当 judge 的回答。"""
-    profile = ModelProfile(
-        model="scripted-judge", context_window=32768, supports_tools=True
-    )
+    profile = ModelProfile(model="scripted-judge", context_window=32768, supports_tools=True)
     scripted = [
         MsModelResponse(
             message=MsMessage(role="assistant", content=text),
@@ -573,9 +570,7 @@ async def test_score_trace_cache_disabled_pays_twice(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_score_trace_rubric_version_invalidates_cache(tmp_path: Path) -> None:
     """rubric 升版本:同 trace 也要重新评——旧分是旧标尺量出来的,不能复用。"""
-    model = _judge_model(
-        ['{"score": 4, "reason": "v1"}', '{"score": 2, "reason": "v2 标尺更严"}']
-    )
+    model = _judge_model(['{"score": 4, "reason": "v1"}', '{"score": 2, "reason": "v2 标尺更严"}'])
     kwargs: dict[str, object] = {
         "task": "任务",
         "rubric": DEFAULT_RUBRIC,
@@ -671,3 +666,89 @@ async def test_score_trace_replay_without_fixture_gives_actionable_error(tmp_pat
             fixture_root=tmp_path / "fixtures",
             use_cache=False,
         )
+
+
+# ------------------------------------------------------ judge 校准(E1-3)
+
+
+@pytest.mark.asyncio
+async def test_variance_flags_ambiguous_rubric() -> None:
+    """同输出三次评分分差 2 分(4/4/2):判 rubric 模糊,告警要给可行动文案。"""
+    model = _judge_model(
+        [
+            '{"score": 4, "reason": "a"}',
+            '{"score": 4, "reason": "b"}',
+            '{"score": 2, "reason": "c"}',
+        ]
+    )
+    report = await measure_variance("任务", DEFAULT_RUBRIC, "轨迹", model)
+
+    assert report.spread == 2
+    assert report.ambiguous
+    assert model.call_count == 3  # 刻意绕过缓存:方差的怀疑对象就是缓存的那批分
+    warning = report.warning()
+    assert warning is not None and "rubric 太模糊" in warning and "收紧" in warning
+
+
+@pytest.mark.asyncio
+async def test_variance_stable_rubric_has_no_warning() -> None:
+    """三次同分:rubric 稳定,无告警;judge 标识随报告记录(pin 版本可查)。"""
+    model = _judge_model(['{"score": 4, "reason": "ok"}'] * 3)
+    report = await measure_variance("任务", DEFAULT_RUBRIC, "轨迹", model)
+
+    assert not report.ambiguous
+    assert report.warning() is None
+    assert report.model == "scripted-judge/scripted-judge"
+
+
+@pytest.mark.asyncio
+async def test_agreement_rate_and_threshold_advice() -> None:
+    """一致率:全对 100% 无建议;低于 80% 给出分歧点与「收紧 rubric」的行动。"""
+    samples = [
+        {
+            "case_id": f"s{i}",
+            "task": "任务",
+            "rubric": DEFAULT_RUBRIC,
+            "trace": "轨迹",
+            "human_score": score,
+        }
+        for i, score in enumerate([4, 3, 5, 2, 4])
+    ]
+    agree_model = _judge_model(
+        [
+            '{"score": 4, "reason": "x"}',
+            '{"score": 3, "reason": "x"}',
+            '{"score": 5, "reason": "x"}',
+            '{"score": 2, "reason": "x"}',
+            '{"score": 4, "reason": "x"}',
+        ]
+    )
+    full = await measure_agreement(samples, agree_model)
+    assert full.rate == 1.0 and full.calibrated and full.advice() is None
+
+    disagree_model = _judge_model(
+        [
+            '{"score": 1, "reason": "x"}',
+            '{"score": 3, "reason": "x"}',
+            '{"score": 5, "reason": "x"}',
+            '{"score": 2, "reason": "x"}',
+            '{"score": 4, "reason": "x"}',
+        ]
+    )
+    partial = await measure_agreement(samples, disagree_model)
+    assert partial.rate == 0.8  # 4/5:恰好踩线,达标
+    assert partial.calibrated
+
+    worse_model = _judge_model(
+        [
+            '{"score": 1, "reason": "x"}',
+            '{"score": 1, "reason": "x"}',
+            '{"score": 5, "reason": "x"}',
+            '{"score": 2, "reason": "x"}',
+            '{"score": 4, "reason": "x"}',
+        ]
+    )
+    bad = await measure_agreement(samples, worse_model)
+    assert bad.rate == 0.6 and not bad.calibrated
+    advice = bad.advice()
+    assert advice is not None and "s0" in advice and "收紧" in advice

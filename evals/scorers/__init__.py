@@ -5,24 +5,42 @@
 「活到第二关」的 case——便宜的确定性检查先快速失败,judge 的每次调用都是真金白银。
 """
 
+from evals.scorers.calibrate import (
+    AgreementItem,
+    AgreementReport,
+    VarianceReport,
+    measure_agreement,
+    measure_variance,
+)
 from evals.scorers.judge import (
     DEFAULT_RUBRIC,
     JUDGE_INSTRUCTIONS,
+    RUBRIC_VERSION,
+    JudgeCache,
     JudgeVerdict,
     build_judge_model,
     judge_prompt,
     parse_judge_response,
     rubric_digest,
     run_judge,
+    score_trace,
 )
 
 __all__ = [
     "DEFAULT_RUBRIC",
     "JUDGE_INSTRUCTIONS",
+    "RUBRIC_VERSION",
+    "AgreementItem",
+    "AgreementReport",
+    "JudgeCache",
     "JudgeVerdict",
+    "VarianceReport",
     "build_judge_model",
     "judge_prompt",
+    "measure_agreement",
+    "measure_variance",
     "parse_judge_response",
     "rubric_digest",
     "run_judge",
+    "score_trace",
 ]
