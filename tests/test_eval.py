@@ -965,6 +965,113 @@ async def test_unknown_env_name_fails_fast() -> None:
         await run_case(case, mode="replay", provider="p", model="m")
 
 
+# ------------------------------------------------------ pass^k 可靠性(E2-3)
+
+
+def _fake_once(passed_seq: list[bool]):
+    """替身单次运行:按序列逐次返回通过/失败,记录调用次数。"""
+
+    async def fake(case, **kwargs):
+        index = fake.calls
+        fake.calls += 1
+        result = _result(passed=passed_seq[index], case_id=case.id, steps=index + 1)
+        return result, None
+
+    fake.calls = 0
+    return fake
+
+
+@pytest.mark.asyncio
+async def test_pass_k_all_runs_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pass^3 三次全过:通过,逐次通过情况与 k 记进结果。"""
+    fake = _fake_once([True, True, True])
+    monkeypatch.setattr("evals.harness._run_case_once", fake)
+    case = _case(expect={"pass_k": 3})
+
+    result, fixture = await run_case(case, mode="live", provider="p", model="m")
+
+    assert fake.calls == 3  # 真跑了三次
+    assert fixture is None
+    assert result.passed
+    assert result.pass_k == 3
+    assert result.pass_k_runs == [True, True, True]
+
+
+@pytest.mark.asyncio
+async def test_pass_k_single_failure_fails_case(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pass^3 一次失败即失败:失败原因指明第几次、挂在哪——光说「没全过」没法修。"""
+    fake = _fake_once([True, True, False])
+    monkeypatch.setattr("evals.harness._run_case_once", fake)
+    case = _case(expect={"pass_k": 3})
+
+    result, _ = await run_case(case, mode="live", provider="p", model="m")
+
+    assert not result.passed
+    assert result.pass_k_runs == [True, True, False]
+    assert "pass^3" in result.failures[0] and "第 3 次" in result.failures[0]
+
+
+@pytest.mark.asyncio
+async def test_pass_k_ignored_in_replay(monkeypatch: pytest.MonkeyPatch) -> None:
+    """回放模式下 pass_k 忽略:只跑一次——回放确定,重跑是浪费。"""
+    fake = _fake_once([True])
+    monkeypatch.setattr("evals.harness._run_case_once", fake)
+    case = _case(expect={"pass_k": 3})
+
+    result, _ = await run_case(case, mode="replay", provider="p", model="m")
+
+    assert fake.calls == 1
+    assert result.pass_k == 1
+    assert result.pass_k_runs == []
+
+
+def test_report_shows_pass_k_column_only_when_present() -> None:
+    """报告 pass^k 列:套件里有 k>1 的用例才出现,逐次 ✓/✗ 可见;否则不加列。"""
+    report = SuiteReport(mode="live", provider="p", model="m")
+    flaky = _result(case_id="k1", passed=False)
+    flaky.pass_k = 3
+    flaky.pass_k_runs = [True, False, True]
+    stable = _result(case_id="k2")
+    report.cases = [flaky, stable]
+
+    markdown = render_markdown(report)
+    assert "pass^k" in markdown
+    assert "pass^3 ✓✗✓" in markdown
+    assert "k 次全对才算过" in markdown
+
+    plain = SuiteReport(mode="live", provider="p", model="m")
+    plain.cases = [_result(case_id="k2")]
+    plain_markdown = render_markdown(plain)
+    assert "pass^k" not in plain_markdown
+
+
+def test_report_marks_pass_k_ignored_in_replay() -> None:
+    """回放模式:pass^k 列照显,统计行标注「忽略」。"""
+    report = SuiteReport(mode="replay", provider="p", model="m")
+    flaky = _result(case_id="k1")
+    flaky.pass_k = 3
+    flaky.pass_k_runs = [True, True, True]
+    report.cases = [flaky]
+
+    markdown = render_markdown(report)
+    assert "pass^k" in markdown and "忽略" in markdown
+
+
+def test_pass_k_runs_round_trip_through_snapshot(tmp_path: Path) -> None:
+    """pass_k / pass_k_runs 进快照可读回:基线对比不丢可靠性口径。"""
+    report = SuiteReport(mode="live", provider="p", model="m")
+    flaky = _result(case_id="k1", passed=False)
+    flaky.pass_k = 5
+    flaky.pass_k_runs = [True, True, True, True, False]
+    report.cases = [flaky]
+    path = tmp_path / "report.json"
+    save_json(report, path)
+
+    restored = load_json(path)
+    assert restored.cases[0].pass_k == 5
+    assert restored.cases[0].pass_k_runs == [True, True, True, True, False]
+
+
 @pytest.mark.asyncio
 async def test_env_tool_errors_are_backfilled_not_raised() -> None:
     """参数畸形 / 业务异常 → is_error 回填(可读错误),run 不炸,agent 可练习恢复。"""

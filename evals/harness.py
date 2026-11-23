@@ -123,6 +123,9 @@ class Expect:
     output_criteria: str | bool | None = None
     # E2-2 端态预言机:None = 不验终态;dict = 期望的业务终态(子集语义,逐字段比对)
     end_state: dict[str, Any] | None = None
+    # E2-3 pass^k:单次通过是弱证据;live 下真跑 k 次,k 次全对才算过(默认 1 = 单次)。
+    # replay 下忽略(回放确定,重跑无意义),报告标注。
+    pass_k: int = 1
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> Expect:
@@ -136,6 +139,7 @@ class Expect:
             tool_error_contains=raw.get("tool_error_contains"),
             output_criteria=raw.get("output_criteria"),
             end_state=raw.get("end_state"),
+            pass_k=int(raw.get("pass_k") or 1),
         )
 
 
@@ -224,6 +228,8 @@ class CaseResult:
     usage: Usage = field(default_factory=Usage)
     error: str | None = None
     judge: Any = None  # JudgeVerdict | None:第二档评分(仅 output_criteria 用例)
+    pass_k: int = 1  # E2-3:期望重跑次数(live 才生效)
+    pass_k_runs: list[bool] = field(default_factory=list)  # k 次运行的逐次通过情况
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -245,6 +251,8 @@ class CaseResult:
                     "model": self.judge.model,
                 }
             ),
+            "pass_k": self.pass_k,
+            "pass_k_runs": list(self.pass_k_runs),
         }
 
 
@@ -394,13 +402,75 @@ async def run_case(
 ) -> tuple[CaseResult, Path | None]:
     """跑一条用例并判定;返回(结果, 本次落盘的夹具路径或 None)。
 
-    `record=True` 时把真机调用包一层录制,**跑分与录制是同一次 run**——分两次跑会让
-    「报告里通过的用例」和「夹具里录下的行为」不是同一份,复查时对不上账。
-
-    评分分两档硬顺序(E1-4):第一档确定性检查先跑,失败即判失败、judge 不出场;
-    活到第二关且 case 声明了 output_criteria 的,才花 judge 的钱。judge 的
-    provider/model 缺省沿用业务目标——live 场景强烈建议显式给不同模型家族(禁自评)。
+    E2-3 pass^k:case 声明 `pass_k > 1` 且 live 模式时,真跑 k 次、k 次全对才算过——
+    单次成功率 75% 的 agent,4 次全过只有约 21%,生产语义下只有 pass^k 才有意义
+    (真实客户不会给你八次机会)。replay 下忽略(回放确定,重跑无意义),报告标注。
     """
+    k = case.expect.pass_k if mode == "live" else 1
+    if k <= 1:
+        return await _run_case_once(
+            case,
+            mode=mode,
+            provider=provider,
+            model=model,
+            record=record,
+            judge_provider=judge_provider,
+            judge_model=judge_model,
+        )
+    runs: list[CaseResult] = []
+    saved_fixture: Path | None = None
+    for _ in range(k):
+        result, fixture_path = await _run_case_once(
+            case,
+            mode=mode,
+            provider=provider,
+            model=model,
+            record=record,
+            judge_provider=judge_provider,
+            judge_model=judge_model,
+        )
+        runs.append(result)
+        if fixture_path is not None:
+            saved_fixture = fixture_path
+    return _aggregate_pass_k(runs), saved_fixture
+
+
+def _aggregate_pass_k(runs: list[CaseResult]) -> CaseResult:
+    """k 次运行聚合成一条结果:全对才算过;失败要指明是第几次、挂在哪。"""
+    k = len(runs)
+    aggregated = CaseResult(
+        case_id=runs[0].case_id,
+        category=runs[0].category,
+        passed=all(item.passed for item in runs),
+        steps=max(item.steps for item in runs),
+        tool_names=runs[0].tool_names,
+        finish_reason=runs[0].finish_reason,
+        usage=runs[0].usage,
+        judge=next((item.judge for item in runs if item.judge is not None), None),
+        pass_k=k,
+        pass_k_runs=[item.passed for item in runs],
+    )
+    for item in runs[1:]:
+        aggregated.usage = aggregated.usage.merge(item.usage)
+    if not aggregated.passed:
+        for index, item in enumerate(runs, start=1):
+            if not item.passed:
+                detail = item.error or ";".join(item.failures)
+                aggregated.failures.append(f"pass^{k}:第 {index} 次运行失败:{detail}")
+    return aggregated
+
+
+async def _run_case_once(
+    case: Case,
+    *,
+    mode: str,
+    provider: str,
+    model: str,
+    record: bool = False,
+    judge_provider: str | None = None,
+    judge_model: str | None = None,
+) -> tuple[CaseResult, Path | None]:
+    """单次运行一条用例并判定(四层评分都在这里:确定性 → 端态 → judge)。"""
     result = CaseResult(case_id=case.id, category=case.category)
     chat_model: ChatModel
     fixture: Any = None
@@ -642,23 +712,44 @@ def render_markdown(report: SuiteReport, *, baseline: SuiteReport | None = None)
         if not cases:
             continue
         passed = sum(1 for item in cases if item.passed)
+        # E2-3:套件里出现 pass_k > 1 的用例时,表格加 pass^k 列——「k 次全对才算过」
+        # 的口径必须在报告里可见,不能只藏在结果字段里
+        show_pass_k = any(item.pass_k > 1 for item in cases)
         lines.append(f"## {title}")
         lines.append("")
-        lines.append("| 用例 | 结果 | 步数 | 工具序列 | 终态 | judge | 失败原因 |")
-        lines.append("|---|---|---|---|---|---|---|")
+        if show_pass_k:
+            lines.append("| 用例 | 结果 | pass^k | 步数 | 工具序列 | 终态 | judge | 失败原因 |")
+            lines.append("|---|---|---|---|---|---|---|---|")
+        else:
+            lines.append("| 用例 | 结果 | 步数 | 工具序列 | 终态 | judge | 失败原因 |")
+            lines.append("|---|---|---|---|---|---|---|")
         for item in cases:
             tools = " → ".join(item.tool_names) or "—"
             reason = item.error if item.error else ";".join(item.failures) or "—"
             judge_cell = "—" if item.judge is None else f"{item.judge.score}/5"
-            lines.append(
-                f"| {item.case_id} | {'通过' if item.passed else '**失败**'} | {item.steps} | "
-                f"{tools} | {item.finish_reason or '—'} | {judge_cell} | {reason} |"
+            row = f"| {item.case_id} | {'通过' if item.passed else '**失败**'} | "
+            if show_pass_k:
+                if item.pass_k > 1:
+                    marks = "".join("✓" if ok else "✗" for ok in item.pass_k_runs)
+                    k_cell = f"pass^{item.pass_k} {marks}" if marks else f"pass^{item.pass_k}"
+                else:
+                    k_cell = "1"
+                row += f"{k_cell} | "
+            row += (
+                f"{item.steps} | {tools} | {item.finish_reason or '—'} | {judge_cell} | {reason} |"
             )
+            lines.append(row)
         lines.append("")
-        lines.append(
+        stats = (
             f"通过率 {_rate(passed, len(cases))} · 平均步数 {_avg_steps(cases)}"
             f" · 本集 usage {_sum_usage(cases).budget_tokens} tokens"
         )
+        if show_pass_k:
+            if report.mode == "replay":
+                stats += " · pass^k 在回放模式下忽略(回放确定,重跑无意义)"
+            else:
+                stats += " · pass^k 口径:k 次全对才算过(单次通过是弱证据)"
+        lines.append(stats)
         lines.append("")
 
     if baseline is not None:
@@ -729,6 +820,8 @@ def load_json(path: Path) -> SuiteReport:
                 usage=Usage.model_validate(item.get("usage") or {}),
                 error=item.get("error"),
                 judge=judge,
+                pass_k=int(item.get("pass_k") or 1),
+                pass_k_runs=list(item.get("pass_k_runs") or []),
             )
         )
     return report
