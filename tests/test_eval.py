@@ -1072,6 +1072,72 @@ def test_pass_k_runs_round_trip_through_snapshot(tmp_path: Path) -> None:
     assert restored.cases[0].pass_k_runs == [True, True, True, True, False]
 
 
+# ------------------------------------------------------ 成本按步归因(E2-4)
+
+
+@pytest.mark.asyncio
+async def test_token_over_budget_fails_case() -> None:
+    """token 超预算:计为失败,失败原因给数字——质量持平但成本翻倍也是回归。"""
+    case = _case(
+        script=[{"text": "好了"}],
+        expect={"max_tokens": 5},  # 脚本单次 run 固定 20 tokens,预算 5 必超
+    )
+    result, _ = await run_case(case, mode="replay", provider="p", model="m")
+
+    assert not result.passed
+    budget_failure = next(item for item in result.failures if "超预算" in item)
+    assert "20" in budget_failure and "5" in budget_failure
+
+
+@pytest.mark.asyncio
+async def test_token_within_budget_passes_and_records_latency() -> None:
+    """预算内:通过;elapsed_ms 记录了真实延迟(>0,按步归因的第三项)。"""
+    case = _case(
+        script=[
+            {"tool_calls": [{"name": "multiply", "arguments": {"a": 2, "b": 3}}]},
+            {"text": "6"},
+        ],
+        expect={"tool_names": ["multiply"], "answer_contains": ["6"], "max_tokens": 10_000},
+    )
+    result, _ = await run_case(case, mode="replay", provider="p", model="m")
+
+    assert result.passed, result.failures
+    assert result.elapsed_ms > 0
+
+
+def test_report_cost_column_shows_token_and_latency() -> None:
+    """报告成本列:步数 → token → 延迟逐项可见;两步 vs 五步(同任务)成本差看得见。"""
+    report = SuiteReport(mode="replay", provider="p", model="m")
+    cheap = _result(case_id="c1")
+    cheap.elapsed_ms = 12.3
+    pricey = _result(case_id="c2", passed=False)
+    pricey.steps = 5
+    pricey.usage = Usage(input_tokens=250, output_tokens=100)
+    pricey.elapsed_ms = 456.7
+    report.cases = [cheap, pricey]
+
+    markdown = render_markdown(report)
+    assert "成本" in markdown
+    assert "15t · 12ms" in markdown  # cheap:10+5=15 tokens
+    assert "350t · 457ms" in markdown  # pricey:250+100=350 tokens,五步单更贵
+
+
+def test_baseline_diff_mentions_cost_change_with_same_steps() -> None:
+    """基线对比:步数没变但 token 涨了 → 给成本变化提示,不默默吞掉。"""
+    baseline = SuiteReport(mode="replay", provider="p", model="m")
+    before = _result(case_id="c1")
+    before.usage = Usage(input_tokens=10, output_tokens=5)
+    baseline.cases = [before]
+
+    report = SuiteReport(mode="replay", provider="p", model="m")
+    after = _result(case_id="c1")
+    after.usage = Usage(input_tokens=10, output_tokens=30)
+    report.cases = [after]
+
+    lines = render_markdown(report, baseline=baseline)
+    assert "成本变化 token 15 → 40" in lines
+
+
 @pytest.mark.asyncio
 async def test_env_tool_errors_are_backfilled_not_raised() -> None:
     """参数畸形 / 业务异常 → is_error 回填(可读错误),run 不炸,agent 可练习恢复。"""

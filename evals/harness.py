@@ -27,6 +27,7 @@ import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Literal
 
 from mainspring.agent import Agent
@@ -34,7 +35,7 @@ from mainspring.model import ChatModel, ModelProfile, Provider, TestModel
 from mainspring.runner import Runner
 from mainspring.testing import ReplayModel
 from mainspring.tool import tool
-from mainspring.types import Message, ModelResponse, RunEvent, ToolCall, Usage
+from mainspring.types import Message, ModelResponse, RunConfig, RunEvent, ToolCall, Usage
 
 CASES_DIR = Path(__file__).resolve().parent / "cases"
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
@@ -126,6 +127,9 @@ class Expect:
     # E2-3 pass^k:单次通过是弱证据;live 下真跑 k 次,k 次全对才算过(默认 1 = 单次)。
     # replay 下忽略(回放确定,重跑无意义),报告标注。
     pass_k: int = 1
+    # E2-4 token 预算:超了本身计为失败——质量持平但成本翻倍也是回归。
+    # 接 RunConfig.token_budget(运行中硬卡)+ 事后断言(失败原因给数字)。
+    max_tokens: int | None = None
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> Expect:
@@ -140,6 +144,7 @@ class Expect:
             output_criteria=raw.get("output_criteria"),
             end_state=raw.get("end_state"),
             pass_k=int(raw.get("pass_k") or 1),
+            max_tokens=raw.get("max_tokens"),
         )
 
 
@@ -230,6 +235,7 @@ class CaseResult:
     judge: Any = None  # JudgeVerdict | None:第二档评分(仅 output_criteria 用例)
     pass_k: int = 1  # E2-3:期望重跑次数(live 才生效)
     pass_k_runs: list[bool] = field(default_factory=list)  # k 次运行的逐次通过情况
+    elapsed_ms: float = 0.0  # E2-4:单次 run 墙钟延迟(报告按步归因:步数 → token → 延迟)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -253,6 +259,7 @@ class CaseResult:
             ),
             "pass_k": self.pass_k,
             "pass_k_runs": list(self.pass_k_runs),
+            "elapsed_ms": self.elapsed_ms,
         }
 
 
@@ -498,12 +505,17 @@ async def _run_case_once(
     env_instance = _build_env(case.env) if case.env else None
     agent = build_agent(case, chat_model, env_instance)
     log = EventLog()
+    # E2-4 预算接线:token 预算直接传 RunConfig(运行中硬卡,预算触发即收口),
+    # 事后在 _judge 里再断言一次并给出数字——两层合起来才叫「超预算计为失败」
+    cfg = RunConfig(token_budget=case.expect.max_tokens) if case.expect.max_tokens else None
+    started = perf_counter()
     try:
-        run_result = await Runner(sink=log).run(agent, case.prompt)
+        run_result = await Runner(sink=log).run(agent, case.prompt, cfg=cfg)
     except Exception as exc:  # 用例失败不等于 harness 崩:如实记下来继续跑下一条
         result.error = f"{type(exc).__name__}: {exc}"
         result.failures.append("run 抛错")
         return result, None
+    result.elapsed_ms = (perf_counter() - started) * 1000
 
     result.steps = log.steps
     # 「模型选择了哪些工具」以 tool_call 事件为准:被白名单拦住、调用未注册工具的
@@ -596,6 +608,11 @@ def _judge(case: Case, run_result: Any, log: EventLog, result: CaseResult) -> li
         errors = log.tool_errors
         if not any(expect.tool_error_contains in text for text in errors):
             failures.append(f"期望出现含「{expect.tool_error_contains}」的工具错误,实际 {errors}")
+    if expect.max_tokens is not None and result.usage.budget_tokens > expect.max_tokens:
+        # 事后断言:RunConfig 在运行中硬卡,这里补上可读的失败原因与数字
+        failures.append(
+            f"token {result.usage.budget_tokens} 超预算 {expect.max_tokens}(成本也是回归)"
+        )
     return failures
 
 
@@ -718,15 +735,19 @@ def render_markdown(report: SuiteReport, *, baseline: SuiteReport | None = None)
         lines.append(f"## {title}")
         lines.append("")
         if show_pass_k:
-            lines.append("| 用例 | 结果 | pass^k | 步数 | 工具序列 | 终态 | judge | 失败原因 |")
-            lines.append("|---|---|---|---|---|---|---|---|")
+            lines.append(
+                "| 用例 | 结果 | pass^k | 步数 | 成本 | 工具序列 | 终态 | judge | 失败原因 |"
+            )
+            lines.append("|---|---|---|---|---|---|---|---|---|")
         else:
-            lines.append("| 用例 | 结果 | 步数 | 工具序列 | 终态 | judge | 失败原因 |")
-            lines.append("|---|---|---|---|---|---|---|")
+            lines.append("| 用例 | 结果 | 步数 | 成本 | 工具序列 | 终态 | judge | 失败原因 |")
+            lines.append("|---|---|---|---|---|---|---|---|")
         for item in cases:
             tools = " → ".join(item.tool_names) or "—"
             reason = item.error if item.error else ";".join(item.failures) or "—"
             judge_cell = "—" if item.judge is None else f"{item.judge.score}/5"
+            # E2-4 成本按步归因:步数 → token → 延迟逐项可见——质量持平但成本翻倍也是回归
+            cost_cell = f"{item.usage.budget_tokens}t · {item.elapsed_ms:.0f}ms"
             row = f"| {item.case_id} | {'通过' if item.passed else '**失败**'} | "
             if show_pass_k:
                 if item.pass_k > 1:
@@ -736,7 +757,8 @@ def render_markdown(report: SuiteReport, *, baseline: SuiteReport | None = None)
                     k_cell = "1"
                 row += f"{k_cell} | "
             row += (
-                f"{item.steps} | {tools} | {item.finish_reason or '—'} | {judge_cell} | {reason} |"
+                f"{item.steps} | {cost_cell} | {tools} | {item.finish_reason or '—'}"
+                f" | {judge_cell} | {reason} |"
             )
             lines.append(row)
         lines.append("")
@@ -775,6 +797,12 @@ def _diff_lines(report: SuiteReport, baseline: SuiteReport) -> list[str]:
             fixed.append(f"- {item.case_id}:失败 → 通过")
         elif previous.steps != item.steps:
             lines.append(f"- {item.case_id}:步数 {previous.steps} → {item.steps}")
+        elif previous.usage.budget_tokens != item.usage.budget_tokens:
+            # E2-4:步数没变但成本变了也要提示——工具改成大输出、上下文膨胀都从这里现形
+            lines.append(
+                f"- {item.case_id}:成本变化 token {previous.usage.budget_tokens}"
+                f" → {item.usage.budget_tokens}"
+            )
     lines.extend(regressions or ["- 无回归"])
     lines.extend(fixed)
     lines.append("")
@@ -822,6 +850,7 @@ def load_json(path: Path) -> SuiteReport:
                 judge=judge,
                 pass_k=int(item.get("pass_k") or 1),
                 pass_k_runs=list(item.get("pass_k_runs") or []),
+                elapsed_ms=float(item.get("elapsed_ms") or 0.0),
             )
         )
     return report
