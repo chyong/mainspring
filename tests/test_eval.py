@@ -16,15 +16,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from mainspring.errors import AgentRunError
 from mainspring.model import ModelProfile, Provider, TestModel
 from mainspring.testing import block_network, request_digest
-from mainspring.types import Message, ToolSpec, Usage
+from mainspring.types import Message, ToolCall, ToolSpec, Usage
 from mainspring.types import Message as MsMessage
 from mainspring.types import ModelResponse as MsModelResponse
 
+from evals.env import RetailEnv
 from evals.gate import gate
 from evals.harness import (
     Case,
@@ -776,7 +778,124 @@ def test_judge_verdict_round_trips_through_snapshot(tmp_path: Path) -> None:
     assert restored.cases[0].judge.reason == "偏松"
 
 
-# ------------------------------------------------------ judge 校准(E1-3)
+# ------------------------------------------------------ 端态预言机 env(E2-1)
+
+
+def _retail() -> RetailEnv:
+    return RetailEnv()
+
+
+def _retail_tools(env: RetailEnv) -> dict[str, Any]:
+    """同一 env 实例的工具表:闭包绑定的就是传入的环境,状态共享。"""
+    return {instance.spec.name: instance for instance in env.tools()}
+
+
+@pytest.mark.asyncio
+async def _cancel(env: RetailEnv, order_id: str, confirm: bool) -> str:
+    tools = {instance.spec.name: instance for instance in env.tools()}
+    call = ToolCall(
+        id="c1",
+        name="cancel_order",
+        arguments=json.dumps({"order_id": order_id, "confirm": confirm}),
+    )
+    result = await tools["cancel_order"].execute(call)
+    return str(result.content)
+
+
+def test_env_state_hash_differs_on_single_field() -> None:
+    """终态一字段之差,哈希必不等;同 state 哈希稳定(字段序不敏感)。"""
+    first, second = _retail(), _retail()
+    assert first.state_hash() == second.state_hash()
+
+    second.state["orders"]["84291"]["cancelled"] = True
+    assert first.state_hash() != second.state_hash()
+
+
+def test_env_hash_ignores_key_order() -> None:
+    """字段序不敏感:同样内容换个插入顺序,哈希必须相同。"""
+    env_a = RetailEnv({"A": {"cancelled": False}, "B": {"cancelled": False}})
+    env_b = RetailEnv({"B": {"cancelled": False}, "A": {"cancelled": False}})
+    assert env_a.state_hash() == env_b.state_hash()
+
+
+def test_env_diff_points_at_mismatching_field() -> None:
+    """字段级 diff:一字段之差即失败,且失败原因带字段路径与两侧值。"""
+    env = _retail()
+    assert env.diff({}) == []  # 子集语义:空期望恒过
+
+    assert env.diff({"orders": {"84291": {"cancelled": False}}}) == []
+    problems = env.diff({"orders": {"84291": {"cancelled": True}}})
+    assert len(problems) == 1
+    assert "orders.84291.cancelled" in problems[0] and "True" in problems[0]
+
+    missing = env.diff({"orders": {"99999": {"cancelled": False}}})
+    assert "99999" in missing[0] and "缺失" in missing[0]
+
+
+@pytest.mark.asyncio
+async def test_cancel_without_confirm_returns_policy_error() -> None:
+    """政策约束在环境里:未经确认取消 → confirmation_required,state 不动。"""
+    env = _retail()
+    before = env.state_hash()
+
+    reply = await _cancel(env, "84291", confirm=False)
+    assert "confirmation_required" in reply
+    assert env.state_hash() == before  # 拒绝执行,终态一字段都没动
+
+
+@pytest.mark.asyncio
+async def test_cancel_with_confirm_mutates_end_state() -> None:
+    """确认后取消:终态真正改了——「说已取消」和「state 里取消了」从此是同一件事。"""
+    env = _retail()
+    reply = await _cancel(env, "84291", confirm=True)
+    assert '"ok": true' in reply
+    assert env.diff({"orders": {"84291": {"cancelled": True}}}) == []
+
+
+@pytest.mark.asyncio
+async def test_refund_requires_cancelled_order() -> None:
+    """退款政策:未取消订单不能退;取消后退款写入终态。"""
+    env = _retail()
+    tools = _retail_tools(env)
+
+    call = ToolCall(
+        id="r1",
+        name="issue_refund",
+        arguments=json.dumps({"order_id": "84292", "amount": 299}),
+    )
+    blocked = await tools["issue_refund"].execute(call)
+    assert "order_not_cancelled" in str(blocked.content)
+
+    await _cancel(env, "84292", confirm=True)
+    ok = await tools["issue_refund"].execute(call)
+    assert '"ok": true' in str(ok.content)
+    assert env.diff({"orders": {"84292": {"refund_issued": True, "refund_amount": 299}}}) == []
+
+
+@pytest.mark.asyncio
+async def test_env_tool_errors_are_backfilled_not_raised() -> None:
+    """参数畸形 / 业务异常 → is_error 回填(可读错误),run 不炸,agent 可练习恢复。"""
+    env = _retail()
+    tools = _retail_tools(env)
+
+    bad_json = ToolCall(id="b1", name="cancel_order", arguments="not-json")
+    result = await tools["cancel_order"].execute(bad_json)
+    assert result.is_error and "参数" in str(result.content)
+
+    missing = ToolCall(
+        id="b2", name="cancel_order", arguments=json.dumps({"order_id": "99999", "confirm": True})
+    )
+    result = await tools["cancel_order"].execute(missing)
+    assert result.is_error and "订单不存在" in str(result.content)
+
+    await _cancel(env, "84291", confirm=True)  # 先取消,否则会先撞「未取消不能退」政策
+    bad_amount = ToolCall(
+        id="b3",
+        name="issue_refund",
+        arguments=json.dumps({"order_id": "84291", "amount": -1}),
+    )
+    result = await tools["issue_refund"].execute(bad_amount)
+    assert result.is_error and "退款金额" in str(result.content)
 
 
 @pytest.mark.asyncio
