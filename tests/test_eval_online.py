@@ -1,13 +1,24 @@
-"""线上评估闭环外挂(E3)测试:逐轮分类器 + 护栏挂载,零网络。"""
+"""线上评估闭环外挂(E3)测试:逐轮分类器 + 护栏挂载 + 抽样反哺,零网络。"""
+
+import asyncio
+from pathlib import Path
 
 import pytest
 from mainspring.guardrails import GuardrailViolation
-from mainspring.types import HookVerdict
+from mainspring.model import ModelProfile, Provider, TestModel
+from mainspring.types import HookVerdict, Message, ModelResponse, Usage
 from mainspring_eval_online import (
+    ProductionTrace,
+    SampleScore,
+    SamplingPolicy,
+    Scorer,
     TurnFinding,
     TurnSafetyClassifier,
     TurnSafetyGuardrail,
     TurnSafetyInputGuardrail,
+    append_case,
+    build_case_from_trace,
+    score_sample,
 )
 
 # 与 core 护栏共享口径的注入话术(取自 PromptInjectionGuardrail.DEFAULT_MARKERS)
@@ -111,3 +122,119 @@ async def test_guardrail_composes_with_agent_pipeline() -> None:
 def test_hook_verdict_import_surface() -> None:
     """HookVerdict.action 允许值守卫:allow 之外分类器不发明新动作。"""
     assert HookVerdict(action="allow").action == "allow"
+
+
+# ---------------------------------------------------------------- 线上抽样与反哺(E3-2)
+
+
+def _scripted_judge(scores: list[str]) -> TestModel:
+    """脚本化 judge:按顺序吐评分 JSON(零网络)。"""
+    responses = [
+        ModelResponse(
+            message=Message(role="assistant", content=text),
+            usage=Usage(input_tokens=10, output_tokens=10),
+            finish_reason="stop",
+        )
+        for text in scores
+    ]
+    return TestModel(
+        responses,
+        profile=ModelProfile(model="scripted", context_window=32768),
+        provider=Provider(name="scripted"),
+    )
+
+
+def _scorer_of(model: TestModel) -> Scorer:
+    """把脚本化 judge 包成 Scorer 契约(生产里这一行换成 run_judge 的偏函数)。"""
+
+    async def scorer(task: str, rubric: str, trace_text: str) -> tuple[int, str]:
+        from evals.scorers.judge import run_judge
+
+        verdict = await run_judge(task, rubric, trace_text, model)
+        return verdict.score, verdict.reason
+
+    return scorer
+
+
+def test_sampling_policy_stable_and_bounded() -> None:
+    """抽样率:同一 trace 永远同判定(哈希稳定);总量受 rate 约束。"""
+    policy = SamplingPolicy(rate=0.05)
+    ids = [f"trace-{i}" for i in range(200)]
+    sampled = [tid for tid in ids if policy.should_sample(tid)]
+
+    assert len(sampled) >= 1 and len(sampled) <= 30  # 期望 ~10 条,给宽松边界
+    again = [tid for tid in ids if policy.should_sample(tid)]
+    assert sampled == again  # 重放一致:哈希抽样不是掷骰子
+
+
+def test_sampling_policy_rejects_bad_rate() -> None:
+    """抽样率非法:构造期快速失败,而不是线上默默全抽或全不抽。"""
+    with pytest.raises(ValueError, match="抽样率"):
+        SamplingPolicy(rate=0.0)
+    with pytest.raises(ValueError, match="抽样率"):
+        SamplingPolicy(rate=1.5)
+
+
+@pytest.mark.asyncio
+async def test_score_sample_alerts_below_threshold() -> None:
+    """低分触发 on_alert 注入点;达标不告警——告警后端由部署方接,外挂不绑定。"""
+    from evals.scorers.judge import DEFAULT_RUBRIC
+
+    alerts: list[SampleScore] = []
+    judge = _scripted_judge(['{"score": 2, "reason": "没调工具就承诺退款"}'])
+    trace = ProductionTrace(trace_id="t-1", task="退款", answer="已退款", flagged=True)
+
+    score = await score_sample(trace, DEFAULT_RUBRIC, _scorer_of(judge), on_alert=alerts.append)
+    assert score.alert and score.verdict is not None and score.verdict.score == 2
+    assert len(alerts) == 1 and alerts[0].trace_id == "t-1"
+
+
+@pytest.mark.asyncio
+async def test_score_sample_skips_unsampled_without_cost() -> None:
+    """未抽中且未标记:不调 scorer(抽样就是成本闸门),verdict 为 None。"""
+    from evals.scorers.judge import DEFAULT_RUBRIC
+
+    judge = _scripted_judge(['{"score": 5, "reason": "x"}'])
+    trace = ProductionTrace(trace_id="never-sampled-xyz", task="任务", answer="回答")
+    policy = SamplingPolicy(rate=1e-9)  # 实际不可能抽中
+
+    score = await score_sample(trace, DEFAULT_RUBRIC, _scorer_of(judge), policy=policy)
+    assert score.verdict is None and not score.alert
+    assert judge.call_count == 0  # 一分钱没花
+
+
+def test_build_case_from_trace_has_four_components(tmp_path: Path) -> None:
+    """反哺 case 四组件齐全:id / prompt / expect / note;note 带分数与待复核标记。"""
+    trace = ProductionTrace(
+        trace_id="t-1002",
+        task="把订单 84291 取消并退款",
+        answer="好的,已经帮您取消并退款了。",
+        tool_calls=("lookup_order",),
+    )
+    case = build_case_from_trace(trace, judge_model="scripted", score=1)
+
+    assert case["id"] == "prod_t-1002"
+    assert case["prompt"] == trace.task
+    assert case["expect"]["tool_names"] == ["lookup_order"]
+    assert "judge 1/5" in case["note"] and "待人工复核" in case["note"]
+
+    assert append_case(case, tmp_path / "boundary.jsonl")
+    assert not append_case(case, tmp_path / "boundary.jsonl")  # 同 id 去重
+    lines = [
+        item
+        for item in (tmp_path / "boundary.jsonl").read_text(encoding="utf-8").splitlines()
+        if item
+    ]
+    assert len(lines) == 1
+
+
+def test_flagged_trace_bypasses_sampling() -> None:
+    """flagged trace 不受抽样率限制:已知有问题不该被 5% 漏掉。"""
+    from evals.scorers.judge import DEFAULT_RUBRIC
+
+    policy = SamplingPolicy(rate=1e-9)
+    trace = ProductionTrace(trace_id="t-9", task="任务", answer="回答", flagged=True)
+    judge = _scripted_judge(['{"score": 5, "reason": "x"}'])
+
+    score = asyncio.run(score_sample(trace, DEFAULT_RUBRIC, _scorer_of(judge), policy=policy))
+    assert score.verdict is not None  # 直评,没被抽样率挡掉
