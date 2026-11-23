@@ -15,6 +15,8 @@ dependencies = [
 [project.optional-dependencies]
 # yaml 配置装载(T1-11):惰性导入,缺失时报安装提示;基础依赖红线不变
 config = ["pyyaml>=6.0"]
+# RAG 忠实度 Ragas 后端(E3-4):可选依赖组,不进默认安装;卸载后其余套件全绿
+eval-rag = ["ragas>=0.2"]
 
 [dependency-groups]
 # 收编全部 extras:裸 `uv sync` 一键装齐(T0-1 验收);

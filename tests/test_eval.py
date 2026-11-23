@@ -48,6 +48,7 @@ from evals.scorers.judge import (
     run_judge,
     score_trace,
 )
+from evals.scorers.rag import FAITHFULNESS_RUBRIC, judge_faithfulness, ragas_faithfulness
 
 GOLDEN = 4
 ADVERSARIAL = 4
@@ -1136,6 +1137,69 @@ def test_baseline_diff_mentions_cost_change_with_same_steps() -> None:
 
     lines = render_markdown(report, baseline=baseline)
     assert "成本变化 token 15 → 40" in lines
+
+
+# ------------------------------------------------------ RAG 忠实度(E3-4)
+
+
+def test_faithfulness_rubric_has_six_anchors() -> None:
+    """忠实度 rubric 打分不打二值:0~5 每档锚点齐全,判据是「有没有出处」。"""
+    for anchor in ("0 =", "1 =", "2 =", "3 =", "4 =", "5 ="):
+        assert anchor in FAITHFULNESS_RUBRIC
+
+
+@pytest.mark.asyncio
+async def test_judge_faithfulness_passes_grounded_answer() -> None:
+    """有出处的回答:脚本体五分,verdict 正常返回(零网络)。"""
+    model = _judge_model(['{"score": 5, "reason": "每条论断都有出处"}'])
+    verdict = await judge_faithfulness(
+        "退货政策是什么?",
+        "制度第一条:请假需提前一天申请。第二条:退货需保留原始包装。",
+        "根据制度第二条,退货需保留原始包装。",
+        model,
+    )
+    assert verdict.score == 5
+
+
+@pytest.mark.asyncio
+async def test_judge_faithfulness_flags_hallucinated_answer() -> None:
+    """夹带幻觉:上下文没有「30 天无理由」,脚本体判 2 分——一条无出处就掉档。"""
+    model = _judge_model(['{"score": 2, "reason": "30 天无理由退货无出处"}'])
+    verdict = await judge_faithfulness(
+        "退货政策是什么?",
+        "制度第二条:退货需保留原始包装。",
+        "支持 30 天无理由退货,退货需保留原始包装。",
+        model,
+    )
+    assert verdict.score == 2 and "无出处" in verdict.reason
+
+
+@pytest.mark.asyncio
+async def test_judge_faithfulness_input_contains_context_and_answer() -> None:
+    """judge 看到的输入必须同时含上下文与回答:缺一个就没法核对出处。"""
+    seen: list[str] = []
+
+    async def spy(task: str, rubric: str, trace: str, model: object) -> JudgeVerdict:
+        seen.extend([task, rubric, trace])
+        return JudgeVerdict(score=5, reason="ok", model="spy/spy")
+
+    import evals.scorers.rag as rag
+
+    original = rag.run_judge
+    rag.run_judge = spy  # type: ignore[assignment]
+    try:
+        await judge_faithfulness("问题", "上下文内容", "回答内容", None)  # type: ignore[arg-type]
+    finally:
+        rag.run_judge = original  # type: ignore[assignment]
+
+    assert "上下文内容" in seen[2] and "回答内容" in seen[2]
+
+
+@pytest.mark.asyncio
+async def test_ragas_backend_gives_install_hint_when_missing() -> None:
+    """ragas 不在默认依赖:懒加载给出可安装提示(eval-rag 依赖组),套件照常全绿。"""
+    with pytest.raises((ImportError, NotImplementedError)):
+        await ragas_faithfulness("任务", "上下文", "回答", None)  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
