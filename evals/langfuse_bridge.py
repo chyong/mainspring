@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from evals.harness import Case, CaseResult
+from evals.harness import Case
 
 # 数据集名固定:多套件场景再加新名字,不做动态拼接(手写名单易漂移)
 DATASET_NAME = "mainspring-eval-suite"

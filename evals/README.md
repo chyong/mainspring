@@ -116,3 +116,20 @@ uv run python scripts/record_judge_fixture.py --case calc_chain \
 4. 全套 `--mode replay` 必须全绿(CI 同款跑法)。
 
 夹具是数据,要提交;`report.md` / `report.json` 是每次跑都会变的产物,已进 `.gitignore`。
+
+## Langfuse 数据集实验(可选,与门禁无关)
+
+门禁判定只在离线回放里;Langfuse 是面板与实验对比层,分数不反过来改阈值。两步:
+
+```bash
+# 1) 用例 → dataset(id 即 case.id,重复同步幂等)
+uv run python scripts/sync_langfuse_dataset.py
+
+# 2) 真机实验:task 走 evals.harness.run_case live 路径(含 pass^k 与 judge)
+uv run python examples/langfuse_dataset_experiment.py \
+  --provider ollama --model qwen3:14b \
+  --judge-provider ollama --judge-model qwen3.5:9b
+```
+
+口径一致性由 `evals/langfuse_bridge.py` 保证:评分永远来自 evals.scorers /
+harness,Langfuse 侧只收纳。面板 Datasets → Experiments 可对比历轮运行。

@@ -18,11 +18,12 @@ import argparse
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from evals.harness import Case, load_suite  # noqa: E402
-from evals.langfuse_bridge import DATASET_NAME, case_to_item  # noqa: E402
+from evals.harness import Case, load_suite
+from evals.langfuse_bridge import DATASET_NAME, case_to_item
 
 
 def _connect() -> Any:
@@ -31,7 +32,8 @@ def _connect() -> Any:
         from langfuse import Langfuse
     except ImportError as exc:
         raise SystemExit(
-            "Langfuse SDK 未安装:uv add 'mainspring-langfuse[sdk]'(或 uv pip install 'langfuse>=4,<6')"
+            "Langfuse SDK 未安装:"
+            "uv add 'mainspring-langfuse[sdk]'(或 uv pip install 'langfuse>=4,<6')"
         ) from exc
     return Langfuse(
         public_key=os.getenv("LANGFUSE_PUBLIC_KEY", "pk-lf-local-mainspring"),
