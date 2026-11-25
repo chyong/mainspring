@@ -5,10 +5,17 @@
 """
 
 from mainspring_langfuse.sink import (
+    SCORE_NAMES,
     LangfuseClient,
     LangfuseSink,
     event_to_observation,
     langfuse_sink,
 )
 
-__all__ = ["LangfuseClient", "LangfuseSink", "event_to_observation", "langfuse_sink"]
+__all__ = [
+    "SCORE_NAMES",
+    "LangfuseClient",
+    "LangfuseSink",
+    "event_to_observation",
+    "langfuse_sink",
+]

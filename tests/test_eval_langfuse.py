@@ -1,8 +1,15 @@
-"""Langfuse 面板外挂(E3-3)测试:事件映射 + sink 树装配,Fake client 零 SDK 零网络。"""
+"""Langfuse 面板外挂(E3-3 trace / E3-4 score)测试:Fake client + Fake SDK,零网络。"""
+
+from __future__ import annotations
+
+import sys
+import types
+from contextlib import nullcontext
 
 import pytest
 from mainspring.types import RunEvent, Usage
 from mainspring_langfuse import LangfuseSink, event_to_observation
+from mainspring_langfuse.sink import _SdkAdapter
 
 
 def _event(
@@ -23,10 +30,13 @@ def _event(
 
 
 class _FakeClient:
-    """Fake Langfuse client:记录调用序;实现 LangfuseClient 协议的三个方法。"""
+    """Fake Langfuse client:记录调用序;实现 LangfuseClient 协议的全部方法。"""
 
     def __init__(self) -> None:
         self.calls: list[str] = []
+        self.scores: list[dict] = []
+        self.flush_count = 0
+        self.close_count = 0
         self._counter = 0
 
     def _handle(self, label: str) -> str:
@@ -55,6 +65,36 @@ class _FakeClient:
 
     def end(self, observation: object, *, metadata: dict | None = None) -> None:
         self.calls.append(f"end:{observation}")
+
+    def trace_id(self, observation: object) -> str:
+        return f"tid-{observation}"
+
+    def create_score(
+        self,
+        *,
+        name: str,
+        value: float | str,
+        trace_id: str,
+        data_type: str = "NUMERIC",
+        comment: str | None = None,
+        score_id: str | None = None,
+    ) -> None:
+        self.scores.append(
+            {
+                "name": name,
+                "value": value,
+                "trace_id": trace_id,
+                "data_type": data_type,
+                "comment": comment,
+                "score_id": score_id,
+            }
+        )
+
+    def flush(self) -> None:
+        self.flush_count += 1
+
+    def close(self) -> None:
+        self.close_count += 1
 
 
 def test_event_mapping_covers_core_event_face() -> None:
@@ -158,8 +198,172 @@ def test_sink_redacts_payloads_by_default() -> None:
     assert not any("sk-secret" in item for item in client.calls)
 
 
+def test_trace_id_survives_run_finish_and_is_readable_as_snapshot() -> None:
+    """trace_id 出口:run_finished 清活跃句柄但留档,写分/反哺都拿得到。"""
+    client = _FakeClient()
+    sink = LangfuseSink(client)
+
+    import asyncio
+
+    asyncio.run(sink.emit(_event("run_started", payload={"agent_name": "eval-x"})))
+    asyncio.run(sink.emit(_event("run_finished")))
+
+    assert sink.trace_id_for_run("r1") == "tid-run eval-x#1"
+    assert sink.trace_ids == {"r1": "tid-run eval-x#1"}
+    snapshot = sink.trace_ids
+    snapshot["r1"] = "tampered"
+    assert sink.trace_id_for_run("r1") == "tid-run eval-x#1"  # 快照是拷贝
+
+
+def test_score_run_writes_to_trace_with_idempotent_id() -> None:
+    """写分:带 trace_id / 类型 / 理由,score_id 默认幂等键,可显式覆盖。"""
+    client = _FakeClient()
+    sink = LangfuseSink(client)
+
+    import asyncio
+
+    asyncio.run(sink.emit(_event("run_started")))
+
+    sid = sink.score_run(
+        "r1", name="judge_quality", value=4, comment="步骤正确", score_id="calc_chain:judge"
+    )
+    assert sid == "calc_chain:judge"
+    assert client.scores == [
+        {
+            "name": "judge_quality",
+            "value": 4,
+            "trace_id": "tid-run agent#1",
+            "data_type": "NUMERIC",
+            "comment": "步骤正确",
+            "score_id": "calc_chain:judge",
+        }
+    ]
+
+    sink.score_run("r1", name="pass_k", value=0, data_type="BOOLEAN")
+    assert client.scores[1]["score_id"] == "r1:pass_k"
+
+
+def test_score_run_without_trace_id_raises_instead_of_silently_dropping() -> None:
+    """没有 trace 就写分是假绿:显式报错,不静默丢帧。"""
+    with pytest.raises(LookupError, match="没有 Langfuse trace_id"):
+        LangfuseSink(_FakeClient()).score_run("r9", name="judge_quality", value=1)
+
+
+def test_flush_and_context_manager_close_sdk() -> None:
+    """短脚本收尾:显式 flush 与 with 退出都先 flush 再 close。"""
+    client = _FakeClient()
+    sink = LangfuseSink(client)
+    sink.flush()
+    assert client.flush_count == 1 and client.close_count == 0
+
+    with LangfuseSink(client) as managed:
+        managed.flush()
+    assert client.flush_count == 3 and client.close_count == 1
+
+
+class _FakeObservation:
+    def __init__(self, name: str, trace_id: str) -> None:
+        self.name = name
+        self.trace_id = trace_id
+        self.updates: list[dict] = []
+        self.ended = False
+        self.children: list[_FakeObservation] = []
+        self.start_kwargs: dict = {}
+
+    def start_observation(self, *, name: str, **kwargs: object) -> _FakeObservation:
+        child = _FakeObservation(name, self.trace_id)
+        child.start_kwargs = dict(kwargs)
+        self.children.append(child)
+        return child
+
+    def update(self, **kwargs: object) -> None:
+        self.updates.append(dict(kwargs))
+
+    def end(self) -> None:
+        self.ended = True
+
+
+class _FakeSdk:
+    def __init__(self) -> None:
+        self.roots: list[_FakeObservation] = []
+        self.scores: list[dict] = []
+        self.flush_count = 0
+        self.shutdown_count = 0
+
+    def start_observation(
+        self, *, name: str, trace_context: dict, **kwargs: object
+    ) -> _FakeObservation:
+        root = _FakeObservation(name, trace_context["trace_id"])
+        self.roots.append(root)
+        return root
+
+    def create_score(self, **kwargs: object) -> None:
+        self.scores.append(dict(kwargs))
+
+    def flush(self) -> None:
+        self.flush_count += 1
+
+    def shutdown(self) -> None:
+        self.shutdown_count += 1
+
+
+@pytest.fixture
+def fake_sdk_module(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """Fake langfuse 模块:CI 没有 SDK 也能回归 v4/v5 适配器的精确调用。"""
+    propagated: list[dict] = []
+
+    def propagate_attributes(**kwargs: object) -> object:
+        propagated.append(dict(kwargs))
+        return nullcontext()
+
+    langfuse_mod = types.ModuleType("langfuse")
+    langfuse_mod.propagate_attributes = propagate_attributes
+    types_mod = types.ModuleType("langfuse.types")
+    types_mod.TraceContext = dict
+    monkeypatch.setitem(sys.modules, "langfuse", langfuse_mod)
+    monkeypatch.setitem(sys.modules, "langfuse.types", types_mod)
+    return propagated
+
+
+def test_sdk_adapter_uses_observation_api_and_injects_trace_id(
+    fake_sdk_module: list[dict],
+) -> None:
+    """v4/v5 适配器:start_observation + propagate_attributes + 自造 trace_context。"""
+    sdk = _FakeSdk()
+    adapter = _SdkAdapter(sdk)
+
+    root = adapter.start_trace("run x", metadata={"step_id": 0, "nil": None}, session_id="run-1")
+    span = adapter.start_span(root, "chat m", metadata={"model": "m"}, level="ERROR")
+    adapter.end(span, metadata={"level": "WARNING", "finish_reason": "stop"})
+    adapter.end(root)
+
+    assert len(sdk.roots) == 1 and len(root.children) == 1
+    assert len(root.trace_id) == 32 and span.trace_id == root.trace_id
+    assert fake_sdk_module == [{"session_id": "run-1"}, {"session_id": "run-1"}]
+    assert span.start_kwargs["level"] == "ERROR"  # level 建 span 时就带上,不靠事后 update
+    assert span.updates == [{"level": "WARNING"}, {"metadata": {"finish_reason": "stop"}}]
+    assert span.ended and root.ended
+
+
+def test_sdk_adapter_score_flush_and_shutdown(fake_sdk_module: list[dict]) -> None:
+    """写分与生命周期走 SDK v4/v5 不变的接口,关停优先 shutdown()。"""
+    sdk = _FakeSdk()
+    adapter = _SdkAdapter(sdk)
+    root = adapter.start_trace("run x")
+
+    adapter.create_score(
+        name="judge_quality", value=5, trace_id=adapter.trace_id(root), score_id="s1"
+    )
+    adapter.flush()
+    adapter.close()
+
+    assert sdk.scores[0]["trace_id"] == root.trace_id
+    assert sdk.scores[0]["score_id"] == "s1"
+    assert sdk.flush_count == 1 and sdk.shutdown_count == 1
+
+
 def test_langfuse_sdk_is_not_installed_in_ci() -> None:
-    """红线自证:CI 禁网不装 langfuse SDK,默认依赖里没有它——套件照常全绿。"""
+    """红线自证:默认依赖里没有 langfuse SDK——CI 禁网不装,套件照常全绿。"""
     try:
         import langfuse  # noqa: F401
 

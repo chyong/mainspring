@@ -1,7 +1,7 @@
 [project]
 name = "mainspring-langfuse"
-version = "0.1.0"
-description = "mainspring 外挂:Langfuse trace 面板导出(E3-3,自托管,可选依赖)"
+version = "0.2.0"
+description = "mainspring 外挂:Langfuse trace + score 面板导出(E3-3/E3-4,自托管,可选依赖)"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
@@ -10,9 +10,9 @@ dependencies = [
 
 [project.optional-dependencies]
 # langfuse SDK 永不进默认依赖:CI 禁网不装,卸载后核心套件全绿;
-# 需要面板时显式引入。注意:SDK 大版本须与自托管服务端匹配
-# (v2 服务端 → langfuse 2.x;v3 服务端 → langfuse 3.x),适配器按版本自动选择
-sdk = ["langfuse>=2.59,<4"]
+# v4/v5 共用 observation-first 接口;SDK v5 要求服务端 >=4.59.0,
+# v4 要求服务端 >=3.63.0。本地/自托管请先升服务端再升 SDK。
+sdk = ["langfuse>=4,<6"]
 
 [tool.uv.sources]
 mainspring = { workspace = true }
