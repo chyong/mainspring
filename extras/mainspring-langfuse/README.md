@@ -17,7 +17,8 @@
 # SDK 永不进默认依赖(CI 禁网不装,卸载后核心套件全绿)
 uv add "mainspring-langfuse[sdk]"
 
-# 本地 v4 栈:与旧 v2 栈并存,宿主端口 3001
+# 本地 v4 栈:宿主端口 3001,数据主体在项目目录 langfuse-v4-data/(不入库);
+# ClickHouse 因 Windows 绑定挂载无法 rename part,独用 Linux 命名卷
 docker compose -f docker-compose.langfuse-v4.yml up -d
 ```
 
@@ -28,7 +29,7 @@ docker compose -f docker-compose.langfuse-v4.yml up -d
 | Python v5 | **v4.59.0+** | 支持,推荐(`create_score` / `flush` 未变,关停走 `shutdown`) |
 
 **先升服务端,再升 SDK**。v3 只收到 2027-01-31 的安全补丁;v4 已是 GA。
-本地 v2 compose 保留仅供历史对照,新代码一律打 3001 的 v4 栈。
+旧 v2 栈与 `docker-compose.langfuse.yml` 已删除,新代码一律打 3001 的 v4 栈。
 
 ## 跑法
 

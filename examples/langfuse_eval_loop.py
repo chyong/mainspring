@@ -1,6 +1,6 @@
 """示例:Langfuse 评估回写闭环(E3-4)——trace 面板 + 五类 score + 可靠 flush。
 
-前置(本地 v4 栈,与旧 v2 栈并存):
+前置(本地 v4 栈,数据主体在 mainspring/langfuse-v4-data/,ClickHouse 用 Linux 卷):
 
     docker compose -f docker-compose.langfuse-v4.yml up -d
     uv run python examples/langfuse_eval_loop.py
@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import uuid
 from pathlib import Path
 
 # 示例依赖仓库本地的 evals/(评测层不进 extras 依赖):以脚本方式运行时把仓库根加进 path
@@ -24,7 +25,9 @@ from mainspring_langfuse import SCORE_NAMES, langfuse_sink
 HOST = os.getenv("LANGFUSE_HOST", "http://127.0.0.1:3001")
 PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY", "pk-lf-local-mainspring")
 SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY", "sk-lf-local-mainspring")
-RUN_ID = "eval-demo-001"
+# 每次运行换 ID:score_id = {run_id}:{name} 是全局幂等键,固定 RUN_ID 会把新分数
+# 覆盖到旧 trace 上(同一个 score_id 只能指向一条 trace),历史样本就被篡改了。
+RUN_ID = f"eval-demo-{uuid.uuid4().hex[:8]}"
 
 
 def _event(type_: str, payload: dict, step_id: int = 0) -> RunEvent:

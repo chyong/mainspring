@@ -1,5 +1,9 @@
-# Langfuse v4 本地自托管栈(SDK v4/v5 真机验证):与旧 v2 栈并存,宿主端口 3001,数据卷独立。
+# Langfuse v4 本地自托管栈(SDK v4/v5 真机验证):宿主端口 3001,旧 v2 栈已删除。
 # 用法:docker compose -f docker-compose.langfuse-v4.yml up -d
+# 配置在本文件,postgres / clickhouse-logs / minio 的数据实体在 ./langfuse-v4-data/,
+# 落在 mainspring 项目目录下,随项目备份/迁移;删容器不丢数据,删目录才会。
+# ClickHouse 例外:提交 part 时对目录做 rename,Windows 绑定挂载在持有文件句柄时会拒绝,
+# 故它用 Linux 命名卷 lfv4-clickhouse-data(数据不在项目目录,但写入可靠)。
 # 首启由 LANGFUSE_INIT_* 自动建用户/组织/项目/API key,无需进 UI 手工注册。
 # 所有口令仅用于本机回环,换机器必须重生成;不进 CI,不对外暴露除 3001 以外的端口。
 name: mainspring-langfuse-v4
@@ -45,7 +49,7 @@ services:
       TZ: UTC
       PGTZ: UTC
     volumes:
-      - lfv4-postgres-data:/var/lib/postgresql/data
+      - ./langfuse-v4-data/postgres:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U mainspring -d langfuse"]
       interval: 5s
@@ -64,7 +68,7 @@ services:
       CLICKHOUSE_PASSWORD: clickhouse
     volumes:
       - lfv4-clickhouse-data:/var/lib/clickhouse
-      - lfv4-clickhouse-logs:/var/log/clickhouse-server
+      - ./langfuse-v4-data/clickhouse-logs:/var/log/clickhouse-server
     healthcheck:
       test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1"]
       interval: 5s
@@ -93,7 +97,7 @@ services:
       MINIO_ROOT_USER: minio
       MINIO_ROOT_PASSWORD: miniosecret
     volumes:
-      - lfv4-minio-data:/data
+      - ./langfuse-v4-data/minio:/data
     restart: unless-stopped
 
   lfv4-worker:
@@ -148,7 +152,5 @@ services:
     restart: unless-stopped
 
 volumes:
-  lfv4-postgres-data:
+  # Windows 绑定挂载无法可靠 rename 数据 part,ClickHouse 独用 Linux 卷
   lfv4-clickhouse-data:
-  lfv4-clickhouse-logs:
-  lfv4-minio-data:
