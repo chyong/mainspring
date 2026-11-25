@@ -18,6 +18,7 @@ from mainspring.runner import Runner
 from mainspring.types import Message, ToolCall, Usage
 from mainspring_server import create_app
 from mainspring_server.agui import encode_run
+from mainspring_server.trace_export import build_langfuse_downstream
 
 
 def _calls_response(*specs: tuple[str, str, dict[str, Any]]) -> ModelResponse:
@@ -58,6 +59,28 @@ def _make_app(responses: list[Any], sink: ListSink) -> Any:
     )
     runner = Runner(sink=sink)
     app = create_app(runner=runner, agent=agent, deps_factory=TodoBoard)
+    return app, model
+
+
+def _make_app_downstream(responses: list[Any], downstream: list[Any]) -> Any:
+    """下游导出档:FanoutSink 的 downstream 注入位走 create_app 完整装配面。"""
+    from mainspring_coding_tools import TodoBindingHook, TodoBoard, build_todo_tools
+
+    model = TestModel(responses)
+    agent = Agent(
+        name="server-test",
+        instructions="测试助手",
+        model=model,
+        tools=build_todo_tools(),
+        hooks=[TodoBindingHook()],
+    )
+    runner = Runner(sink=ListSink())
+    app = create_app(
+        runner=runner,
+        agent=agent,
+        deps_factory=TodoBoard,
+        event_downstream=downstream,
+    )
     return app, model
 
 
@@ -181,3 +204,120 @@ async def test_two_runs_two_connections_no_cross_stream() -> None:
     assert registry.get(run_a) is not None and registry.get(run_b) is not None
     assert {e.run_id for e in registry.get(run_a).raw_events} == {run_a}
     assert {e.run_id for e in registry.get(run_b).raw_events} == {run_b}
+
+
+async def test_downstream_receives_redacted_events() -> None:
+    """下游导出:Langfuse 等面板 sink 收到与通道同一份脱敏事件,run 收口即全量。"""
+    downstream = ListSink()
+    app, model = _make_app_downstream(
+        [_calls_response(("c1", "todo_add", {"title": "读代码"})), "任务已记下"],
+        [downstream],
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
+        run_id = await _post_run(client)
+        channel = app.state.ms.registry.get(run_id)
+        assert channel is not None
+        await channel.task
+        frames = await _collect_sse(client, f"/runs/{run_id}/events", stop_types={"RUN_FINISHED"})
+    model.assert_exhausted()
+    assert downstream.events, "下游 sink 一条都没收到:FanoutSink 没转发"
+    assert {e.run_id for e in downstream.events} == {run_id}  # 只收自己的 run
+    assert downstream.events[-1].type == "run_finished"  # 收口事件也转发(写分前置)
+    # 下游与通道同源:逐事件一一对应(同一份脱敏对象语义,非重放)
+    assert [e.type for e in downstream.events] == [e.type for e in channel.raw_events]
+    assert len(frames) == len(channel.buffer)
+
+
+async def test_downstream_failure_does_not_break_run() -> None:
+    """下游导出挂了只 warning 不上抛:面板是锦上添花,前端流与运行照常收口。"""
+
+    class BrokenSink:
+        async def emit(self, event: Any) -> None:
+            raise RuntimeError("面板挂了")
+
+    downstream = BrokenSink()
+    app, model = _make_app_downstream(
+        [_calls_response(("c1", "todo_add", {"title": "读代码"})), "任务已记下"],
+        [downstream],
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:
+        run_id = await _post_run(client)
+        frames = await _collect_sse(client, f"/runs/{run_id}/events", stop_types={"RUN_FINISHED"})
+    model.assert_exhausted()
+    assert frames[-1]["event"] == "RUN_FINISHED"  # 运行照常收口
+    assert frames[0]["event"] == "RUN_STARTED"
+
+
+async def test_build_langfuse_downstream_unset_env_is_none(monkeypatch: Any) -> None:
+    """env 未配 = None 零开销:不 import 外挂、不建连接,默认行为不变。"""
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+    assert build_langfuse_downstream() is None
+
+
+async def test_build_langfuse_downstream_missing_extra_hard_fails(monkeypatch: Any) -> None:
+    """env 显式点名而外挂缺失 = 硬失败 SystemExit,不静默降级(与 --memory-db 同口径)。"""
+    import builtins
+
+    import pytest
+
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-test")
+    real_import = builtins.__import__
+
+    def fake_import(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "mainspring_langfuse":
+            raise ImportError("外挂未安装(模拟)")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    with pytest.raises(SystemExit, match="mainspring-langfuse"):
+        build_langfuse_downstream()
+
+
+async def test_langfuse_export_flushes_on_finish() -> None:
+    """终态即 flush:run_finished 到达才把批次推给服务端;aclose 等在途 flush 再关。"""
+    from mainspring_server.trace_export import LangfuseExport
+
+    class FakeSink:
+        def __init__(self) -> None:
+            self.events: list[str] = []
+            self.flushed = 0
+            self.closed = False
+
+        async def emit(self, event: Any) -> None:
+            self.events.append(event.type)
+
+        def flush(self) -> None:
+            self.flushed += 1
+
+        def close(self) -> None:
+            self.closed = True
+
+    sink = FakeSink()
+    export = LangfuseExport(sink)
+    for type_ in ("run_started", "llm_call", "run_finished"):
+        await export.emit(_event_stub(type_))
+    assert sink.events == ["run_started", "llm_call", "run_finished"]
+    # to_thread 异步调度,给在途任务一个让步窗口再断言
+    for _ in range(10):
+        if sink.flushed:
+            break
+        await asyncio.sleep(0)
+    assert sink.flushed == 1  # 只有终态触发 flush
+    await export.aclose()
+    assert sink.closed
+    await export.aclose()  # 幂等:重复收口无害
+
+
+def _event_stub(type_: str) -> Any:
+    from mainspring.types import RunEvent
+
+    return RunEvent(
+        run_id="run_test",
+        parent_run_id=None,
+        step_id=0,
+        seq=0,
+        type=type_,  # type: ignore[arg-type]
+        payload={"agent_name": "t"},
+    )

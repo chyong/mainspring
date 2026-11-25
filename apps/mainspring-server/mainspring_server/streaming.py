@@ -24,7 +24,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +61,7 @@ class AppState:
         previewer: Callable[[Any], dict[str, Any]] | None = None,
         run_config: Any | None = None,
         uploads_dir: Path | None = None,
+        event_downstream: Sequence[Any] | None = None,
     ) -> None:
         self.runner = runner
         self.agent = agent
@@ -94,9 +95,14 @@ class AppState:
         )
         if runner is not None:
             # 事件面接管:Runner 的 sink 换成 fan-out,终端原有消费方由装配层
-            # 自行决定是否经 FanoutSink 转发(本卡直接替换,core 不动)
+            # 自行决定是否经 FanoutSink 转发(本卡直接替换,core 不动)。
+            # downstream = 可选导出层(Langfuse 面板等),发的是同一份脱敏事件
+            event_downstream = event_downstream or ()
             runner.sink = FanoutSink(
-                self.registry, approvals=self.approval_log, sessions=self.session_index
+                self.registry,
+                approvals=self.approval_log,
+                sessions=self.session_index,
+                downstream=event_downstream,
             )
 
 
@@ -187,6 +193,11 @@ class FanoutSink:
     emit 全程非阻塞(队列 put_nowait),遵守「慢 sink 拖慢运行」的内核约定;
     脱敏在本层完成,通道内不重复。
 
+    **可选下游导出(``downstream``)**:装配层注入的外发 sink(Langfuse 面板等),
+    收到的是与通道同一份脱敏事件(不二次脱敏,导出层自己再滤一遍也无害)。
+    下游失败只 warning 不上抛——面板是锦上添花,不能拖垮运行;这与「慢 sink
+    不反压」同纪律:导出层挂了,前端流和运行照常。
+
     **唯一例外是审批事件(T19)**:approval_pending / approval_resolved 是挂起边界,
     一次 run 最多几条,且随后就要等人介入。这里先 ``await`` 把展示记录落盘再
     publish,保证「前端看到卡片时记录已可查」与内核「先落库后发事件」同纪律。
@@ -199,10 +210,12 @@ class FanoutSink:
         registry: RunRegistry,
         approvals: ApprovalLog | None = None,
         sessions: SessionIndex | None = None,
+        downstream: Sequence[Any] | None = None,
     ) -> None:
         self._registry = registry
         self._approvals = approvals
         self._sessions = sessions
+        self._downstream: list[Any] = list(downstream or [])
 
     async def _record_approval(self, channel: RunChannel, event: RunEvent) -> None:
         """审批事件 → 会话展示记录;单轮无会话 run 不登记(索引里查不到 thread_id)。"""
@@ -241,7 +254,17 @@ class FanoutSink:
         channel = self._registry.get_or_create(event.run_id)
         if event.type in {"approval_pending", "approval_resolved"}:
             await self._record_approval(channel, event)
-        channel.publish(redact_event(event))
+        redacted = redact_event(event)
+        channel.publish(redacted)
+        for sink in self._downstream:
+            try:
+                await sink.emit(redacted)
+            except Exception:
+                _logger.warning(
+                    "%s 下游导出 sink 失败(忽略,不拖垮运行) sink=%s",
+                    run_prefix(event.run_id),
+                    type(sink).__name__,
+                )
 
 
 class RunRegistry:

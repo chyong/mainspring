@@ -133,3 +133,10 @@ uv run python examples/langfuse_dataset_experiment.py \
 
 口径一致性由 `evals/langfuse_bridge.py` 保证:评分永远来自 evals.scorers /
 harness,Langfuse 侧只收纳。面板 Datasets → Experiments 可对比历轮运行。
+
+### Web 端(server)对话的 trace
+
+server 的对话轨迹与评测链路无关,装配层按 env 选装:`LANGFUSE_PUBLIC_KEY` +
+`LANGFUSE_SECRET_KEY` 同时设置即接 Langfuse 导出,run 收口自动 flush,对话结束
+Traces 页立即可见;未设 = 零开销(host 用 `LANGFUSE_BASE_URL`,缺省本机 3001)。
+对话 trace 只观测不评分——评分口径仍只来自上面两步。

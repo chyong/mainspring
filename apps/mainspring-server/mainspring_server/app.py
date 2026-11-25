@@ -645,6 +645,7 @@ def create_app(
     auth_token: str | None = None,
     cors_origins: Sequence[str] | None = None,
     static_dir: Any | None = None,
+    event_downstream: Sequence[Any] | None = None,
 ) -> FastAPI:
     """构造 ASGI app;装配对象由注入方提供(None 保持骨架 501)。
 
@@ -679,6 +680,7 @@ def create_app(
         previewer=previewer,
         run_config=run_config,
         uploads_dir=uploads_dir,
+        event_downstream=event_downstream,
     )
     if cors_origins:
         app.add_middleware(

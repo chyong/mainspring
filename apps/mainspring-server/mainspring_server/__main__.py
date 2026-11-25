@@ -22,6 +22,11 @@ postgres 档记忆同库 pg,其余档 SQLite ``.mainspring/memory.sqlite``;
 **MCP 接入(T15-⑧)**:yaml `mcp.servers` 配了才接(stdio / Streamable HTTP),
 连接与 uvicorn 同一事件循环;MCP 工具追加在编码工具集之后,**默认 require_approval**;
 外挂缺失或连接失败 = 硬失败不静默降级。
+
+**Langfuse 轨迹导出(env 门控选装)**:`LANGFUSE_PUBLIC_KEY` + `LANGFUSE_SECRET_KEY`
+同时设置才接——Web 对话的 run 收口即推面板(终态自动 flush);未设 = 零开销,
+不 import 外挂;配了而 `mainspring-langfuse[sdk]` 缺失 = 硬失败不静默降级。
+host 用 `LANGFUSE_BASE_URL` 覆盖(缺省本机 3001,对齐 compose v4 栈)。
 """
 
 from __future__ import annotations
@@ -50,6 +55,7 @@ from mainspring_coding_tools import CommandPolicy, SafetyPolicy, preview_diff_pa
 from mainspring_sandbox import SubprocessEngine
 
 from .app import AUTH_TOKEN_ENV, create_app
+from .trace_export import build_langfuse_downstream
 
 # 会话索引默认落盘(T15-②a):JSON 登记表,进程重启后侧栏会话列表不丢;
 # 会话内容本就在 core store(SQLite),登记表恢复后历史照常读回。
@@ -304,6 +310,8 @@ async def _serve(args: argparse.Namespace) -> None:
     """
     config = load_config_file(args.config)
     mcp_clients, mcp_tools = await build_mcp_tools(config)
+    # Langfuse 轨迹导出(env 门控选装):未配 = None 零开销;配了而外挂缺失 = 硬失败
+    downstream = build_langfuse_downstream()
     app: Any = None  # finally 要收口 pg 连接池,装配中途失败时也不能 UnboundLocalError
     try:
         agent = build_agent(config)
@@ -364,6 +372,7 @@ async def _serve(args: argparse.Namespace) -> None:
             static_dir=args.web_dist,
             run_config=build_run_budget(config),  # T15-④:运行预算默认开启,yaml 可覆盖
             uploads_dir=root / "uploads",  # T15-⑤:上传落盘 <root>/uploads,read_file 可直读
+            event_downstream=[downstream] if downstream is not None else None,
         )
         if not args.memory_sessions:
             await app.state.ms.session_index.load()
@@ -372,6 +381,8 @@ async def _serve(args: argparse.Namespace) -> None:
     finally:
         if app is not None:
             await app.state.ms.approval_log.aclose()
+        if downstream is not None:
+            await downstream.aclose()  # 在途 flush 收尾 + SDK shutdown,trace 不丢尾帧
         for client in mcp_clients:
             await client.aclose()
 
