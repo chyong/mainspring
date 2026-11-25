@@ -14,10 +14,13 @@ run_finished / run_failed 时调度 ``to_thread(flush)``——flush 是网络调
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from typing import Any
 
 __all__ = ["LangfuseExport", "build_langfuse_downstream"]
+
+_logger = logging.getLogger("mainspring.server.trace_export")
 
 # host 缺省对齐本仓库 v4 自托管栈(docker-compose.langfuse-v4.yml,端口 3001)
 DEFAULT_LANGFUSE_HOST = "http://127.0.0.1:3001"
@@ -27,11 +30,16 @@ def build_langfuse_downstream() -> Any | None:
     """按环境变量装配 Langfuse 导出 sink;未配 = None(零开销)。
 
     env:``LANGFUSE_PUBLIC_KEY`` + ``LANGFUSE_SECRET_KEY`` 同时设置才启用;
-    host 可用 ``LANGFUSE_BASE_URL`` 覆盖。
+    host 可用 ``LANGFUSE_BASE_URL`` 覆盖。启用与否都留日志:选装是静默门控,
+    没有这行日志,「trace 没上面板」永远查不到是没启用还是导出挂了。
     """
     public_key = os.getenv("LANGFUSE_PUBLIC_KEY")
     secret_key = os.getenv("LANGFUSE_SECRET_KEY")
     if not (public_key and secret_key):
+        _logger.info(
+            "Langfuse 轨迹导出未启用(LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY 未设,"
+            "Web 对话 trace 不会上面板)"
+        )
         return None
     try:
         from mainspring_langfuse import langfuse_sink
@@ -40,13 +48,9 @@ def build_langfuse_downstream() -> Any | None:
             "LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY 已设置,但 mainspring-langfuse"
             " 外挂未安装;请 uv add 'mainspring-langfuse[sdk]' 后重试"
         ) from exc
-    return LangfuseExport(
-        langfuse_sink(
-            public_key=public_key,
-            secret_key=secret_key,
-            host=os.getenv("LANGFUSE_BASE_URL", DEFAULT_LANGFUSE_HOST),
-        )
-    )
+    host = os.getenv("LANGFUSE_BASE_URL", DEFAULT_LANGFUSE_HOST)
+    _logger.info("Langfuse 轨迹导出已启用:Web 对话 run 收口即推 %s", host)
+    return LangfuseExport(langfuse_sink(public_key=public_key, secret_key=secret_key, host=host))
 
 
 class LangfuseExport:
