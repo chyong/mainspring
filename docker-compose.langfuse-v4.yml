@@ -1,0 +1,152 @@
+# Langfuse v4 本地自托管栈(SDK v4/v5 真机验证):与旧 v2 栈并存,宿主端口 3001,数据卷独立。
+# 用法:docker compose -f docker-compose.langfuse-v4.yml up -d
+# 首启由 LANGFUSE_INIT_* 自动建用户/组织/项目/API key,无需进 UI 手工注册。
+# 所有口令仅用于本机回环,换机器必须重生成;不进 CI,不对外暴露除 3001 以外的端口。
+name: mainspring-langfuse-v4
+
+x-langfuse-env: &langfuse-env
+  NEXTAUTH_URL: http://localhost:3001
+  NEXTAUTH_SECRET: 6f1d3c0b7a5e9284d6c1f0b3a7e5d9c2
+  DATABASE_URL: postgresql://mainspring:mainspring@lfv4-postgres:5432/langfuse
+  SALT: 8d1f0b1f9b4c4f16a4e6cf2a0d3c7b15
+  ENCRYPTION_KEY: 2ac27e829fe62a0f2fd4dcdf0a95c62756a47de02e128afe48b6c789537a790d
+  TELEMETRY_ENABLED: "false"
+  LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
+  CLICKHOUSE_URL: http://lfv4-clickhouse:8123
+  CLICKHOUSE_MIGRATION_URL: clickhouse://lfv4-clickhouse:9000
+  CLICKHOUSE_USER: clickhouse
+  CLICKHOUSE_PASSWORD: clickhouse
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  REDIS_HOST: lfv4-redis
+  REDIS_PORT: "6379"
+  REDIS_AUTH: lfv4redis
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: miniosecret
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://lfv4-minio:9000
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+  LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: miniosecret
+  LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://lfv4-minio:9000
+  LANGFUSE_S3_MEDIA_UPLOAD_INTERNAL_ENDPOINT: http://lfv4-minio:9000
+  LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+
+services:
+  lfv4-postgres:
+    image: postgres:16-alpine
+    container_name: mainspring-lfv4-postgres
+    environment:
+      POSTGRES_USER: mainspring
+      POSTGRES_PASSWORD: mainspring
+      POSTGRES_DB: langfuse
+      TZ: UTC
+      PGTZ: UTC
+    volumes:
+      - lfv4-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mainspring -d langfuse"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  lfv4-clickhouse:
+    # v4 的 events_full 表用到新语法,25.x 会在 migration 39 报 CREATE TABLE 失败
+    image: clickhouse/clickhouse-server:26.3.62.3
+    container_name: mainspring-lfv4-clickhouse
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: clickhouse
+    volumes:
+      - lfv4-clickhouse-data:/var/lib/clickhouse
+      - lfv4-clickhouse-logs:/var/log/clickhouse-server
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 3s
+    restart: unless-stopped
+
+  lfv4-redis:
+    image: redis:7.4-alpine
+    container_name: mainspring-lfv4-redis
+    command: ["redis-server", "--requirepass", "lfv4redis", "--maxmemory-policy", "noeviction"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a lfv4redis ping | grep -q PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  lfv4-minio:
+    image: minio/minio:latest
+    container_name: mainspring-lfv4-minio
+    entrypoint: sh
+    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: miniosecret
+    volumes:
+      - lfv4-minio-data:/data
+    restart: unless-stopped
+
+  lfv4-worker:
+    image: langfuse/langfuse-worker:4
+    container_name: mainspring-lfv4-worker
+    depends_on:
+      lfv4-postgres:
+        condition: service_healthy
+      lfv4-clickhouse:
+        condition: service_healthy
+      lfv4-redis:
+        condition: service_healthy
+      lfv4-minio:
+        condition: service_started
+    environment:
+      <<: *langfuse-env
+    restart: unless-stopped
+
+  lfv4-web:
+    image: langfuse/langfuse:4
+    container_name: mainspring-lfv4-web
+    depends_on:
+      lfv4-postgres:
+        condition: service_healthy
+      lfv4-clickhouse:
+        condition: service_healthy
+      lfv4-redis:
+        condition: service_healthy
+      lfv4-minio:
+        condition: service_started
+    environment:
+      <<: *langfuse-env
+      LANGFUSE_INIT_ORG_ID: mainspring-local
+      LANGFUSE_INIT_ORG_NAME: mainspring-local
+      LANGFUSE_INIT_PROJECT_ID: mainspring-eval
+      LANGFUSE_INIT_PROJECT_NAME: mainspring-eval
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: pk-lf-local-mainspring
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: sk-lf-local-mainspring
+      LANGFUSE_INIT_USER_EMAIL: eval@mainspring.local
+      LANGFUSE_INIT_USER_NAME: mainspring-eval
+      LANGFUSE_INIT_USER_PASSWORD: mainspring-local-only
+    ports:
+      - "3001:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:3000/api/public/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    restart: unless-stopped
+
+volumes:
+  lfv4-postgres-data:
+  lfv4-clickhouse-data:
+  lfv4-clickhouse-logs:
+  lfv4-minio-data:
