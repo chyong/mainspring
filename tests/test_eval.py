@@ -43,6 +43,12 @@ from evals.harness import (
     save_json,
     validate_judge_config,
 )
+from evals.langfuse_bridge import (
+    case_to_item,
+    dataset_item_to_case,
+    evaluations_from_result_dict,
+    expect_to_dict,
+)
 from evals.scorers.calibrate import measure_agreement, measure_variance
 from evals.scorers.judge import (
     DEFAULT_RUBRIC,
@@ -1440,3 +1446,81 @@ async def test_agreement_rate_and_threshold_advice() -> None:
     assert bad.rate == 0.6 and not bad.calibrated
     advice = bad.advice()
     assert advice is not None and "s0" in advice and "收紧" in advice
+
+
+# ---------------------------------------------------------------------------
+# Langfuse 桥接层(E3-4 实操):转换口径与离线 harness 一致,纯函数零 SDK 依赖
+# ---------------------------------------------------------------------------
+
+
+def test_bridge_case_to_item_roundtrip() -> None:
+    """case → item → case 还原后,装配声明与期望字段必须一字不差。"""
+    case = _case(
+        id="calc_chain",
+        category="golden",
+        prompt="先算 12 乘 37",
+        tools=["multiply"],
+        expect={
+            "tool_names": ["multiply", "multiply"],
+            "answer_contains": ["888"],
+            "finish_reason": "stop",
+            "output_criteria": True,
+            "pass_k": 3,
+            "max_tokens": 2000,
+        },
+        note="多步工具链",
+    )
+    item = case_to_item(case)
+
+    assert item["id"] == "calc_chain"  # id 即 case.id:同步幂等的根基
+    assert item["input"]["prompt"] == "先算 12 乘 37"
+    assert item["metadata"]["category"] == "golden"
+
+    restored = dataset_item_to_case(
+        type(
+            "_Item",
+            (),
+            {
+                "id": item["id"],
+                "input": item["input"],
+                "expected_output": item["expected_output"],
+                "metadata": item["metadata"],
+            },
+        )()
+    )
+    assert restored == case
+    # 对抗集 script 也随 input 携带:dataset 是全类别通用面,还原后与原用例等价
+    assert restored.script == case.script
+
+
+def test_bridge_expect_to_dict_drops_none() -> None:
+    """None 字段不进 expected_output:面板上不出现一排 null。"""
+    data = expect_to_dict(_case().expect)
+    assert "finish_reason" not in data and "max_tokens" not in data
+    assert "blocked_by" not in data
+
+
+def test_bridge_evaluations_split_deterministic_and_judge() -> None:
+    """失败必须按来源拆分:确定性失败不影响 judge 分,反之亦然。"""
+    result = CaseResult(
+        case_id="x",
+        category="golden",
+        passed=False,
+        failures=["确定性检查:终答缺 '888'", "judge 评分 2 低于阈值 3:方向对结果错"],
+        judge=JudgeVerdict(score=2, reason="方向对结果错", model="judge/m"),
+    )
+    by_name = {e["name"]: e for e in evaluations_from_result_dict(result.to_dict())}
+    assert by_name["deterministic_pass"]["value"] == 0
+    # judge 失败不计入确定性 comment:两层失败各自可定位
+    assert "judge" not in by_name["deterministic_pass"]["comment"]
+    assert by_name["judge_quality"]["value"] == 2
+    assert by_name["judge_quality"]["metadata"]["judge_model"] == "judge/m"
+    assert by_name["cost_tokens"]["value"] == 0  # 无 usage 时为 0 而不是 KeyError
+
+
+def test_bridge_evaluations_pass_keeps_no_judge_entry() -> None:
+    """未声明 output_criteria 的用例不产生 judge 分:面板上不出现假 0 分。"""
+    result = CaseResult(case_id="x", category="golden", passed=True, judge=None)
+    names = {e["name"] for e in evaluations_from_result_dict(result.to_dict())}
+    assert "judge_quality" not in names
+    assert "deterministic_pass" in names
