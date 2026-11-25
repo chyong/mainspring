@@ -31,12 +31,15 @@ from evals.gate import gate
 from evals.harness import (
     Case,
     CaseResult,
+    EventLog,
     SuiteReport,
+    _run_judge_for_case,
     load_json,
     load_suite,
     render_markdown,
     run_case,
     save_json,
+    validate_judge_config,
 )
 from evals.scorers.calibrate import measure_agreement, measure_variance
 from evals.scorers.judge import (
@@ -749,6 +752,48 @@ async def test_case_without_criteria_never_calls_judge(monkeypatch: pytest.Monke
     result, _ = await run_case(case, mode="replay", provider="p", model="m")
 
     assert result.passed and result.judge is None and not fake.called
+
+
+def test_judge_config_requires_explicit_model_when_criteria_declared() -> None:
+    """禁自评第一道门:声明 rubric 却不配 judge,不能静默沿用业务模型。"""
+    case = _case(id="j", expect={"output_criteria": True})
+    with pytest.raises(ValueError, match="必须显式指定"):
+        validate_judge_config(
+            [case], provider="p", model="m", judge_provider=None, judge_model=None
+        )
+
+
+def test_judge_config_rejects_same_model_as_agent() -> None:
+    """显式写成同一个 provider/model 也是自评,入口当场红。"""
+    case = _case(id="j", expect={"output_criteria": True})
+    with pytest.raises(ValueError, match="禁自评"):
+        validate_judge_config(
+            [case], provider="p", model="m", judge_provider="p", judge_model="m"
+        )
+
+
+def test_judge_config_skipped_without_criteria() -> None:
+    """没声明 rubric 的套件零成本,不该被 judge 配置校验挡住。"""
+    validate_judge_config(
+        [_case(expect={})], provider="p", model="m", judge_provider=None, judge_model=None
+    )
+
+
+@pytest.mark.asyncio
+async def test_judge_entrypoint_rejects_self_evaluation() -> None:
+    """绕过 CLI 直接调 run_case 也有第二道门:judge 入口自己拒绝自评。"""
+    with pytest.raises(ValueError, match="禁自评"):
+        await _run_judge_for_case(
+            _case(id="j", expect={"output_criteria": True}),
+            None,  # type: ignore[arg-type]
+            EventLog(),
+            mode="replay",
+            record=False,
+            judge_provider="p",
+            judge_model="m",
+            agent_provider="p",
+            agent_model="m",
+        )
 
 
 def test_report_shows_judge_column() -> None:

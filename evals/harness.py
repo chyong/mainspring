@@ -545,6 +545,8 @@ async def _run_case_once(
             record=record,
             judge_provider=judge_provider or provider,
             judge_model=judge_model or model,
+            agent_provider=provider,
+            agent_model=model,
         )
         result.judge = verdict
         if verdict.score < JUDGE_PASS_SCORE:
@@ -619,6 +621,32 @@ def _judge(case: Case, run_result: Any, log: EventLog, result: CaseResult) -> li
 JUDGE_PASS_SCORE = 3  # judge 0~5 分低于此值判失败:方向对但结果错(2 分)不该算过
 
 
+def validate_judge_config(
+    cases: list[Case],
+    *,
+    provider: str,
+    model: str,
+    judge_provider: str | None,
+    judge_model: str | None,
+) -> None:
+    """judge 装配校验:声明了 rubric 就必须显式给 judge,且不能与被评 agent 同一模型。
+
+    这是「禁自评」的入口防线。CLI 缺省回退到业务 provider/model 看似方便,实际会让
+    agent 给自己打分——自我评估虚高,评测从那刻起就不可信。缺配置与自评都快速失败,
+    不静默降级;没声明 output_criteria 的套件不受影响(零成本那档不花 judge 钱)。
+    """
+    if not any(case.expect.output_criteria for case in cases):
+        return
+    if not judge_provider or not judge_model:
+        raise ValueError(
+            "用例声明了 output_criteria:必须显式指定 --judge-provider / --judge-model(禁自评)"
+        )
+    if judge_provider == provider and judge_model == model:
+        raise ValueError(
+            f"禁自评:judge {judge_provider}/{judge_model} 与被评 agent 相同;请换 judge 模型"
+        )
+
+
 def _trace_text(log: EventLog, run_result: Any) -> str:
     """把事件流压成 judge 可读的轨迹文本:逐次工具调用 + 最终回答。"""
     lines: list[str] = []
@@ -645,8 +673,18 @@ async def _run_judge_for_case(
     record: bool,
     judge_provider: str,
     judge_model: str,
+    agent_provider: str = "",
+    agent_model: str = "",
 ) -> Any:
-    """第二档评分入口:rubric 解析 + score_trace(缓存与录制回放都在里面)。"""
+    """第二档评分入口:rubric 解析 + score_trace(缓存与录制回放都在里面)。
+
+    agent_provider/agent_model 只在入口处做「禁自评」校验:即使调用方绕过 CLI 直接跑
+    run_case,也不能拿业务模型自己的分当 judge 分。测试替身替换本函数时不受影响。
+    """
+    if agent_provider and judge_provider == agent_provider and judge_model == agent_model:
+        raise ValueError(
+            f"禁自评:judge {judge_provider}/{judge_model} 与被评 agent 相同;请换 judge 模型"
+        )
     from evals.scorers.judge import DEFAULT_RUBRIC, score_trace
 
     criteria = case.expect.output_criteria
@@ -872,4 +910,5 @@ __all__ = [
     "render_markdown",
     "run_case",
     "save_json",
+    "validate_judge_config",
 ]

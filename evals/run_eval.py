@@ -38,6 +38,7 @@ from evals.harness import (  # noqa: E402 - 路径先就位才能 import
     render_markdown,
     run_case,
     save_json,
+    validate_judge_config,
 )
 
 
@@ -62,9 +63,12 @@ def main() -> int:
     parser.add_argument("--record", action="store_true", help="真机跑并录制夹具(仅功能集)")
     parser.add_argument(
         "--judge-provider",
-        help="judge 模型厂商(E1:禁自评——live 场景强烈建议与 --provider 不同家族)",
+        help="judge 模型厂商;用例声明 output_criteria 时必填,禁自评",
     )
-    parser.add_argument("--judge-model", help="judge 模型标识;缺省沿用业务目标模型")
+    parser.add_argument(
+        "--judge-model",
+        help="judge 模型标识;用例声明 output_criteria 时必填,且不能等于 --model",
+    )
     args = parser.parse_args()
 
     if args.record and args.mode != "live":
@@ -76,6 +80,18 @@ def main() -> int:
         cases = [case for case in cases if case.id.startswith(args.only)]
     if not cases:
         print("没有匹配的用例")
+        return 2
+
+    try:
+        validate_judge_config(
+            cases,
+            provider=args.provider,
+            model=args.model,
+            judge_provider=args.judge_provider,
+            judge_model=args.judge_model,
+        )
+    except ValueError as exc:
+        print(f"judge 配置错误:{exc}")
         return 2
 
     report = SuiteReport(mode=args.mode, provider=args.provider, model=args.model)
