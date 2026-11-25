@@ -144,21 +144,23 @@ async def run_judge(task: str, rubric: str, trace: str, model: ChatModel) -> Jud
 
 # ------------------------------------------------------------------ 缓存与录制回放(E1-2)
 
-RUBRIC_VERSION = "v1"  # DEFAULT_RUBRIC 语义变更时 +1:缓存键随版本失效,不拿旧分充数
+RUBRIC_VERSION = "v1"  # rubric 语义改档时 +1;文字改动由 rubric_digest 兜底失效
 
 
 def cache_key(
-    case_id: str, rubric_version: str, judge_model: str, trace: str
+    case_id: str, rubric_version: str, judge_model: str, trace: str, rubric: str
 ) -> tuple[str, dict[str, str]]:
-    """缓存键 = (case_id, rubric_version, judge_model, trace_digest),返回 (键, 组成部分)。
+    """缓存键 = (case_id, rubric_version, rubric_digest, judge_model, trace_digest)。
 
+    版本号管「语义改档」,内容摘要管「文字微调」——只靠版本号时,改了 rubric 锚点
+    却忘了升版本会继续读旧分,评测就悄悄失准。两者都在键里,任一变化即重评。
     组成部分一并落盘:缓存文件要能回答「这个分是怎么来的」,否则半年后没人敢信它。
-    trace 改一个字 → trace_digest 变 → 键失效;judge 换模型 / rubric 升版本同理。
     """
     trace_digest = sha256(trace.encode("utf-8")).hexdigest()[:16]
     components = {
         "case_id": case_id,
         "rubric_version": rubric_version,
+        "rubric_digest": rubric_digest(rubric),
         "judge_model": judge_model,
         "trace_digest": trace_digest,
     }
@@ -236,7 +238,7 @@ async def score_trace(
     数据,要提交;缓存是产物,不提交。
     """
     identity = f"{judge_provider}/{judge_model}"
-    key, components = cache_key(case_id, rubric_version, identity, trace)
+    key, components = cache_key(case_id, rubric_version, identity, trace, rubric)
 
     cache = JudgeCache(cache_root or CACHE_DIR)
     if use_cache:

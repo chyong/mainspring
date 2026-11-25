@@ -45,6 +45,7 @@ from evals.scorers.calibrate import measure_agreement, measure_variance
 from evals.scorers.judge import (
     DEFAULT_RUBRIC,
     JudgeVerdict,
+    cache_key,
     judge_prompt,
     parse_judge_response,
     rubric_digest,
@@ -589,6 +590,35 @@ async def test_score_trace_rubric_version_invalidates_cache(tmp_path: Path) -> N
     v2 = await score_trace("unit", rubric_version="v2", **kwargs)  # type: ignore[arg-type]
 
     assert v1.score == 4 and v2.score == 2  # 两次都真调了模型
+
+
+def test_cache_key_includes_rubric_digest() -> None:
+    """版本号不变、rubric 文字变了也必须换键——旧分不能冒充新标尺的评分。"""
+    kwargs = ("unit", "v1", "p/m", "同一条轨迹")
+    first, parts = cache_key(*kwargs, DEFAULT_RUBRIC)
+    second, _ = cache_key(*kwargs, DEFAULT_RUBRIC + "\n4 = 结果正确且解释清楚")
+
+    assert first != second
+    assert parts["rubric_digest"] == rubric_digest(DEFAULT_RUBRIC)
+
+
+@pytest.mark.asyncio
+async def test_score_trace_rubric_text_invalidates_cache(tmp_path: Path) -> None:
+    """同版本号下改 rubric 锚点:第二次必须真调模型,不能命中旧分。"""
+    model = _judge_model(['{"score": 4, "reason": "旧锚点"}', '{"score": 2, "reason": "新锚点"}'])
+    kwargs: dict[str, object] = {
+        "case_id": "unit",
+        "task": "任务",
+        "trace": "轨迹",
+        "mode": "live",
+        "model": model,
+        "cache_root": tmp_path,
+    }
+    old = await score_trace(rubric=DEFAULT_RUBRIC, **kwargs)  # type: ignore[arg-type]
+    new = await score_trace(rubric=DEFAULT_RUBRIC + "\n(收紧)", **kwargs)  # type: ignore[arg-type]
+
+    assert old.score == 4 and new.score == 2
+    assert model.call_count == 2
 
 
 @pytest.mark.asyncio
