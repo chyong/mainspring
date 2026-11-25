@@ -82,6 +82,13 @@ uv run python scripts/record_judge_fixture.py --case calc_chain \
 
 脚本用业务回放夹具重建轨迹,只录 judge 那一跳,不会顺手改掉业务黄金基线。
 
+### RAG 忠实度两个后端
+
+默认用 `judge_faithfulness`(复用 E1 judge,零依赖、可录制回放)。只有需要与 Ragas
+社区口径对表时才装 `eval-rag` 依赖组并调用 `ragas_faithfulness`;Ragas 的 `llm` /
+`embeddings` 由调用方按 Ragas 要求注入,框架不内置第三方 LLM wrapper。同步的
+`ragas.evaluate` 在线程里跑,不阻塞事件循环;返回的 0~1 分数归一到 0~5。
+
 ## 报告长什么样
 
 ```

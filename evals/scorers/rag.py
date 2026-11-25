@@ -5,16 +5,20 @@
     内建 judge 后端(默认)  复用 E1 judge + 忠实度专用 rubric:走 mainspring 自身的
                            provider 层,天然支持录制回放与缓存——CI 里零 API 可重放,
                            与 harness 完全同构(方案C:自研为主)。
-    Ragas 后端(可选)       ragas 的 faithfulness 口径;ragas 不进默认依赖
-                           (pyproject 的 eval-rag 依赖组),装了才可加载,卸载后
-                           其余套件全绿。仅当业务 agent 的 RAG 占比高、需要与
-                           社区口径对表时再启用;LLM wrapper 适配属部署期工作。
+    Ragas 后端(可选)       调用 ragas 的 faithfulness 指标,与社区口径对表。ragas 不进
+                           默认依赖(依赖组 `eval-rag`),且 llm / embeddings 由调用方
+                           按 Ragas 要求注入——框架不内置 LangChain wrapper,避免把
+                           第三方 LLM 适配层塞进 core 或默认依赖。
 
 忠实度判定语义(两个后端共享):回答中的每一条论断都必须能在检索上下文里找到出处;
 上下文没支撑的论断即幻觉,一条就掉档——不看「答得像不像」,看「有没有依据」。
 """
 
 from __future__ import annotations
+
+import asyncio
+import copy
+from typing import Any
 
 from mainspring.model import ChatModel
 
@@ -43,23 +47,96 @@ async def judge_faithfulness(
 
 
 async def ragas_faithfulness(
-    task: str, context: str, answer: str, model: ChatModel
+    task: str,
+    context: str,
+    answer: str,
+    *,
+    llm: Any,
+    embeddings: Any | None = None,
+    contexts: list[str] | None = None,
 ) -> JudgeVerdict:
-    """Ragas 后端:faithfulness 指标口径;懒加载,没装 ragas 给可安装提示。
+    """Ragas 忠实度:返回 0~5 分,与内建后端同构,可无痛切换。
 
-    返回值对齐内建后端(JudgeVerdict),调用方可在两个后端间无痛切换——分数都是
-    0~5(Ragas 返回的 0~1 乘 5 归一)。依赖组:pyproject 的 `eval-rag`。
+    `llm` / `embeddings` 必须是 Ragas 接受的对象(如 `ragas.llms.llm_factory(...)`),
+    由部署方装配——这层适配依赖具体厂商 SDK,不进默认依赖。Ragas 返回的 0~1 分数
+    乘 5 归一到本框架的 0~5 口径;同步的 ragas.evaluate 放到线程里跑,不阻塞事件循环。
     """
+    return await asyncio.to_thread(
+        _ragas_score,
+        task,
+        context,
+        answer,
+        llm,
+        embeddings,
+        contexts,
+    )
+
+
+def _ragas_score(
+    task: str,
+    context: str,
+    answer: str,
+    llm: Any,
+    embeddings: Any | None,
+    contexts: list[str] | None,
+) -> JudgeVerdict:
+    """懒加载 ragas + datasets,跑单条忠实度评估并归一到 0~5。"""
     try:
-        from ragas.metrics import faithfulness  # noqa: F401 - 口径来自 ragas,此处仅做装载检查
+        from datasets import Dataset
+        from ragas import evaluate
     except ImportError as exc:
         raise ImportError(
             "ragas 未安装。忠实度的默认后端是内建 judge(零依赖);"
             "确需与 Ragas 社区口径对表时:安装 eval-rag 依赖组后重试。"
         ) from exc
 
-    # 口径对齐入口就位,LLM wrapper 适配(mainspring ChatModel → ragas 期望接口)属部署期工作
-    raise NotImplementedError(
-        "Ragas 后端需要 LLM wrapper 适配;部署期实现。"
-        "当前请用 judge_faithfulness(内建后端,零依赖且可录制回放)。"
+    # 版本兼容:新版提供 Faithfulness 类,旧版只有 faithfulness 实例。
+    # 实例走 copy,不污染全局指标对象(同一进程里可能有别的评估在用)。
+    try:
+        from ragas.metrics import Faithfulness
+
+        metric: Any = Faithfulness(llm=llm)
+    except ImportError:
+        from ragas.metrics import faithfulness
+
+        metric = copy.copy(faithfulness)
+        metric.llm = llm
+
+    dataset = Dataset.from_dict(
+        {
+            "question": [task],
+            "contexts": [contexts or [context]],
+            "answer": [answer],
+        }
+    )
+    result = evaluate(
+        dataset,
+        metrics=[metric],
+        llm=llm,
+        embeddings=embeddings,
+        show_progress=False,
+        raise_exceptions=True,
+    )
+
+    raw: Any
+    if hasattr(result, "to_dict"):
+        raw = result.to_dict().get("faithfulness")
+    elif hasattr(result, "__getitem__"):
+        raw = result["faithfulness"]
+    else:
+        raw = getattr(result, "faithfulness", None)
+    if raw is None:
+        raise ValueError("Ragas 结果缺少 faithfulness 分数")
+    if hasattr(raw, "tolist"):  # numpy 标量 / ndarray
+        raw = raw.tolist()
+    if isinstance(raw, list):
+        if not raw:
+            raise ValueError("Ragas faithfulness 结果为空")
+        raw = raw[0]
+    value = max(0.0, min(1.0, float(raw)))
+    score = max(0, min(5, round(value * 5)))
+    return JudgeVerdict(
+        score=score,
+        reason=f"Ragas faithfulness {value:.2f}(0~1)归一为 {score}/5",
+        model="ragas/faithfulness",
     )

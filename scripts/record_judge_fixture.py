@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:  # 支持 `python scripts/record_judge_fixture.py`
 
 from mainspring import Runner  # noqa: E402 - 路径先就位才能 import
 from mainspring.errors import MainspringError  # noqa: E402
+from mainspring.testing import fixture_path  # noqa: E402
 
 from evals.harness import (  # noqa: E402
     EventLog,
@@ -35,6 +36,7 @@ from evals.harness import (  # noqa: E402
 )
 from evals.scorers.judge import (  # noqa: E402
     DEFAULT_RUBRIC,
+    FIXTURES_DIR,
     build_judge_model,
     score_trace,
 )
@@ -81,10 +83,9 @@ async def record(args: argparse.Namespace) -> int:
         use_cache=False,  # 录制必须真调一次,不能拿旧分充数
         model=judge,
     )
+    path = fixture_path(FIXTURES_DIR, args.judge_provider, args.judge_model, case.id)
     print(f"judge {args.judge_provider}/{args.judge_model}: {verdict.score}/5 —— {verdict.reason}")
-    print(
-        f"夹具已写入 evals/fixtures_judge/{args.judge_provider}/{args.judge_model}/{case.id}.json"
-    )
+    print(f"夹具已写入 {path}")
     return 0
 
 

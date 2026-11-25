@@ -15,7 +15,9 @@ harness 本身也是代码,它判错了比没有评测更糟(「绿着烂掉」)
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -1281,8 +1283,54 @@ async def test_judge_faithfulness_input_contains_context_and_answer() -> None:
 @pytest.mark.asyncio
 async def test_ragas_backend_gives_install_hint_when_missing() -> None:
     """ragas 不在默认依赖:懒加载给出可安装提示(eval-rag 依赖组),套件照常全绿。"""
-    with pytest.raises((ImportError, NotImplementedError)):
-        await ragas_faithfulness("任务", "上下文", "回答", None)  # type: ignore[arg-type]
+    with pytest.raises(ImportError, match="eval-rag"):
+        await ragas_faithfulness("任务", "上下文", "回答", llm=object())
+
+
+@pytest.mark.asyncio
+async def test_ragas_backend_delegates_and_normalizes_score(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ragas 后端真调 evaluate:注入 llm、传 question/contexts/answer,0~1 归一到 0~5。"""
+    seen: dict[str, Any] = {}
+
+    class _FakeDataset:
+        @staticmethod
+        def from_dict(data: dict[str, Any]) -> dict[str, Any]:
+            seen["data"] = data
+            return data
+
+    class _Metric:
+        llm: Any = None
+
+    metrics = ModuleType("ragas.metrics")
+    metrics.faithfulness = _Metric()  # type: ignore[attr-defined]
+
+    ragas = ModuleType("ragas")
+
+    def fake_evaluate(dataset: Any, **kwargs: Any) -> dict[str, Any]:
+        seen["dataset"] = dataset
+        seen["kwargs"] = kwargs
+        return {"faithfulness": [0.6]}
+
+    ragas.evaluate = fake_evaluate  # type: ignore[attr-defined]
+    datasets = ModuleType("datasets")
+    datasets.Dataset = _FakeDataset  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "ragas", ragas)
+    monkeypatch.setitem(sys.modules, "ragas.metrics", metrics)
+    monkeypatch.setitem(sys.modules, "datasets", datasets)
+
+    llm = object()
+    verdict = await ragas_faithfulness(
+        "退货政策?", "制度第二条:退货需保留包装。", "退货需保留包装。", llm=llm
+    )
+
+    assert verdict.score == 3 and verdict.model == "ragas/faithfulness"
+    assert seen["data"]["contexts"] == [["制度第二条:退货需保留包装。"]]
+    assert seen["kwargs"]["llm"] is llm
+    assert seen["kwargs"]["metrics"][0].llm is llm
+    assert metrics.faithfulness.llm is None  # 实例走 copy,全局指标没被污染
 
 
 @pytest.mark.asyncio
