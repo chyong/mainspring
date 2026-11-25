@@ -11,8 +11,10 @@ import asyncio
 import json
 from typing import Any
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 from mainspring.agent import Agent
+from mainspring.config import LangfuseConfig
 from mainspring.model import ModelResponse, TestModel
 from mainspring.runner import Runner
 from mainspring.types import Message, ToolCall, Usage
@@ -249,10 +251,60 @@ async def test_downstream_failure_does_not_break_run() -> None:
 
 
 async def test_build_langfuse_downstream_unset_env_is_none(monkeypatch: Any) -> None:
-    """env 未配 = None 零开销:不 import 外挂、不建连接,默认行为不变。"""
+    """yaml 与 env 均未配 = None 零开销:不 import 外挂、不建连接,默认行为不变。"""
     monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
     monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
     assert build_langfuse_downstream() is None
+
+
+def test_langfuse_yaml_enabled_false_overrides_env(monkeypatch: Any) -> None:
+    """enabled: false 显式关闭:env 有 key 也不连(逃生门优先于自动判定)。"""
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-test")
+    config = SimpleNamespace(tracing=SimpleNamespace(langfuse=LangfuseConfig(enabled=False)))
+    assert build_langfuse_downstream(config) is None
+
+
+def test_langfuse_yaml_enabled_true_without_keys_hard_fails(monkeypatch: Any) -> None:
+    """enabled: true 而 keys 在 yaml 与 env 都拿不到 = 装配即红,不静默降级。"""
+    from types import SimpleNamespace
+
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+    config = SimpleNamespace(tracing=SimpleNamespace(langfuse=LangfuseConfig(enabled=True)))
+    with pytest.raises(SystemExit, match="enabled: true"):
+        build_langfuse_downstream(config)
+
+
+def test_langfuse_yaml_keys_fill_missing_env(monkeypatch: Any) -> None:
+    """key 来源优先级 yaml > env:env 只配一半时由 yaml 补齐,不再走未配置分支。"""
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-from-env")
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+    config = SimpleNamespace(
+        tracing=SimpleNamespace(
+            langfuse=LangfuseConfig(public_key="pk-from-yaml", secret_key="sk-from-yaml")
+        )
+    )
+    # keys 齐全会走到 SDK 装配(本机装了 SDK),这里只验 key 拼装逻辑:打桩 langfuse_sink
+    import sys
+
+    import mainspring_langfuse as pkg
+
+    captured: dict[str, str] = {}
+
+    def fake_sink(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(pkg, "langfuse_sink", fake_sink)
+    monkeypatch.setitem(sys.modules, "mainspring_langfuse", pkg)
+    build_langfuse_downstream(config)
+    assert captured["public_key"] == "pk-from-yaml"  # yaml 覆盖 env
+    assert captured["secret_key"] == "sk-from-yaml"  # yaml 补齐 env 缺口
 
 
 async def test_build_langfuse_downstream_missing_extra_hard_fails(monkeypatch: Any) -> None:

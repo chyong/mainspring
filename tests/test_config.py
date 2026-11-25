@@ -361,6 +361,30 @@ def test_unsupported_backends_are_rejected() -> None:
         build_sink(sink_config.tracing)
 
 
+def test_tracing_langfuse_section_parses() -> None:
+    """tracing.langfuse 声明段:enabled/host/keys 全字段解析;缺段 = None。"""
+    text = """
+model:
+  provider: ollama
+  model: qwen3
+tracing:
+  sink: console
+  langfuse:
+    enabled: true
+    host: http://127.0.0.1:3001
+    public_key: pk-lf-local-mainspring
+    secret_key: sk-lf-local-mainspring
+"""
+    config = load_config(text, env={})
+    langfuse = config.tracing.langfuse
+    assert langfuse is not None
+    assert langfuse.enabled is True
+    assert langfuse.host == "http://127.0.0.1:3001"
+    assert langfuse.public_key == "pk-lf-local-mainspring"
+    assert langfuse.secret_key == "sk-lf-local-mainspring"
+    assert load_config(MINIMAL, env={}).tracing.langfuse is None
+
+
 def test_list_values_are_collected_for_line_mapping() -> None:
     text = """
 model:

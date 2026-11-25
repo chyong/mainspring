@@ -158,6 +158,13 @@ ignore_missing_imports = true
 module = "mainspring_mcp.*"
 follow_imports = "skip"
 
+# extras/mainspring-langfuse:E3-3 server 轨迹导出(trace_export)import 它,同口径。
+# 已安装但缺 py.typed,ignore_missing_imports 让调用面退为 Any,签名真值由外挂自身
+# strict 检查 + Fake client 契约测试守护。
+[[tool.mypy.overrides]]
+module = ["mainspring_langfuse", "mainspring_langfuse.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # 仓库根的包(`evals` 评测 harness,T3-10)不发布、不安装,靠这一行让它可 import

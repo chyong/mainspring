@@ -60,6 +60,7 @@ from .types import RunConfig
 
 __all__ = [
     "AgentConfig",
+    "LangfuseConfig",
     "MainspringConfig",
     "McpConfig",
     "McpServerConfig",
@@ -248,12 +249,31 @@ class SessionConfig(BaseModel):
     url: str | None = None  # 网络型后端(redis / postgres)的连接串;文件型后端忽略
 
 
+class LangfuseConfig(BaseModel):
+    """Langfuse 轨迹导出声明段:纯数据,导出实现在 server 装配层(trace_export)。
+
+    enabled 三态:None(缺省)= 自动(keys 齐全即启用);true = 显式开启,
+    keys 在 yaml 与环境变量里都拿不到则装配即红(点名要的能力不静默降级);
+    false = 显式关闭(env 有 key 也不连)。key 来源优先级 yaml > env
+    (LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY);mainspring.yaml 入 git,
+    生产密钥建议写 ``${LANGFUSE_PUBLIC_KEY}`` 插值或留 env,yaml 只放本地一次性值。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None = None
+    host: str | None = None
+    public_key: str | None = None
+    secret_key: str | None = None
+
+
 class TracingConfig(BaseModel):
-    """追踪出口段:M0 内置 console;otel 随 extras 落地。"""
+    """追踪出口段:M0 内置 console;otel 随 extras 落地;langfuse 为可选导出声明面。"""
 
     model_config = ConfigDict(extra="forbid")
 
     sink: str = "console"
+    langfuse: LangfuseConfig | None = None
 
 
 class McpServerConfig(BaseModel):

@@ -76,3 +76,11 @@ run:
 # 追踪:console 内置;otel 为 extras 外挂(extras/mainspring-otel)
 tracing:
   sink: console
+  # Langfuse 轨迹导出(Web 对话 run 收口即推面板,http://localhost:3001 → Traces):
+  # enabled 缺省 = keys 齐全即自动启用;false 显式关闭;true 而缺 key = 启动即红。
+  # 本文件入 git,生产密钥请写 ${LANGFUSE_PUBLIC_KEY} 插值或走环境变量,别放明文。
+  langfuse:
+    enabled: true
+    host: http://127.0.0.1:3001
+    public_key: pk-lf-local-mainspring
+    secret_key: sk-lf-local-mainspring

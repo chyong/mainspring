@@ -199,6 +199,7 @@ EXPECTED_MODULE_ALL: dict[str, list[str]] = {
     # T1-11 配置装载与装配
     "config": [
         "AgentConfig",
+        "LangfuseConfig",
         "MainspringConfig",
         "McpConfig",
         "McpServerConfig",

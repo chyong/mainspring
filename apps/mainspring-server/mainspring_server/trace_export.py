@@ -1,9 +1,9 @@
-"""Langfuse 轨迹导出选装(env 门控):Web 对话的 run 收口即上面板。
+"""Langfuse 轨迹导出选装(yaml tracing.langfuse 段 + env 双来源):Web 对话的 run 收口即上面板。
 
 装配纪律(与 memory 后端同口径的分层降级):
-- **不配 = 零开销**:``LANGFUSE_PUBLIC_KEY`` / ``LANGFUSE_SECRET_KEY`` 未设时不
-  import 外挂、不建连接,默认行为与未加本模块完全一致;
-- **配了而依赖缺失 = 硬失败**:env 显式点名的能力不静默降级(SystemExit)。
+- **不配 = 零开销**:yaml 段与 ``LANGFUSE_PUBLIC_KEY`` / ``LANGFUSE_SECRET_KEY``
+  都没有时不 import 外挂、不建连接,默认行为与未加本模块完全一致;
+- **配了而依赖缺失 = 硬失败**:yaml / env 显式点名的能力不静默降级(SystemExit)。
 
 为何终态即 flush:Langfuse SDK 默认后台批处理,间隔以分钟计;server 是长驻
 进程,Web 对话一问一答节奏快,不主动 flush 会让人误以为「trace 没追踪到」。
@@ -26,31 +26,49 @@ _logger = logging.getLogger("mainspring.server.trace_export")
 DEFAULT_LANGFUSE_HOST = "http://127.0.0.1:3001"
 
 
-def build_langfuse_downstream() -> Any | None:
-    """按环境变量装配 Langfuse 导出 sink;未配 = None(零开销)。
+def build_langfuse_downstream(config: Any | None = None) -> Any | None:
+    """按 yaml ``tracing.langfuse`` 段 + 环境变量装配导出 sink;未配置 = None(零开销)。
 
-    env:``LANGFUSE_PUBLIC_KEY`` + ``LANGFUSE_SECRET_KEY`` 同时设置才启用;
-    host 可用 ``LANGFUSE_BASE_URL`` 覆盖。启用与否都留日志:选装是静默门控,
-    没有这行日志,「trace 没上面板」永远查不到是没启用还是导出挂了。
+    来源优先级:yaml 显式 > env(LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY /
+    LANGFUSE_BASE_URL);enabled 三态见 core LangfuseConfig 注释——None 自动、
+    true 显式开启(缺 key 装配即红)、false 显式关闭(env 有 key 也不连)。
+    启用与否都留日志:选装是静默门控,没有这行日志,「trace 没上面板」永远
+    查不到是没启用还是导出挂了。
     """
-    public_key = os.getenv("LANGFUSE_PUBLIC_KEY")
-    secret_key = os.getenv("LANGFUSE_SECRET_KEY")
+    section = getattr(getattr(config, "tracing", None), "langfuse", None)
+    public_key = getattr(section, "public_key", None) or os.getenv("LANGFUSE_PUBLIC_KEY")
+    secret_key = getattr(section, "secret_key", None) or os.getenv("LANGFUSE_SECRET_KEY")
+    host = getattr(section, "host", None) or os.getenv("LANGFUSE_BASE_URL", DEFAULT_LANGFUSE_HOST)
+    enabled = getattr(section, "enabled", None)
+    if enabled is False:
+        _logger.info("Langfuse 轨迹导出已显式关闭(tracing.langfuse.enabled: false)")
+        return None
     if not (public_key and secret_key):
+        if enabled is True:
+            raise SystemExit(
+                "tracing.langfuse.enabled: true,但 public_key / secret_key 在 yaml 与"
+                "环境变量(LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY)里都拿不到"
+            )
         _logger.info(
-            "Langfuse 轨迹导出未启用(LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY 未设,"
-            "Web 对话 trace 不会上面板)"
+            "Langfuse 轨迹导出未启用(yaml tracing.langfuse 与 LANGFUSE_PUBLIC_KEY /"
+            " LANGFUSE_SECRET_KEY 均未配置,Web 对话 trace 不会上面板)"
         )
         return None
     try:
         from mainspring_langfuse import langfuse_sink
     except ImportError as exc:
         raise SystemExit(
-            "LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY 已设置,但 mainspring-langfuse"
+            "Langfuse 导出已配置(yaml tracing.langfuse 或环境变量),但 mainspring-langfuse"
             " 外挂未安装;请 uv add 'mainspring-langfuse[sdk]' 后重试"
         ) from exc
-    host = os.getenv("LANGFUSE_BASE_URL", DEFAULT_LANGFUSE_HOST)
+    try:
+        sink = langfuse_sink(public_key=public_key, secret_key=secret_key, host=host)
+    except ImportError as exc:  # SDK 缺失(langfuse_sink 懒加载),与外挂缺失同口径
+        raise SystemExit(
+            'Langfuse 导出已配置,但 langfuse SDK 未安装;请 uv add "mainspring-langfuse[sdk]" 后重试'
+        ) from exc
     _logger.info("Langfuse 轨迹导出已启用:Web 对话 run 收口即推 %s", host)
-    return LangfuseExport(langfuse_sink(public_key=public_key, secret_key=secret_key, host=host))
+    return LangfuseExport(sink)
 
 
 class LangfuseExport:

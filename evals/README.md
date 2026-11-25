@@ -136,7 +136,8 @@ harness,Langfuse 侧只收纳。面板 Datasets → Experiments 可对比历轮�
 
 ### Web 端(server)对话的 trace
 
-server 的对话轨迹与评测链路无关,装配层按 env 选装:`LANGFUSE_PUBLIC_KEY` +
-`LANGFUSE_SECRET_KEY` 同时设置即接 Langfuse 导出,run 收口自动 flush,对话结束
-Traces 页立即可见;未设 = 零开销(host 用 `LANGFUSE_BASE_URL`,缺省本机 3001)。
-对话 trace 只观测不评分——评分口径仍只来自上面两步。
+server 的对话轨迹与评测链路无关,装配层按 `mainspring.yaml` `tracing.langfuse` 段
+或环境变量选装(优先级 yaml > env):`enabled` 缺省 = keys 齐全即自动启用,
+`false` 显式关闭,`true` 而缺 key = 启动即红。run 收口自动 flush,对话结束
+Traces 页立即可见;都没配 = 零开销。`mainspring.yaml` 入 git,生产密钥建议写
+`${LANGFUSE_PUBLIC_KEY}` 插值或留 env。对话 trace 只观测不评分——评分口径仍只来自上面两步。

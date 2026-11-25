@@ -23,10 +23,12 @@ postgres 档记忆同库 pg,其余档 SQLite ``.mainspring/memory.sqlite``;
 连接与 uvicorn 同一事件循环;MCP 工具追加在编码工具集之后,**默认 require_approval**;
 外挂缺失或连接失败 = 硬失败不静默降级。
 
-**Langfuse 轨迹导出(env 门控选装)**:`LANGFUSE_PUBLIC_KEY` + `LANGFUSE_SECRET_KEY`
-同时设置才接——Web 对话的 run 收口即推面板(终态自动 flush);未设 = 零开销,
-不 import 外挂;配了而 `mainspring-langfuse[sdk]` 缺失 = 硬失败不静默降级。
-host 用 `LANGFUSE_BASE_URL` 覆盖(缺省本机 3001,对齐 compose v4 栈)。
+**Langfuse 轨迹导出(yaml + env 双来源选装)**:yaml `tracing.langfuse` 段
+(enabled / host / public_key / secret_key)或环境变量 `LANGFUSE_PUBLIC_KEY` +
+`LANGFUSE_SECRET_KEY` 配置即接——Web 对话的 run 收口即推面板(终态自动 flush);
+都没配 = 零开销,不 import 外挂;配了而 `mainspring-langfuse[sdk]` 缺失 = 硬失败
+不静默降级。来源优先级 yaml > env;`mainspring.yaml` 入 git,生产密钥建议写
+`${LANGFUSE_PUBLIC_KEY}` 插值或留 env。host 缺省本机 3001(对齐 compose v4 栈)。
 """
 
 from __future__ import annotations
@@ -310,8 +312,9 @@ async def _serve(args: argparse.Namespace) -> None:
     """
     config = load_config_file(args.config)
     mcp_clients, mcp_tools = await build_mcp_tools(config)
-    # Langfuse 轨迹导出(env 门控选装):未配 = None 零开销;配了而外挂缺失 = 硬失败
-    downstream = build_langfuse_downstream()
+    # Langfuse 轨迹导出(yaml tracing.langfuse 段 + env 双来源选装):
+    # 都没配 = None 零开销;配了而外挂/SDK 缺失 = 硬失败
+    downstream = build_langfuse_downstream(config)
     app: Any = None  # finally 要收口 pg 连接池,装配中途失败时也不能 UnboundLocalError
     try:
         agent = build_agent(config)

@@ -10,6 +10,7 @@ yaml 配置装载与 Agent / Runner 装配
     options:
       members:
         - AgentConfig
+        - LangfuseConfig
         - MainspringConfig
         - McpConfig
         - McpServerConfig
