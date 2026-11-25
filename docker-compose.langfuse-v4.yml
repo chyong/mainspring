@@ -126,6 +126,8 @@ services:
         condition: service_started
     environment:
       <<: *langfuse-env
+      # Next.js 默认绑容器 hostname 对应 IP,导致容器内 127.0.0.1:3000 不通、healthcheck 假红
+      HOSTNAME: 0.0.0.0
       LANGFUSE_INIT_ORG_ID: mainspring-local
       LANGFUSE_INIT_ORG_NAME: mainspring-local
       LANGFUSE_INIT_PROJECT_ID: mainspring-eval
