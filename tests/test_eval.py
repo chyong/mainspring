@@ -97,11 +97,20 @@ async def test_replay_suite_runs_with_network_blocked() -> None:
     with block_network():
         for case in cases:
             result, fixture = await run_case(
-                case, mode="replay", provider="ollama", model="qwen3:14b"
+                case,
+                mode="replay",
+                provider="ollama",
+                model="qwen3:14b",
+                judge_provider="ollama",
+                judge_model="qwen3.5:9b",
             )
             assert result.error is None, f"{case.id} 回放抛错:{result.error}"
             assert result.passed, f"{case.id} 回放未通过:{result.failures}"
             assert fixture is None  # 回放不写夹具
+            if case.id == "calc_chain":
+                # 真实套件要跑到 judge 与声明的 pass^k,不能只靠单测自证
+                assert result.judge is not None and result.judge.score >= 3
+                assert result.pass_k == 3 and result.elapsed_ms > 0
 
 
 @pytest.mark.asyncio
@@ -797,9 +806,7 @@ def test_judge_config_rejects_same_model_as_agent() -> None:
     """显式写成同一个 provider/model 也是自评,入口当场红。"""
     case = _case(id="j", expect={"output_criteria": True})
     with pytest.raises(ValueError, match="禁自评"):
-        validate_judge_config(
-            [case], provider="p", model="m", judge_provider="p", judge_model="m"
-        )
+        validate_judge_config([case], provider="p", model="m", judge_provider="p", judge_model="m")
 
 
 def test_judge_config_skipped_without_criteria() -> None:
@@ -1051,6 +1058,7 @@ def _fake_once(passed_seq: list[bool]):
         index = fake.calls
         fake.calls += 1
         result = _result(passed=passed_seq[index], case_id=case.id, steps=index + 1)
+        result.pass_k = case.expect.pass_k  # 与真实 _run_case_once 一致:保留声明值
         return result, None
 
     fake.calls = 0
@@ -1089,7 +1097,7 @@ async def test_pass_k_single_failure_fails_case(monkeypatch: pytest.MonkeyPatch)
 
 @pytest.mark.asyncio
 async def test_pass_k_ignored_in_replay(monkeypatch: pytest.MonkeyPatch) -> None:
-    """回放模式下 pass_k 忽略:只跑一次——回放确定,重跑是浪费。"""
+    """回放模式下 pass^k 只跑一次,但声明值留在结果里供报告标注「忽略」。"""
     fake = _fake_once([True])
     monkeypatch.setattr("evals.harness._run_case_once", fake)
     case = _case(expect={"pass_k": 3})
@@ -1097,7 +1105,7 @@ async def test_pass_k_ignored_in_replay(monkeypatch: pytest.MonkeyPatch) -> None
     result, _ = await run_case(case, mode="replay", provider="p", model="m")
 
     assert fake.calls == 1
-    assert result.pass_k == 1
+    assert result.pass_k == 3  # 声明保留;报告据此显示列并标注忽略
     assert result.pass_k_runs == []
 
 

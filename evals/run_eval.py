@@ -3,10 +3,13 @@
 常用四种跑法:
 
     # 1) 回放:CI 与日常回归,全程零 API(夹具严格比对请求,提示漂移即红)
-    uv run python -m evals.run_eval --mode replay
+    #    用例声明 output_criteria 时 judge 必须显式配,且不能等于业务模型(禁自评)
+    uv run python -m evals.run_eval --mode replay \
+      --judge-provider ollama --judge-model qwen3.5:9b
 
     # 2) 真机:换模型 / 换 prompt 后想知道真实效果
-    uv run python -m evals.run_eval --mode live --provider ollama --model qwen3:14b
+    uv run python -m evals.run_eval --mode live --provider ollama --model qwen3:14b \
+      --judge-provider ollama --judge-model qwen3.5:9b
 
     # 3) 录制:真机跑一轮并顺手固化夹具(功能集才需要;对抗集用脚本,不录)
     uv run python -m evals.run_eval --mode live --record

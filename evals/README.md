@@ -3,13 +3,19 @@
 两件事:**功能有没有退**、**安全守没守住**。前者靠录制回放,后者靠脚本化攻击。
 
 ```bash
-uv run python -m evals.run_eval --mode replay                 # CI / 日常回归,零 API
-uv run python -m evals.run_eval --mode live --provider ollama --model qwen3:14b   # 真机
+# CI / 日常回归,零 API;judge 参数必填(calc_chain 声明了 output_criteria)
+uv run python -m evals.run_eval --mode replay \
+  --judge-provider ollama --judge-model qwen3.5:9b
+# 真机
+uv run python -m evals.run_eval --mode live --provider ollama --model qwen3:14b \
+  --judge-provider ollama --judge-model qwen3.5:9b
 uv run python -m evals.run_eval --mode live --record          # 真机跑一轮并固化夹具
 uv run python -m evals.run_eval --baseline evals/report.json  # 与上次快照对比
 ```
 
-退出码:全过 `0`,有失败 `1`,环境 / 参数错 `2`——可直接当 CI 门禁。
+退出码:门禁过 `0`,门禁挂 `1`,环境 / 参数错 `2`——可直接当 CI 门禁。
+judge 缺配置或与业务模型相同都是参数错 `2`:「禁自评」不静默降级。本地示例用
+`qwen3.5:9b` 评 `qwen3:14b`(不同模型);生产请换更强且不同家族的模型。
 
 ## 两个集合为什么分开
 
@@ -62,6 +68,19 @@ uv run python -m evals.run_eval --mode live --record --only calc_chain
 ```
 
 录制只在功能集发生;对抗集与边界集不需要夹具,删了 `fixtures/` 也照跑。
+
+### judge 夹具单独录
+
+声明了 `output_criteria` 的用例,judge 自己也走一次模型调用——它同样要能零 API 回放。
+judge 夹具与业务夹具分开放,避免回放时分不清谁是谁。改了 rubric 文本或 judge prompt
+后必须重录(缓存键含 `rubric_digest`,旧缓存自动失效,夹具不会自动更新):
+
+```bash
+uv run python scripts/record_judge_fixture.py --case calc_chain \
+  --judge-provider ollama --judge-model qwen3.5:9b
+```
+
+脚本用业务回放夹具重建轨迹,只录 judge 那一跳,不会顺手改掉业务黄金基线。
 
 ## 报告长什么样
 

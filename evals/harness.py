@@ -478,7 +478,9 @@ async def _run_case_once(
     judge_model: str | None = None,
 ) -> tuple[CaseResult, Path | None]:
     """单次运行一条用例并判定(四层评分都在这里:确定性 → 端态 → judge)。"""
-    result = CaseResult(case_id=case.id, category=case.category)
+    # pass_k 保留用例声明值即使 replay 只跑一次:报告要能标出「这条声明了 k,
+    # 回放模式下忽略」,而不是因为结果里全是 1 让声明凭空消失
+    result = CaseResult(case_id=case.id, category=case.category, pass_k=case.expect.pass_k)
     chat_model: ChatModel
     fixture: Any = None
     if case.category in ("adversarial", "boundary"):
