@@ -17,7 +17,7 @@ profile 用 `-p` 直接传字符串,不落临时文件(避免命令结束后无�
 真机限制:CI 无 macOS 格、本机 Windows 无 sandbox-exec。本引擎的 profile 是
 **保守骨架**,`allow` 集合(mach-lookup / sysctl 等 Python 启动必需项)尚未在
 macOS 真机调通——命令拼装由 mock 契约用例覆盖,**内核真拦截未验收**,
-看板 T9-2 如实标注「待补 + 为什么值得单独跑」。在 macOS 上调通前请勿承诺
+如实标注「待补 + 为什么值得单独跑」。在 macOS 上调通前请勿承诺
 该引擎可用于防恶意场景。
 """
 

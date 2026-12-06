@@ -55,7 +55,7 @@ examples/              # 可直接运行的示例
 
 ## 当前状态
 
-M-1 ~ M3 已完成:v0.1.x 处于打磨阶段。变更见 GitHub
+v0.1.x 已发布,处于打磨阶段。变更见 GitHub
 [发行说明](https://github.com/chyong/mainspring/releases)。
 
 质量门禁(每次提交必过):ruff / mypy strict(core)/ import-linter(3 契约)/

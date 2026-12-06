@@ -1,7 +1,7 @@
 # ADR-014:沙箱引擎可插拔与三档威胁模型
 
 - 状态:已接受(2026-11-09)
-- 背景:M7 交付 `extras/mainspring-sandbox` 0.1.0,`@sandboxed(policy)` 用「受限 worker 子进程 +
+- 背景:`extras/mainspring-sandbox` 0.1.0 交付时,`@sandboxed(policy)` 用「受限 worker 子进程 +
   stdlib audit hook」提供隔离。核查后确认三件事:
   1. audit hook 的检查点在 **Python 层**,拦得住纯 Python 代码,拦不住 C 扩展 / ctypes 直接走
      libc,因此是「防误伤」而非「防恶意」;ADR-013 已如实登记,但未把这条边界提升为策略选择。
@@ -34,7 +34,7 @@
   3. **强隔离引擎只做「启动命令前缀 + 策略翻译」**:worker 的 stdin/stdout 单行 JSON 帧协议
      完全复用,不重写、不引第三方 Python 库。bwrap / sandbox-exec 是**可选系统 CLI**,不进
      `pyproject.toml` 必装项;缺引擎按能力标志纪律在**注册期**显式报 `UnsupportedEngine`,
-     不静默降级到更弱的引擎(与 M2「硬需求缺在发请求前」同哲学)。
+     不静默降级到更弱的引擎(与「硬需求缺在发请求前」同哲学)。
   4. **`runtm-sandbox` 不接入**:它是应用不是库,需要的 API key / 网络 / 部署生命周期与
      CI 禁网红线及依赖红线冲突;它的 `GuardrailsConfig` 与 srt 的双层策略语义
      (`allow_write` / `deny_write` / `deny_read` / `allowed_domains`)只作**设计参考**,不作依赖。
@@ -47,12 +47,12 @@
        但指南页必须写明两个引擎的读语义不等价。
      - `cpu_seconds` / `memory_mb` 在默认引擎是 POSIX rlimit 尽力而为;bwrap 侧用
        `--rlimit` 或留给 cgroup,无环境静默跳过,不假装生效。
-  6. **③ 任意代码归 v2,不进 M8 默认路径**:microVM / 容器属部署层,需要 Docker daemon 或
-     KVM,与「外挂零第三方依赖」及本机 Windows 环境冲突。M8 只保留 `MicroVMEngine`
+  6. **③ 任意代码归 v2,不进默认路径**:microVM / 容器属部署层,需要 Docker daemon 或
+     KVM,与「外挂零第三方依赖」及本机 Windows 环境冲突。本版只保留 `MicroVMEngine`
      规划位与部署指南章节,**不写实现、不勾真机验收**。
   7. **真机验收按平台如实标注**:CI 矩阵已有 ubuntu + windows 两格。bwrap 真机拦截只能在
      ubuntu 格验证(且需 runner 预装 bwrap 与可用 user namespace),macOS seatbelt 无 CI 格,
-     Windows 无 bwrap。环境凑不齐的验收**不勾选**,按看板惯例注明「待补 + 为什么值得单独跑」;
+     Windows 无 bwrap。环境凑不齐的验收**不勾选**,如实注明「待补 + 为什么值得单独跑」;
      命令拼装的正确性由 mock 契约用例覆盖(同 MockTransport 覆盖云端路径的做法)。
 
 - 后果:

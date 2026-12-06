@@ -295,7 +295,7 @@ class ModelResponse(BaseModel):
 class RunEvent(BaseModel):
     """运行层追踪事件(§2.4)。
 
-    payload 最小契约见计划 §2.4;payload 保留 dict 以配合 schema_version 演进,
+    payload 最小契约见 `RunEvent` 的事件面定义;payload 保留 dict 以配合 schema_version 演进,
     但字段名定死。全局定序 = (step_id, seq),ts 仅作墙钟参考。
     """
 

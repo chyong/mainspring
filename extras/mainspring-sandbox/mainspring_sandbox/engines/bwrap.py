@@ -15,7 +15,7 @@
 - `timeout_s` 由共享帧管道的墙钟 + terminate 保证,不进 bwrap 命令。
 
 真机限制:bwrap 需要 Linux + 可用 user namespace;本机 Windows 与 CI windows 格
-均无此环境,命令拼装由 mock 契约用例覆盖,**内核真拦截未验收**(看板 T9-2 待补)。
+均无此环境,命令拼装由 mock 契约用例覆盖,**内核真拦截未验收**(需 Linux 主机单独冒烟)。
 """
 
 from __future__ import annotations

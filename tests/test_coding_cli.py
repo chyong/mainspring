@@ -2,7 +2,7 @@
 
 CI 全程禁网:用例底座是 TestModel 与 tmp_path 里的 sqlite,不碰任何 API key。
 真实方言(Ollama)驱动的对话式改码走 ``examples/coding_cli_ollama_smoke.py``
-单独人工实跑,结果登记在看板执行记录里(既有纪律:环境依赖的验收不混进 CI 假绿)。
+单独人工实跑(既有纪律:环境依赖的验收不混进 CI 假绿,结果不并入自动化门禁)。
 """
 
 from __future__ import annotations

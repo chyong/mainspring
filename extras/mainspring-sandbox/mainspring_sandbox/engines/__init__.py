@@ -6,7 +6,7 @@
 
 两个引擎都**不引入 Python 第三方依赖**:bwrap / sandbox-exec 是可选系统 CLI,
 缺失即注册期 `UnsupportedEngine`,不静默降级。真机拦截验收按平台如实标注,
-见 docs/guides/tool-isolation.md 与看板 T9-2。
+见 docs/guides/tool-isolation.md。
 """
 
 from .bwrap import BwrapEngine

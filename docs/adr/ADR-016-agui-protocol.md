@@ -1,7 +1,7 @@
 # ADR-016:前端协议选型定案(AG-UI 映射层)
 
 - 状态:已接受(2026-11-10,T11-2)
-- 背景:M11 前端要实时渲染工具卡片 / diff / 审批交互,需要 server → 前端的流式
+- 背景:Web 前端要实时渲染工具卡片 / diff / 审批交互,需要 server → 前端的流式
   事件协议。候选三条:① 自定义 JSON 事件协议;② WebSocket + 自研协议;③ AG-UI
   (Agent–User Interaction Protocol,CopilotKit 主导的开放协议,专为 agent 前端
   设计,原生覆盖文本流 / 工具调用 / 人工打断三类动线)。
@@ -29,15 +29,15 @@
   | run_finished | RUN_FINISHED | `result` = finish_reason |
   | run_failed | RUN_ERROR | `message` = message_redacted,`code` = exception_type |
   | llm_call / hook / guardrail / model_fallback / context_compact | **不映射** | 运维审计面,trace 价值在前端无消费场景 |
-  | llm_delta(thinking / usage) | **不映射** | thinking 是 AG-UI Reasoning 扩展面,M10 不启用;usage 由 RUN_FINISHED 汇总 |
+  | llm_delta(thinking / usage) | **不映射** | thinking 是 AG-UI Reasoning 扩展面,本期不启用;usage 由 RUN_FINISHED 汇总 |
 
   1. **为什么不引 SDK**:映射面只用 AG-UI 全部事件族的 9 类,SDK 引入的是完整
      client/server 双栈与频繁迭代的依赖;核心红线(依赖最少化)优先。代价是协议
      升级靠人工对照——用逐类型快照测试锁定 wire 形状,升级 SDK/协议版本必须过
      快照,纪律与 T10-7 的 persona 快照同款。
   2. **为什么不自定义协议**:AG-UI 的文本/工具/打断三类动线与 Runner 事件面
-     天然同构;自定义协议会把 M11 前端绑死在私有格式上,而 AG-UI 有现成前端
-     SDK(CopilotKit 等)可直连,M12 的 Tauri 套壳也能复用。
+     天然同构;自定义协议会把 Web 前端绑死在私有格式上,而 AG-UI 有现成前端
+     SDK(CopilotKit 等)可直连,Tauri 套壳也能复用。
   3. **为什么 approval 用 CUSTOM 而不是 RUN_FINISHED(interrupt)**:AG-UI 的
      interrupt 语义是「run 终止于打断,前端恢复时发起新 run」;mainspring 的
      挂起语义是「run 不终止,approve 后同一 run_id 续跑」。RUN_FINISHED 会把

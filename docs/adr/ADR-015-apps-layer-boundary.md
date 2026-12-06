@@ -1,8 +1,8 @@
 # ADR-015:应用层引入与 extras 边界
 
 - 状态:已接受(2026-11-10,T11-1)
-- 背景:M9 交付了 CLI 形态,其装配层放在 `examples/`(因为 CLI 需要 session-sqlite 外挂,
-  而 import-linter 的 independence 契约禁止 extras 互 import)。M10 要交付 HTTP 服务层
+- 背景:CLI 形态已交付,其装配层放在 `examples/`(因为 CLI 需要 session-sqlite 外挂,
+  而 import-linter 的 independence 契约禁止 extras 互 import)。HTTP 服务层
   (FastAPI + AG-UI),它需要同时装配 core、coding-tools、session-sqlite,并且会长期演进、
   有路由 / 中间件 / 鉴权等应用级结构。继续把装配代码塞 `examples/` 会产生三个问题:
   1. `examples/` 语义是「可跑的示例」,不是产品代码;放 HTTP 服务会模糊发布边界;
@@ -24,20 +24,20 @@
   1. **为什么不放到 `extras/`**:extras 的契约是「可整体卸载的能力外挂,彼此零依赖箭头」。
      server 天然要同时依赖多个外挂,放进去要么被 independence 契约判红,要么为它开例外,
      两者都会把「外挂」这个概念的边界弄脏。
-  2. **为什么不放到 `core/`**:M-1 红线是 core 依赖只有 pydantic + httpx,且 M9~M12 全程
+  2. **为什么不放到 `core/`**:红线是 core 依赖只有 pydantic + httpx,且应用层全程
      core 零改动;HTTP 框架进 core 等于把整个项目定位从「框架」改成「应用」。
-  3. **为什么不独立仓库**:M10 要与 M9 的装配件、M11 的前端协议逐卡联动,分仓会把
+  3. **为什么不独立仓库**:HTTP 服务层要与 CLI 装配件、Web 前端协议逐项联动,分仓会把
      「一卡一提交」的原子性拆成跨仓同步,且 CI 禁网口径难以复用。
   4. **导入名与目录名**:目录 `apps/mainspring-server/` 用连字符(发行名惯例),Python 包名
      不能带连字符,故 `[tool.uv.build-backend].module-name = "mainspring_server"`。
-     看板里写的 `apps.mainspring_server` 是目录语义,契约按**导入名**登记;
+     `apps.mainspring_server` 这种写法是目录语义,契约按**导入名**登记;
      目录一致性守卫从 pyproject 读 module-name,不手写推导。
   5. **mypy strict 口径(不许静默降档)**:T11-1 立卡时预判 FastAPI 类型会拖累 strict,
      计划只扫 core;实测 `mypy apps/mainspring-server` 在 strict 下零告警(fastapi 自带
      pydantic v2 完整存根,无额外 stub 成本),故 `files = ["core", "apps/mainspring-server"]`,
      **apps 纳入门禁而非降档**。守卫用例断言 files 恰好这两个成员:再新增应用时要么实测
      过 strict 后加进名单,要么在 ADR 里显式声明排除理由,不许悄悄少扫。
-  6. **风险登记**:会话数据含用户代码内容,存储加密 / 多用户访问控制不在 M10 范围
+  6. **风险登记**:会话数据含用户代码内容,存储加密 / 多用户访问控制不在本期范围
      (T11-6 只做单机底线鉴权),需要时另开 ADR,不在本卡偷偷加半成品。
 
 - 后果:

@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Before opening a request, please check the roadmap in `docs/release.md` and the existing
+        Before opening a request, please check the project status in `README.md` and the existing
         issues.
   - type: textarea
     id: problem
