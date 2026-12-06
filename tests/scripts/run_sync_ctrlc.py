@@ -5,6 +5,7 @@ asyncio.run 取消主任务并抛 KeyboardInterrupt;捕获后打印固定标记�
 """
 
 import asyncio
+import os
 import signal
 import threading
 
@@ -31,8 +32,21 @@ class SlowModel(ChatModel):
         yield NotImplemented
 
 
+def _interrupt() -> None:
+    """模拟终端 Ctrl+C:Windows 走 raise_signal,POSIX 必须发到进程。
+
+    POSIX 上 raise_signal 在定时器线程里调用时,信号只会落在该线程,主线程的事件
+    循环收不到;os.kill(getpid, SIGINT) 由内核投递给主线程,asyncio 的 SIGINT 处理
+    才会取消主任务。Windows 的 os.kill 走 TerminateProcess,不能用来做干净取消。
+    """
+    if os.name == "nt":
+        signal.raise_signal(signal.SIGINT)
+    else:
+        os.kill(os.getpid(), signal.SIGINT)
+
+
 def main() -> None:
-    threading.Timer(0.5, lambda: signal.raise_signal(signal.SIGINT)).start()
+    threading.Timer(0.5, _interrupt).start()
     try:
         Runner().run_sync(Agent(name="ctrlc", instructions="i", model=SlowModel()), "hi")
     except KeyboardInterrupt:

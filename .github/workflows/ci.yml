@@ -123,7 +123,7 @@ jobs:
             ignores: --ignore=tests/test_otel.py
           - extra: mainspring-memory
             # test_server_memory 走 mainspring_server.memory_assembly(T12-5 可选装配)
-            ignores: --ignore=tests/test_memory_backends.py --ignore=tests/test_memory_recall.py --ignore=tests/test_memory_tools.py --ignore=tests/test_server_memory.py
+            ignores: --ignore=tests/test_memory_backends.py --ignore=tests/test_memory_recall.py --ignore=tests/test_memory_tools.py --ignore=tests/test_memory_semantic.py --ignore=tests/test_server_memory.py
           - extra: mainspring-sandbox
             ignores: --ignore=tests/test_sandbox.py
     steps:

@@ -64,9 +64,12 @@ def _mini_repo(root: Path) -> None:
     """构造稳定小仓库:中文路径 + 中文内容 + 固定 mtime(glob 排序可快照)。"""
     (root / "src").mkdir()
     (root / "docs").mkdir()
-    (root / "src" / "中文.py").write_text("发条供力\n擒纵控速\n", encoding="utf-8")
-    (root / "src" / "util.py").write_text("class Runner:\n    pass\n", encoding="utf-8")
-    (root / "docs" / "readme.md").write_text("发条\n", encoding="utf-8")
+    # 显式 LF:默认 newline=None 会把 \n 翻成 \r\n,快照里的文件大小随平台漂移
+    (root / "src" / "中文.py").write_text("发条供力\n擒纵控速\n", encoding="utf-8", newline="\n")
+    (root / "src" / "util.py").write_text(
+        "class Runner:\n    pass\n", encoding="utf-8", newline="\n"
+    )
+    (root / "docs" / "readme.md").write_text("发条\n", encoding="utf-8", newline="\n")
     for index, path in enumerate(sorted(root.rglob("*"))):
         if path.is_file():
             os.utime(path, (1_000_000_000 + index, 1_000_000_000 + index))

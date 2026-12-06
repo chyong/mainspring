@@ -37,7 +37,13 @@ from mainspring.testing import (
     save_fixture,
 )
 from mainspring.types import RunEvent
-from mainspring_memory import InMemoryBackend, MemoryRecall, MemoryScope, build_memory_tools
+from mainspring_memory import (
+    InMemoryBackend,
+    MemoryRecall,
+    MemoryRecord,
+    MemoryScope,
+    build_memory_tools,
+)
 
 PROVIDER = "ollama"
 MODEL = "qwen3:14b"
@@ -48,12 +54,35 @@ PROFILE = ModelProfile(
     model=MODEL,
     context_window=8192,
     supports_tools=True,
+    # 串行执行工具:两条 remember 的写入顺序决定召回时的注入顺序,并行时完成
+    # 顺序随平台线程调度漂移,回放 fingerprint 会在 Linux 上误报请求漂移。
+    supports_parallel_tool_calls=False,
 )
 
 # run 1:教 agent 记住;run 2:全新 session 验证召回。两句话刻意不重叠,
 # run 2 的答案只能来自记忆注入,不可能是上下文顺延。
 PROMPT_WRITE = "请记住我的两条使用偏好:界面颜色上我偏好深色主题;代码注释我偏好中文。"
 PROMPT_RECALL = "根据你已知的关于我的偏好,推荐一套适合我的编辑器配色与注释语言,并说明理由。"
+
+
+class _SequencedBackend(InMemoryBackend):
+    """示例专用:时间戳按写入序严格递增,消除时钟精度差异。
+
+    Windows 的 time.time() 分辨率约 15.6ms,两条记忆常拿到同一时间戳,召回顺序
+    退化成字典插入序;Linux 时间戳不同,倒序结果相反——回放请求指纹会跨平台漂移。
+    用显式序号替代时钟,示例在 Windows / Linux 上产出同一份请求。
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._tick = 0
+
+    async def add(self, record: MemoryRecord) -> MemoryRecord:
+        self._tick += 1
+        stamped = record.model_copy(
+            update={"created_at": float(self._tick), "updated_at": float(self._tick)}
+        )
+        return await super().add(stamped)
 
 
 class EventLog:
@@ -121,7 +150,7 @@ async def run(mode: str) -> int:
         fixture = new_fixture(provider=PROVIDER, model=MODEL, case=CASE)
         model = RecordingModel(model, fixture)
 
-    backend = InMemoryBackend()
+    backend = _SequencedBackend()
     sink = EventLog()  # 两次 run 共用事件流
     runner = Runner(sink=sink)
 

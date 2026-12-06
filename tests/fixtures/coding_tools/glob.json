@@ -3,11 +3,11 @@
   "matches": [
     {
       "path": "src/中文.py",
-      "size": 28
+      "size": 26
     },
     {
       "path": "src/util.py",
-      "size": 25
+      "size": 23
     }
   ],
   "pattern": "**/*.py",

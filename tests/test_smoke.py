@@ -11,6 +11,6 @@ def test_version_matches_package_metadata() -> None:
     from importlib.metadata import PackageNotFoundError, version
 
     try:
-        assert mainspring.__version__ == version("mainspring")
+        assert mainspring.__version__ == version("mainspring-agent")
     except PackageNotFoundError:  # pragma: no cover - 仅在未安装直接跑测试时触发
         raise AssertionError("mainspring 未安装,请先 uv sync") from None
