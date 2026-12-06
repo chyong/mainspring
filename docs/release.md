@@ -94,17 +94,15 @@ pip install --index-url https://test.pypi.org/simple/ \
   --extra-index-url https://pypi.org/simple mainspring-agent
 python -c "import mainspring; print(mainspring.__version__, len(mainspring.__all__))"
 
-# 4. 正式发布:推 tag 只跑 build + verify,发布在 tag ref 上手动触发,同样 3 个一批
-git tag -a v0.1.0 -m "mainspring v0.1.0"
-git push origin v0.1.0
-#    GitHub → Actions → Release → Run workflow → 选 tag v0.1.0
-#      dry_run = false, test_pypi = false, packages = 当前批 3 个
+# 4. 正式发布:推 tag 即发布,build + verify 全绿后 12 个包一起上传
+git tag -a v0.1.1 -m "mainspring v0.1.1"
+git push origin v0.1.1
+#    tag push → build → verify → publish(OIDC,无需 token,无需手动点)
+#    只补发某几个包时才用 workflow_dispatch 的 packages 输入
 ```
 
-> PyPI 对同一账号的 pending trusted publisher 有硬限制:
-> **"You can't register more than 3 pending trusted publishers at once."**
-> 且一个 environment 只能绑定一个项目,所以 12 个包必须分 4 批发布。workflow 的
-> `packages` 输入用于指定当前批,`skip-existing: true` 让重复运行只补缺失文件。
+> 历史上的 pending trusted publisher 上限(同一账号最多 3 个)曾要求分 4 批发布;
+> 12 个包的 publisher 转成正式状态后,这条限制不再适用,`packages` 输入只在补发时用。
 
 workflow 的职责:
 
@@ -114,9 +112,9 @@ workflow 的职责:
   构建出的 wheel,断言公开 API 快照(20 个顶层符号)并跑一个录制回放示例;
 - **publish-testpypi**:仅手动触发且 `test_pypi=true`、`dry_run=false` 时上传
   `https://test.pypi.org/legacy/`;每个包独立 job,environment 为 `testpypi-<包名>`;
-- **publish**:仅手动触发(`test_pypi=false`、`dry_run=false`、ref 为 tag)时上传正式
-  PyPI,environment 为 `pypi-<包名>`;两者都用 OIDC trusted publishing,不存 token。
-  tag push 只跑 build + verify,避免首轮 pending 不足导致整批失败。
+- **publish**:推 `v*` tag(build + verify 全绿后自动)或手动触发(`test_pypi=false`、
+  `dry_run=false`、ref 为 tag)时上传正式 PyPI,environment 为 `pypi-<包名>`;
+  两者都用 OIDC trusted publishing,不存 token。
 
 > **为什么每个包一个 environment**:PyPI 的 trusted publisher 以
 > `(仓库, workflow, environment)` 为唯一键,同一个环境只能绑定一个项目。12 个包共用

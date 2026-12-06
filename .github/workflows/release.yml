@@ -164,12 +164,15 @@ jobs:
   publish:
     name: publish ${{ matrix.package }} to PyPI
     needs: [build, verify, prepare]
-    # 只手动触发;tag push 只跑 build + verify。原因:PyPI 同时最多 3 个 pending
-    # publisher,首轮必须分批,整批 tag 发布会大面积失败。
+    # 推 v* tag 即发布:build + verify 全绿后,12 个包一起走 OIDC 上传。
+    # (首轮 pending trusted publisher 有 3 个上限,当时靠手动分批;现在 12 个包的
+    #  publisher 都已是正式状态,tag 发布不会再撞名额。)
+    # 手动触发仍保留 `packages` 输入,用于只补发某几个包。
     if: |
-      github.event_name == 'workflow_dispatch' &&
-      startsWith(github.ref, 'refs/tags/v') &&
-      !inputs.test_pypi && !inputs.dry_run
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' &&
+       startsWith(github.ref, 'refs/tags/v') &&
+       !inputs.test_pypi && !inputs.dry_run)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
