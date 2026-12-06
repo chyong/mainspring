@@ -8,9 +8,9 @@
 
 ## Reporting a vulnerability
 
-Please do **not** open a public issue for security problems.
+Do not open a public issue for a security problem.
 
-Report privately through GitHub Security Advisories:
+Report it privately through GitHub Security Advisories:
 <https://github.com/chyong/mainspring/security/advisories/new>
 
 Include:
@@ -20,8 +20,8 @@ Include:
 - the impact you believe it has;
 - any suggested fix, if you have one.
 
-You can expect an initial response within a few days. We will confirm the issue, prepare a fix, and
-credit you in the advisory unless you prefer otherwise.
+What happens next: we acknowledge the report within a few days, confirm the issue, prepare a fix,
+and publish an advisory. You are credited unless you prefer otherwise.
 
 ## Scope
 
@@ -37,7 +37,7 @@ In scope:
 Out of scope:
 
 - vulnerabilities that require a compromised host or an already-leaked API key;
-- denial of service caused by deliberately huge model responses without a budget configured;
+- denial of service caused by deliberately huge model responses when no budget is configured;
 - issues in third-party providers or models.
 
 ## Handling secrets
