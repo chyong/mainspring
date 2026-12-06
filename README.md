@@ -14,6 +14,8 @@ English | [简体中文](README.zh-CN.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-online-blue.svg)](https://chyong.github.io/mainspring/)
 
+![mainspring-coder terminal demo: tool calls, a diff, an approval prompt, and a passing test run](docs/assets/coder-demo.gif)
+
 ## Why another agent framework?
 
 Most agent frameworks grow into platforms. mainspring is built around five constraints instead.

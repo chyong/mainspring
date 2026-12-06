@@ -12,6 +12,8 @@
 [![Python](https://img.shields.io/pypi/pyversions/mainspring-agent.svg)](https://pypi.org/project/mainspring-agent/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+![mainspring-coder 终端演示:工具调用、diff、审批确认,最后测试通过](docs/assets/coder-demo.gif)
+
 ## 它解决什么
 
 | 约束 | 落地方式 |
