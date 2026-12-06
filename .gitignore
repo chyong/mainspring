@@ -54,3 +54,6 @@ evals/.judge_cache/
 
 # Node 前端(apps/web,T12-1)
 node_modules/
+
+# 对外发布草稿(标题/正文/渠道文案,不入库)
+marketing/
