@@ -1,6 +1,6 @@
 [package]
 name = "mainspring-desktop"
-version = "0.1.0"
+version = "0.1.1"
 description = "mainspring 桌面壳:server 生命周期粘合,零业务逻辑(T13-1)"
 license = "MIT"
 edition = "2021"

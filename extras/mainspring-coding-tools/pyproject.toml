@@ -1,6 +1,6 @@
 [project]
 name = "mainspring-coding-tools"
-version = "0.1.0"
+version = "0.1.1"
 description = "Coding agent toolset and terminal REPL for mainspring."
 license = "MIT"
 license-files = ["LICENSE"]

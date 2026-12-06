@@ -31,6 +31,9 @@ from mainspring.runner import Runner
 from mainspring.types import Message, ToolCall, Usage
 from mainspring_coding_tools import SafetyPolicy
 from mainspring_server import create_app
+
+# 装配入口注入 sandbox 引擎:外挂缺失即整文件跳过,不再手写 --ignore 名单
+pytest.importorskip("mainspring_sandbox", reason="缺 mainspring-sandbox 外挂")
 from mainspring_server.__main__ import build_general_agent
 
 CONTENT = "def add(a, b):\n    return a + b\n"

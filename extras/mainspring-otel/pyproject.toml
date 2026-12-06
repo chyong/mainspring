@@ -1,6 +1,6 @@
 [project]
 name = "mainspring-otel"
-version = "0.1.0"
+version = "0.1.1"
 description = "OpenTelemetry export, cost tracking, and event replay for mainspring."
 license = "MIT"
 license-files = ["LICENSE"]

@@ -19,6 +19,9 @@ from typing import Any
 
 import pytest
 from mainspring_coding_tools import SafetyPolicy, build_shell_tools
+
+# 可选外挂缺失即整文件跳过:依赖用 importorskip 表达,CI 不再手写 --ignore 名单
+pytest.importorskip("mainspring_sandbox", reason="缺 mainspring-sandbox 外挂")
 from mainspring_sandbox import WindowsJobEngine
 from mainspring_sandbox.errors import UnsupportedEngine
 

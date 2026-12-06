@@ -33,7 +33,16 @@ from mainspring.types import (
     ToolSpec,
     Usage,
 )
-from mainspring_session_sqlite import open_sqlite
+
+# 可选外挂缺失即整文件跳过。这里刻意不用 pytest.importorskip:test_coding_cli 会
+# import 本模块的 ScriptModel,importorskip 抛出的 Skipped 会顺着那条 import 泄给
+# 别人;改成「守卫导入 + 模块级 skipif」,本文件照旧整文件跳过,导入方不受牵连。
+try:
+    from mainspring_session_sqlite import open_sqlite
+except ModuleNotFoundError:  # pragma: no cover - 仅 extras-isolation 矩阵触发
+    open_sqlite = None  # type: ignore[assignment]
+
+pytestmark = pytest.mark.skipif(open_sqlite is None, reason="缺 mainspring-session-sqlite 外挂")
 
 
 class ListSink:

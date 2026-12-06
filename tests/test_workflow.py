@@ -20,6 +20,9 @@ from mainspring.session import Session
 from mainspring.tool import tool
 from mainspring.tracing import ConsoleSink
 from mainspring.types import HookVerdict, Message, ModelResponse, ToolCall, Usage
+
+# 可选外挂缺失即整文件跳过:依赖用 importorskip 表达,CI 不再手写 --ignore 名单
+pytest.importorskip("mainspring_workflow", reason="缺 mainspring-workflow 外挂")
 from mainspring_workflow import (
     FunctionNode,
     Supervisor,

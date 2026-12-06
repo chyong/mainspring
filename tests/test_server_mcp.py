@@ -31,7 +31,13 @@ from mainspring.config import (
 from mainspring.model import TestModel
 from mainspring.types import ToolCall
 from mainspring_coding_tools import ApprovalHook, SafetyPolicy
-from mainspring_server.__main__ import build_general_agent, build_mcp_tools
+
+# 装配入口注入 sandbox 引擎:外挂缺失即整文件跳过,不再手写 --ignore 名单
+pytest.importorskip("mainspring_sandbox", reason="缺 mainspring-sandbox 外挂")
+from mainspring_server.__main__ import (
+    build_general_agent,
+    build_mcp_tools,
+)
 
 SCRIPT = Path(__file__).parent / "scripts" / "fake_mcp_server.py"
 FAKE_TOOLS = ["echo", "add", "fail", "crash", "slow"]

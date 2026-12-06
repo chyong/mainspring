@@ -19,7 +19,7 @@ uv run lint-imports
 ## Checklist
 
 - [ ] One logical change in this pull request
-- [ ] `CHANGELOG.md` updated under `[Unreleased]` for user-visible changes
+- [ ] User-visible changes described in the PR body (release notes are assembled at release time)
 - [ ] Public API changes accompanied by regenerated docs (`scripts/gen_api_docs.py`)
 - [ ] No secrets, local databases, or build artifacts included
 - [ ] Architecture rules respected: core depends only on `pydantic` + `httpx`; extensions do not

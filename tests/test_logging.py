@@ -418,6 +418,8 @@ async def test_approval_log_missing_record_is_logged(
 def test_server_main_configures_logging_from_cli(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # 装配入口模块级注入 sandbox 引擎:外挂缺席即跳过本用例(extras-isolation 矩阵)
+    pytest.importorskip("mainspring_sandbox")
     import mainspring_server.__main__ as entry
 
     levels: list[str] = []

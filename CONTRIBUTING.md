@@ -89,7 +89,7 @@ New `extras/mainspring-*` packages need:
 - Keep one logical change per pull request.
 - Describe the problem, the change, and how you verified it.
 - Reference the issue it closes when applicable (`Closes #123`).
-- Add a `CHANGELOG.md` entry under `[Unreleased]` for user-visible changes.
+- Describe user-visible changes in the pull request body; release notes are assembled at release time.
 - Never commit secrets, local databases, build artifacts, or editor state.
 
 Commit messages use a `scope: summary` style and are written in English, for example

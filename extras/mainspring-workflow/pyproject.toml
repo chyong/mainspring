@@ -1,6 +1,6 @@
 [project]
 name = "mainspring-workflow"
-version = "0.1.0"
+version = "0.1.1"
 description = "Graph orchestration for mainspring: sequential nodes, parallel fan-out, supervisor routing, and handoff."
 license = "MIT"
 license-files = ["LICENSE"]

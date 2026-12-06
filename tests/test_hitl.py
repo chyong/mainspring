@@ -32,6 +32,9 @@ from mainspring.types import (
     ToolResult,
     Usage,
 )
+
+# 可选外挂缺失即整文件跳过:依赖用 importorskip 表达,CI 不再手写 --ignore 名单
+pytest.importorskip("mainspring_session_sqlite", reason="缺 mainspring-session-sqlite 外挂")
 from mainspring_session_sqlite import open_sqlite
 
 _EXECUTED: list[str] = []  # 工具真实执行记录:挂起必须发生在执行之前

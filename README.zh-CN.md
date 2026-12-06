@@ -15,11 +15,11 @@ MCP、workflow 编排、会话后端、OpenTelemetry、沙箱、编码工具都�
 
 ## 项目状态
 
-当前版本 `v0.1.0`，处于开发者预览阶段。框架、外挂、CLI、server 与 Web 端都已可用，但设计仍在
+当前版本 `v0.1.1`，处于开发者预览阶段。框架、外挂、CLI、server 与 Web 端都已可用，但设计仍在
 收敛，次要版本之间可能发生 API 变化。
 
 已知缺口：八家云厂商的真机冒烟仍需在有 key 的环境复跑；本机 Ollama 路径与全部零密钥回放路径
-已验证。变更见 [CHANGELOG.md](CHANGELOG.md)，兼容策略见[发版文档](docs/release.md)。
+已验证。变更见[发行说明](https://github.com/chyong/mainspring/releases)，兼容策略见[发版文档](docs/release.md)。
 
 ## 设计约束
 

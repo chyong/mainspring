@@ -105,27 +105,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # 逐个跳过安装一个外挂,只跑不依赖它的用例:core 不得对新外挂产生硬依赖。
-          - extra: mainspring-mcp
-            ignores: --ignore=tests/test_mcp.py
-          - extra: mainspring-workflow
-            # test_otel 也依赖 workflow(子 run 建树用例)
-            ignores: --ignore=tests/test_workflow.py --ignore=tests/test_otel.py
-          - extra: mainspring-session-sqlite
-            # HITL / 崩溃恢复 / server 会话与审批用例拿 SQLite 后端当持久化底座(T11-6)
-            ignores: --ignore=tests/test_session_sqlite.py --ignore=tests/test_session_backends.py --ignore=tests/test_hitl.py --ignore=tests/test_resume.py --ignore=tests/test_server_sessions.py --ignore=tests/test_server_approvals.py
-          - extra: mainspring-session-redis
-            ignores: --ignore=tests/test_session_backends.py
-          - extra: mainspring-session-postgres
-            ignores: --ignore=tests/test_session_backends.py
-          - extra: mainspring-otel
-            ignores: --ignore=tests/test_otel.py
-          - extra: mainspring-memory
-            # test_server_memory 走 mainspring_server.memory_assembly(T12-5 可选装配)
-            ignores: --ignore=tests/test_memory_backends.py --ignore=tests/test_memory_recall.py --ignore=tests/test_memory_tools.py --ignore=tests/test_memory_semantic.py --ignore=tests/test_server_memory.py
-          - extra: mainspring-sandbox
-            ignores: --ignore=tests/test_sandbox.py
+        # 逐个跳过安装一个外挂,只跑不依赖它的用例:core 不得对新外挂产生硬依赖。
+        # 不再维护 --ignore 名单——依赖外挂的用例文件用 pytest.importorskip 在
+        # 模块顶部自述依赖,外挂缺席时整文件 skip;新增用例靠同一机制自动生效,
+        # 不用回来改这里(手写名单漂移是踩过的坑)。
+        extra:
+          - mainspring-mcp
+          - mainspring-workflow
+          - mainspring-session-sqlite
+          - mainspring-session-redis
+          - mainspring-session-postgres
+          - mainspring-otel
+          - mainspring-memory
+          - mainspring-sandbox
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -134,7 +126,7 @@ jobs:
       - name: 安装依赖(跳过 ${{ matrix.extra }})
         run: uv sync --frozen --no-install-package ${{ matrix.extra }}
       - name: core 测试(不依赖 ${{ matrix.extra }})
-        run: uv run --no-sync pytest ${{ matrix.ignores }} --no-cov -q
+        run: uv run --no-sync pytest --no-cov -q -rs
 
   examples:
     name: examples smoke (ubuntu · py3.12,录制回放)

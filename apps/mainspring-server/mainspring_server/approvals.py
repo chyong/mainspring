@@ -94,7 +94,8 @@ class ApprovalLog:
         if self._pool is None:
             import asyncpg
 
-            pool = await asyncpg.create_pool(self._dsn, min_size=1, max_size=2)
+            # 同 sessions.SessionIndex:建池给 10s 上限,连不上就硬失败而不是等满
+            pool = await asyncpg.create_pool(self._dsn, min_size=1, max_size=2, timeout=10.0)
             async with pool.acquire() as connection:
                 await connection.execute(APPROVALS_SCHEMA)
                 await connection.execute(APPROVALS_INDEX)

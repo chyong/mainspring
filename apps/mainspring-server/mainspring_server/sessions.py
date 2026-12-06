@@ -205,7 +205,11 @@ class SessionIndex:
         if self._pool is None:
             import asyncpg
 
-            pool = await asyncpg.create_pool(self._dsn, min_size=1, max_size=2)
+            # 建池带连通性上限:对端接了 TCP 却不回包(见 mainspring.yaml session.url
+            # 的 IPv6 说明)时 asyncpg 默认要等满 60s,起服表现就是「Waiting for
+            # application startup」静默挂死。回环毫秒级可达,10s 足够;超时抛
+            # TimeoutError = 起服硬失败,守住「连接失败即红,不静默降级」。
+            pool = await asyncpg.create_pool(self._dsn, min_size=1, max_size=2, timeout=10.0)
             async with pool.acquire() as connection:
                 await connection.execute(SESSIONS_SCHEMA)
                 await connection.execute(META_SCHEMA)

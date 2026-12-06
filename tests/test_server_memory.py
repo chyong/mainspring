@@ -19,6 +19,9 @@ from httpx import ASGITransport, AsyncClient
 from mainspring.agent import Agent
 from mainspring.model import ModelResponse, TestModel
 from mainspring.types import Message, ToolCall, Usage
+
+# 可选外挂缺失即整文件跳过:依赖用 importorskip 表达,CI 不再手写 --ignore 名单
+pytest.importorskip("mainspring_memory", reason="缺 mainspring-memory 外挂")
 from mainspring_memory import InMemoryBackend
 from mainspring_server import create_app
 from mainspring_server.memory_assembly import attach_memory
@@ -118,6 +121,7 @@ def test_build_memory_backend_default_on_off_and_explicit(
     """默认开(默认 .mainspring/memory.sqlite)/ --no-memory 关 / --memory-db 换路径。"""
     from pathlib import Path
 
+    pytest.importorskip("mainspring_sandbox")  # 装配入口模块级注入 sandbox 引擎
     from mainspring_memory import SqliteBackend
     from mainspring_server import __main__ as entry
     from mainspring_server.__main__ import build_memory_backend
@@ -143,6 +147,7 @@ def test_build_memory_backend_missing_extra_layers_failure(
     """外挂缺失的降级分层:显式 --memory-db 硬失败;默认档警告后继续(None)。"""
     import sys
 
+    pytest.importorskip("mainspring_sandbox")  # 装配入口模块级注入 sandbox 引擎
     from mainspring_server.__main__ import build_memory_backend
 
     monkeypatch.setitem(sys.modules, "mainspring_memory", None)  # import 必 ImportError
@@ -154,6 +159,7 @@ def test_build_memory_backend_missing_extra_layers_failure(
 
 def test_build_memory_backend_follows_postgres_session(tmp_path: Any) -> None:
     """T15-⑭:session=postgres → 记忆同库 pg;``--memory-db`` 逃生门仍走 SQLite。"""
+    pytest.importorskip("mainspring_sandbox")  # 装配入口模块级注入 sandbox 引擎
     from mainspring_memory import SqliteBackend
     from mainspring_memory.pg_backend import PostgresBackend
     from mainspring_server.__main__ import build_memory_backend

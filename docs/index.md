@@ -55,8 +55,8 @@ examples/              # 可直接运行的示例
 
 ## 当前状态
 
-M-1 ~ M3 已完成:v0.1.0 发布前处于打磨阶段。详细进度见仓库内
-`agent-framework-implementation-plan.md`,变更明细见 `CHANGELOG.md`。
+M-1 ~ M3 已完成:v0.1.x 处于打磨阶段。变更见 GitHub
+[发行说明](https://github.com/chyong/mainspring/releases)。
 
 质量门禁(每次提交必过):ruff / mypy strict(core)/ import-linter(3 契约)/
 pytest + core 覆盖率 100%。CI 全程零网络、零外部 API 调用。

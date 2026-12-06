@@ -1,6 +1,6 @@
 [project]
 name = "mainspring-langfuse"
-version = "0.1.0"
+version = "0.1.1"
 description = "Optional Langfuse trace and score export for mainspring."
 license = "MIT"
 license-files = ["LICENSE"]

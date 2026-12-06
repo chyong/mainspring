@@ -21,6 +21,12 @@ from mainspring.config import build_store, load_config
 from mainspring.errors import UnsupportedCapability
 from mainspring.session import RunCheckpoint, SessionStore
 from mainspring.types import Message, PendingCall, RunConfig, RunSnapshot, ToolCall, Usage
+
+# 三后端契约一致性用例:任意外挂缺失即整文件跳过(依赖用 importorskip 表达,
+# CI 的 extras-isolation 不再手写 --ignore 名单)
+pytest.importorskip("mainspring_session_postgres", reason="缺 mainspring-session-postgres 外挂")
+pytest.importorskip("mainspring_session_redis", reason="缺 mainspring-session-redis 外挂")
+pytest.importorskip("mainspring_session_sqlite", reason="缺 mainspring-session-sqlite 外挂")
 from mainspring_session_postgres import (
     PostgresSessionStore,
     open_postgres,

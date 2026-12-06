@@ -2,7 +2,7 @@
 # PyPI 发行名与导入名解耦:mainspring 这个发行名在 PyPI 已被占用(同名的第三方
 # agent runtime),故发行名用 mainspring-agent,`import mainspring` 不变。
 name = "mainspring-agent"
-version = "0.1.0"
+version = "0.1.1"
 description = "A dependency-minimal Python agent framework: predictable execution, hard budgets, and plugin isolation"
 readme = "README.md"
 license = "MIT"
@@ -44,7 +44,7 @@ Homepage = "https://github.com/chyong/mainspring"
 Documentation = "https://github.com/chyong/mainspring/tree/master/docs"
 Repository = "https://github.com/chyong/mainspring"
 Issues = "https://github.com/chyong/mainspring/issues"
-Changelog = "https://github.com/chyong/mainspring/blob/master/CHANGELOG.md"
+Changelog = "https://github.com/chyong/mainspring/releases"
 
 [project.optional-dependencies]
 # yaml 配置装载(T1-11):惰性导入,缺失时报安装提示;基础依赖红线不变
@@ -133,8 +133,8 @@ exclude = ["apps/web", "apps/desktop"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-# 计划 / 文档里的 Python 代码块不受 ruff 管:ruff 0.17 起 format 会改写 Markdown 内嵌代码,
-# 会动到作为执行看板的 agent-framework-implementation-plan.md(2026-10-30 T1-1 执行记录)。
+# 文档里的 Python 代码块不受 ruff 管:ruff 0.17 起 format 会改写 Markdown 内嵌代码,
+# 会动到只读的说明文档(T1-1 执行记录)。
 extend-exclude = ["*.md"]
 
 [tool.ruff.lint]

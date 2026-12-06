@@ -1,6 +1,6 @@
 """统一词汇表:全框架唯一的类型定义层,被复用最多的资产。
 
-按 agent-framework-implementation-plan.md §2.1~§2.7 / §2.11 修订版落地(T1-1):
+按统一词汇表的定稿约定落地(T1-1 修订版 §2.1~§2.7 / §2.11):
 
     TextPart / ImagePart / Part      多模态 Part discriminated union(v1 仅图像输入)
     Message                          schema_version + id + role + content + thinking

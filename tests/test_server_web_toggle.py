@@ -14,12 +14,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 from mainspring.config import MainspringConfig, ModelConfig
 from mainspring.model import TestModel
 from mainspring.runner import Runner
 from mainspring_coding_tools import SafetyPolicy
 from mainspring_server import create_app
+
+# 装配入口注入 sandbox 引擎:外挂缺失即整文件跳过,不再手写 --ignore 名单
+pytest.importorskip("mainspring_sandbox", reason="缺 mainspring-sandbox 外挂")
 from mainspring_server.__main__ import build_general_agent
 
 

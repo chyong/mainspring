@@ -50,7 +50,11 @@ model:
 # 要单文件档改回 sqlite(+ path)。
 session:
   backend: postgres
-  url: postgresql://mainspring:mainspring@localhost:5432/mainspring
+  # 地址写 127.0.0.1 而不是 localhost:Windows 上 localhost 先解析到 ::1,
+  # Docker Desktop 的 IPv6 端口映射会接受 TCP 连接但**不回包**,asyncpg 便一直
+  # 等 SCRAM 应答——起服卡在「Waiting for application startup」不报错。
+  # 与 DEFAULT_DSN(mainspring_session_postgres)口径保持一致。
+  url: postgresql://mainspring:mainspring@127.0.0.1:5432/mainspring
 
 # MCP 接入(T15-⑧):配了 servers 才接,stdlib stdio / Streamable HTTP 两种传输;
 # 工具以 `{name}__{工具名}` 注册进聊天框,默认逐次人工审批(副作用不可预知)。

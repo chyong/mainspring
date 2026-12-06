@@ -30,6 +30,10 @@ from mainspring.types import (
     ToolCall,
     Usage,
 )
+
+# 可选外挂缺失即整文件跳过(otel 用例同时要 workflow 建子 run):不再手写 --ignore 名单
+pytest.importorskip("mainspring_otel", reason="缺 mainspring-otel 外挂")
+pytest.importorskip("mainspring_workflow", reason="缺 mainspring-workflow 外挂")
 from mainspring_otel import (
     CostTracker,
     PriceTable,

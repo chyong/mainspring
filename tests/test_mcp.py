@@ -26,6 +26,9 @@ from mainspring.runner import Runner
 from mainspring.tool import ToolRegistry
 from mainspring.tracing import ConsoleSink
 from mainspring.types import Message, ModelResponse, RunConfig, ToolCall, Usage
+
+# 可选外挂缺失即整文件跳过:依赖用 importorskip 表达,CI 不再手写 --ignore 名单
+pytest.importorskip("mainspring_mcp", reason="缺 mainspring-mcp 外挂")
 from mainspring_mcp import (
     HttpTransport,
     MCPClient,

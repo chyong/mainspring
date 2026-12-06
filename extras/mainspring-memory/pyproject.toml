@@ -1,6 +1,6 @@
 [project]
 name = "mainspring-memory"
-version = "0.1.0"
+version = "0.1.1"
 description = "Long-term memory backends and semantic recall for mainspring."
 license = "MIT"
 license-files = ["LICENSE"]

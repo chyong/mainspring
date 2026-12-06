@@ -111,7 +111,7 @@ def test_five_route_groups_are_registered_and_unimplemented_ones_are_501() -> No
     assert health.json() == {
         "status": "ok",
         "app": "mainspring-server",
-        "version": "0.1.0",
+        "version": "0.1.1",
     }
 
     placeholders = [

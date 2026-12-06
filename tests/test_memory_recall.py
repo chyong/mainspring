@@ -10,13 +10,22 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from mainspring.agent import Agent, StaticSkill, SystemFragmentSource
 from mainspring.context import ContextPolicy
 from mainspring.model import ModelProfile, TestModel
 from mainspring.runner import RunConfig, Runner
 from mainspring.tool import tool
 from mainspring.types import Message, ModelResponse, RunContext, ToolCall, Usage
-from mainspring_memory import InMemoryBackend, MemoryRecall, MemoryRecord, MemoryScope
+
+# 可选外挂缺失即整文件跳过:依赖用 importorskip 表达,CI 不再手写 --ignore 名单
+pytest.importorskip("mainspring_memory", reason="缺 mainspring-memory 外挂")
+from mainspring_memory import (
+    InMemoryBackend,
+    MemoryRecall,
+    MemoryRecord,
+    MemoryScope,
+)
 
 HEADER = "以下是关于当前用户的长期记忆,供回答时参考:"
 

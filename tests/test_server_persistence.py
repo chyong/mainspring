@@ -26,12 +26,20 @@ from mainspring.tracing import ConsoleSink
 from mainspring.types import Message, ToolCall, Usage
 from mainspring_coding_tools import SafetyPolicy
 from mainspring_server import create_app
+
+# 装配入口注入 sandbox 引擎、登记表走 SQLite:两个外挂缺一即整文件跳过。
+# 依赖用 importorskip 表达,CI 的 extras-isolation 不再手写 --ignore 名单
+pytest.importorskip("mainspring_sandbox", reason="缺 mainspring-sandbox 外挂")
+pytest.importorskip("mainspring_session_sqlite", reason="缺 mainspring-session-sqlite 外挂")
 from mainspring_server.__main__ import (
     DEFAULT_SESSION_INDEX,
     build_general_agent,
     build_persistent_runner,
 )
-from mainspring_session_sqlite import SQLiteCheckpoint, SQLiteSessionStore
+from mainspring_session_sqlite import (
+    SQLiteCheckpoint,
+    SQLiteSessionStore,
+)
 
 
 def _make_app(index_path: Path | None) -> Any:

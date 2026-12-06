@@ -6,10 +6,14 @@
 
 from __future__ import annotations
 
+import pytest
 from mainspring.agent import Agent
 from mainspring.model import TestModel
 from mainspring.runner import Runner
 from mainspring.types import Message, ModelResponse, RunEvent, ToolCall, Usage
+
+# 可选外挂缺失即整文件跳过:依赖用 importorskip 表达,CI 不再手写 --ignore 名单
+pytest.importorskip("mainspring_memory", reason="缺 mainspring-memory 外挂")
 from mainspring_memory import (
     InMemoryBackend,
     MemoryScope,

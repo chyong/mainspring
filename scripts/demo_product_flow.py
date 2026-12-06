@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import sys
 import tempfile
 import threading
@@ -251,7 +252,10 @@ async def run_flow(live: bool) -> None:
             assert any("验收完成" in content for content in tool_contents), "快照缺写入内容"
             sessions = (await client.get("/sessions")).json()["sessions"]
             demo = next(s for s in sessions if s["session_id"] == "demo")
-            assert demo["message_count"] >= 6, demo
+            # 侧栏计数口径(visible_message_count = user + 有正文的 assistant)定义在
+            # server;示例不复制这条规则,只守住「两轮对话有计数、且不超过可见消息数」。
+            # 早先写死的 ≥6 是按 v1 全量口径留的,口径改 v2 后就成了假红。
+            assert 2 <= demo["message_count"] <= len(messages), (demo, len(messages))
             print(f"  快照:{len(messages)} 条消息,diff / 写入内容齐(恢复重建数据源 OK)")
 
     if test_model is not None:
@@ -259,12 +263,21 @@ async def run_flow(live: bool) -> None:
 
 
 async def redline_check() -> None:
-    """红线复检:前端零业务逻辑 / 无密钥 / 一切经协议。"""
+    """红线复检:前端零业务逻辑 / 无密钥 / 一切经协议。
+
+    鉴权头**_不是_**禁面:server 开鉴权时用户在界面填 Bearer 令牌(T11-6),`agui.ts`
+    统一拼 `Authorization` 头正是产品行为,旧规矩把 `Bearer` / `Authorization` 也列进
+    禁用词,是把「不硬编码密钥」误写成「不许出现鉴权头」。密钥一类按真实形态判
+    (`sk-` 后面跟一长串),免得 `task-list` 这种词里的 `sk-` 子串再次误报。
+    """
     src = ROOT / "apps" / "web" / "src"
-    forbidden = ("sk-", "api_key", "apiKey", "Bearer", "Authorization", "bcrypt")
+    secret_shape = re.compile(r"sk-[A-Za-z0-9_-]{12,}")
+    forbidden = ("api_key", "apiKey", "bcrypt")
     offenders: list[str] = []
     for path in src.rglob("*.ts*"):
         text = path.read_text(encoding="utf-8")
+        if secret_shape.search(text):
+            offenders.append(f"{path.name}:sk-<密钥形态>")
         for token in forbidden:
             if token in text:
                 offenders.append(f"{path.name}:{token}")
@@ -275,7 +288,7 @@ async def redline_check() -> None:
             continue
         text = path.read_text(encoding="utf-8")
         assert "127.0.0.1" not in text and "localhost" not in text, f"{path.name} 硬编码上游"
-    print("  红线:前端 src 零密钥 / 零鉴权头 / 零硬编码上游")
+    print("  红线:前端 src 零密钥 / 零硬编码上游(鉴权头属产品行为)")
 
 
 async def main_async(live: bool) -> None:

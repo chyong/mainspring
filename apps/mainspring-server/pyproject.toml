@@ -1,6 +1,6 @@
 [project]
 name = "mainspring-server"
-version = "0.1.0"
+version = "0.1.1"
 description = "mainspring 应用层:AG-UI 事件协议 / SSE / 会话与审批 REST(M10)"
 license = "MIT"
 requires-python = ">=3.11"

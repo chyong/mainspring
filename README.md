@@ -16,12 +16,13 @@ English | [简体中文](README.zh-CN.md)
 
 ## Project status
 
-mainspring is at `v0.1.0` and in developer preview. The framework, extensions, CLI, server, and web
+mainspring is at `v0.1.1` and in developer preview. The framework, extensions, CLI, server, and web
 client are usable today, but APIs may change between minor versions while the design settles.
 
 Known gap: cloud smoke tests for eight hosted providers still need to be re-run with real API keys.
-The locally reachable Ollama path and all zero-key replay paths are verified. See
-[CHANGELOG.md](CHANGELOG.md) and the [release and compatibility policy](docs/release.md).
+The locally reachable Ollama path and all zero-key replay paths are verified. See the
+[release notes](https://github.com/chyong/mainspring/releases) and the
+[release and compatibility policy](docs/release.md).
 
 ## Design constraints
 

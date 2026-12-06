@@ -1,6 +1,6 @@
 [project]
 name = "mainspring-eval-online"
-version = "0.1.0"
+version = "0.1.1"
 description = "Online evaluation guardrails and sampled scoring for mainspring."
 license = "MIT"
 license-files = ["LICENSE"]
