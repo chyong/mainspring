@@ -102,6 +102,13 @@ jobs:
             tail -40 pytest.log
             echo '```'
           } > "$GITHUB_STEP_SUMMARY"
+          # 摘要块要 JS 渲染,抓不到;注解走公开 API 可读,无人值守排查靠它。
+          grep -E '^(FAILED|ERROR)' pytest.log | head -10 | while IFS= read -r line; do
+            echo "::error title=pytest::${line}"
+          done
+          tail -6 pytest.log | while IFS= read -r line; do
+            echo "::error title=pytest-tail::${line}"
+          done
       - name: bwrap 能力探测(不代替真机拦截验收;结果待补)
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
         run: uv run --no-sync python scripts/smoke_sandbox_bwrap.py --probe
