@@ -51,7 +51,7 @@ reader = Agent(
 )
 ```
 
-完整可跑示例见 [examples/memory_demo.py](https://github.com/mainspring-dev/mainspring/blob/main/examples/memory_demo.py):
+完整可跑示例见 [examples/memory_demo.py](https://github.com/chyong/mainspring/blob/main/examples/memory_demo.py):
 run 1 教 agent 记两条偏好,run 2 换全新 session(无历史、无工具)直接答出。
 
 ## 写入的三条通道

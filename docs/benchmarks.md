@@ -4,7 +4,7 @@
 结论先行:**框架开销在百微秒到毫秒级,相对模型延迟可以忽略**;真机实测里 qwen3:14b 单次
 run 约 18 秒,框架只占其中的 1.4 毫秒。
 
-脚本:[benchmarks/bench_run.py](https://github.com/mainspring-dev/mainspring/blob/main/benchmarks/bench_run.py)
+脚本:[benchmarks/bench_run.py](https://github.com/chyong/mainspring/blob/main/benchmarks/bench_run.py)
 
 ## 怎么测的
 

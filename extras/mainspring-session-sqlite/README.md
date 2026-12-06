@@ -25,4 +25,4 @@ runner = Runner(store=store, checkpoint=checkpoint)
 一次提交恢复。把 `backend_factory` 注入 `mainspring.config.build_store`,即可在 YAML 里用
 `session.backend: sqlite` 选中它。
 
-mainspring 工作区成员,与 [core](https://github.com/mainspring-dev/mainspring) 同源。MIT。
+mainspring 工作区成员,与 [core](https://github.com/chyong/mainspring) 同源。MIT。

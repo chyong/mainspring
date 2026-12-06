@@ -25,10 +25,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/mainspring-dev/mainspring"
-Documentation = "https://github.com/mainspring-dev/mainspring/tree/main/docs"
-Repository = "https://github.com/mainspring-dev/mainspring"
-Issues = "https://github.com/mainspring-dev/mainspring/issues"
+Homepage = "https://github.com/chyong/mainspring"
+Documentation = "https://github.com/chyong/mainspring/tree/main/docs"
+Repository = "https://github.com/chyong/mainspring"
+Issues = "https://github.com/chyong/mainspring/issues"
 
 [tool.uv.sources]
 mainspring-agent = { workspace = true }

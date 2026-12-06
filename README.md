@@ -8,11 +8,11 @@ an opt-in package you can remove without touching the core.
 
 English | [简体中文](README.zh-CN.md)
 
-[![CI](https://github.com/mainspring-dev/mainspring/actions/workflows/ci.yml/badge.svg)](https://github.com/mainspring-dev/mainspring/actions/workflows/ci.yml)
+[![CI](https://github.com/chyong/mainspring/actions/workflows/ci.yml/badge.svg)](https://github.com/chyong/mainspring/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/mainspring-agent.svg)](https://pypi.org/project/mainspring-agent/)
 [![Python](https://img.shields.io/pypi/pyversions/mainspring-agent.svg)](https://pypi.org/project/mainspring-agent/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Docs](https://img.shields.io/badge/docs-online-blue.svg)](https://mainspring-dev.github.io/mainspring/)
+[![Docs](https://img.shields.io/badge/docs-online-blue.svg)](https://chyong.github.io/mainspring/)
 
 ## Why another agent framework?
 
@@ -99,7 +99,7 @@ The application layer is delivered as artifacts rather than PyPI packages, so th
 clone:
 
 ```bash
-git clone https://github.com/mainspring-dev/mainspring
+git clone https://github.com/chyong/mainspring
 cd mainspring
 uv sync
 uv run uvicorn mainspring_server.app:app --port 8900

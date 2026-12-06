@@ -11,7 +11,7 @@
 Please do **not** open a public issue for security problems.
 
 Report privately through GitHub Security Advisories:
-<https://github.com/mainspring-dev/mainspring/security/advisories/new>
+<https://github.com/chyong/mainspring/security/advisories/new>
 
 Include:
 

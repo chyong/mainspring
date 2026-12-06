@@ -7,7 +7,7 @@
 
 [English](README.md) | 简体中文
 
-[![CI](https://github.com/mainspring-dev/mainspring/actions/workflows/ci.yml/badge.svg)](https://github.com/mainspring-dev/mainspring/actions/workflows/ci.yml)
+[![CI](https://github.com/chyong/mainspring/actions/workflows/ci.yml/badge.svg)](https://github.com/chyong/mainspring/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/mainspring-agent.svg)](https://pypi.org/project/mainspring-agent/)
 [![Python](https://img.shields.io/pypi/pyversions/mainspring-agent.svg)](https://pypi.org/project/mainspring-agent/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -93,7 +93,7 @@ mainspring-coder --root .
 应用层按制品交付、不发 PyPI，因此从仓库运行：
 
 ```bash
-git clone https://github.com/mainspring-dev/mainspring
+git clone https://github.com/chyong/mainspring
 cd mainspring
 uv sync
 uv run uvicorn mainspring_server.app:app --port 8900

@@ -23,4 +23,4 @@ agent = Agent(..., fragment_sources=[MemoryRecall(backend)])
 单文件场景用 `SqliteBackend`;`mainspring-memory[postgres]` 提供 asyncpg 后端,可与会话同库。
 宿主注入 embedder 时,`SemanticBackend` 可把任意后端包装成向量召回。
 
-mainspring 工作区成员,与 [core](https://github.com/mainspring-dev/mainspring) 同源。MIT。
+mainspring 工作区成员,与 [core](https://github.com/chyong/mainspring) 同源。MIT。

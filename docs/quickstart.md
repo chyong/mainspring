@@ -37,7 +37,7 @@ status=finished finish_reason=stop
 
 ## 3. 读懂这 30 行
 
-[`examples/quickstart.py`](https://github.com/mainspring-dev/mainspring/blob/main/examples/quickstart.py)
+[`examples/quickstart.py`](https://github.com/chyong/mainspring/blob/main/examples/quickstart.py)
 只做四件事:
 
 1. `@tool` 把普通函数变成工具——**参数类型注解就是 JSON Schema**,docstring 就是给模型看的说明;

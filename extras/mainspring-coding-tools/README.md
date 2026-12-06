@@ -31,4 +31,4 @@ tools = build_coding_tools(SafetyPolicy(root=Path.cwd()))
 14 个工具:读写编辑、列目录、glob、grep、bash、后台任务状态与终止、todo、网页搜索与抓取。
 所有有副作用的工具在注册了审批 Hook 时都会走审批链。
 
-mainspring 工作区成员,与 [core](https://github.com/mainspring-dev/mainspring) 同源。MIT。
+mainspring 工作区成员,与 [core](https://github.com/chyong/mainspring) 同源。MIT。

@@ -28,4 +28,4 @@ def run_python(code: str) -> str:
 `SeatbeltEngine`(macOS sandbox);引擎不可用时注册期显式报错,不静默降级。
 Windows 另有 `WindowsJobEngine`,进程树随主进程退出一起回收。
 
-mainspring 工作区成员,与 [core](https://github.com/mainspring-dev/mainspring) 同源。MIT。
+mainspring 工作区成员,与 [core](https://github.com/chyong/mainspring) 同源。MIT。

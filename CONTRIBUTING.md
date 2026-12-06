@@ -8,7 +8,7 @@ enforces, and what a good pull request looks like.
 Requirements: Python ≥ 3.11 and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone https://github.com/mainspring-dev/mainspring
+git clone https://github.com/chyong/mainspring
 cd mainspring
 uv sync
 ```
