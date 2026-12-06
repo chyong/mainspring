@@ -3,6 +3,7 @@ name = "mainspring-langfuse"
 version = "0.2.0"
 description = "mainspring 外挂:Langfuse trace + score 面板导出(E3-3/E3-4,自托管,可选依赖)"
 license = "MIT"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "mainspring-agent",
@@ -13,6 +14,12 @@ dependencies = [
 # v4/v5 共用 observation-first 接口;SDK v5 要求服务端 >=4.59.0,
 # v4 要求服务端 >=3.63.0。本地/自托管请先升服务端再升 SDK。
 sdk = ["langfuse>=4,<6"]
+
+[project.urls]
+Homepage = "https://github.com/mainspring-dev/mainspring"
+Documentation = "https://github.com/mainspring-dev/mainspring/tree/main/docs"
+Repository = "https://github.com/mainspring-dev/mainspring"
+Issues = "https://github.com/mainspring-dev/mainspring/issues"
 
 [tool.uv.sources]
 mainspring-agent = { workspace = true }

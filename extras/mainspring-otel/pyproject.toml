@@ -3,6 +3,7 @@ name = "mainspring-otel"
 version = "0.1.0"
 description = "mainspring 外挂:OTel 导出 + 成本统计 + 会话回放器(T4-4)"
 license = "MIT"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "mainspring-agent",
@@ -13,6 +14,12 @@ dependencies = [
 
 [project.scripts]
 mainspring-replay = "mainspring_otel.replay:main"
+
+[project.urls]
+Homepage = "https://github.com/mainspring-dev/mainspring"
+Documentation = "https://github.com/mainspring-dev/mainspring/tree/main/docs"
+Repository = "https://github.com/mainspring-dev/mainspring"
+Issues = "https://github.com/mainspring-dev/mainspring/issues"
 
 [tool.uv.sources]
 mainspring-agent = { workspace = true }

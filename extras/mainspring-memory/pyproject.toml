@@ -3,6 +3,7 @@ name = "mainspring-memory"
 version = "0.1.0"
 description = "mainspring 外挂:长期记忆存储与召回(M5,ADR-002 记忆不进 core)"
 license = "MIT"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "mainspring-agent",
@@ -12,6 +13,12 @@ dependencies = [
 # 零依赖默认不绑架;server 装配 session=postgres 记忆同库时才需要
 [project.optional-dependencies]
 postgres = ["asyncpg>=0.29,<1"]
+
+[project.urls]
+Homepage = "https://github.com/mainspring-dev/mainspring"
+Documentation = "https://github.com/mainspring-dev/mainspring/tree/main/docs"
+Repository = "https://github.com/mainspring-dev/mainspring"
+Issues = "https://github.com/mainspring-dev/mainspring/issues"
 
 [tool.uv.sources]
 mainspring-agent = { workspace = true }

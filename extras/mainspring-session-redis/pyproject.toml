@@ -3,11 +3,18 @@ name = "mainspring-session-redis"
 version = "0.1.0"
 description = "mainspring 外挂:Redis 会话后端(T4-3)"
 license = "MIT"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "mainspring-agent",
     "redis>=5.0,<7",
 ]
+
+[project.urls]
+Homepage = "https://github.com/mainspring-dev/mainspring"
+Documentation = "https://github.com/mainspring-dev/mainspring/tree/main/docs"
+Repository = "https://github.com/mainspring-dev/mainspring"
+Issues = "https://github.com/mainspring-dev/mainspring/issues"
 
 [tool.uv.sources]
 mainspring-agent = { workspace = true }

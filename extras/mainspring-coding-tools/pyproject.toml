@@ -3,6 +3,7 @@ name = "mainspring-coding-tools"
 version = "0.1.0"
 description = "mainspring 外挂:编码智能体工具组(只读/写入/执行/todo)+ 安全闸门(M9,core 零改动)"
 license = "MIT"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "mainspring-agent",
@@ -10,6 +11,12 @@ dependencies = [
 
 [project.scripts]
 mainspring-coder = "mainspring_coding_tools.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/mainspring-dev/mainspring"
+Documentation = "https://github.com/mainspring-dev/mainspring/tree/main/docs"
+Repository = "https://github.com/mainspring-dev/mainspring"
+Issues = "https://github.com/mainspring-dev/mainspring/issues"
 
 [tool.uv.sources]
 mainspring-agent = { workspace = true }

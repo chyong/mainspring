@@ -3,10 +3,17 @@ name = "mainspring-eval-online"
 version = "0.1.0"
 description = "mainspring 外挂:线上评估闭环(E3)——逐轮安全分类器 + 抽样评分 + 失败反哺"
 license = "MIT"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "mainspring-agent",
 ]
+
+[project.urls]
+Homepage = "https://github.com/mainspring-dev/mainspring"
+Documentation = "https://github.com/mainspring-dev/mainspring/tree/main/docs"
+Repository = "https://github.com/mainspring-dev/mainspring"
+Issues = "https://github.com/mainspring-dev/mainspring/issues"
 
 [tool.uv.sources]
 mainspring-agent = { workspace = true }
