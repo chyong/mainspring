@@ -2,7 +2,7 @@
 # PyPI 发行名与导入名解耦:mainspring 这个发行名在 PyPI 已被占用(同名的第三方
 # agent runtime),故发行名用 mainspring-agent,`import mainspring` 不变。
 name = "mainspring-agent"
-version = "0.1.1"
+version = "0.1.2"
 description = "A dependency-minimal Python agent framework: predictable execution, hard budgets, and plugin isolation"
 readme = "README.md"
 license = "MIT"

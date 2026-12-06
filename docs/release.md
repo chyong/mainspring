@@ -95,8 +95,8 @@ pip install --index-url https://test.pypi.org/simple/ \
 python -c "import mainspring; print(mainspring.__version__, len(mainspring.__all__))"
 
 # 4. 正式发布:推 tag 即发布,build + verify 全绿后 12 个包一起上传
-git tag -a v0.1.1 -m "mainspring v0.1.1"
-git push origin v0.1.1
+git tag -a v0.1.2 -m "mainspring v0.1.2"
+git push origin v0.1.2
 #    tag push → build → verify → publish(OIDC,无需 token,无需手动点)
 #    只补发某几个包时才用 workflow_dispatch 的 packages 输入
 ```

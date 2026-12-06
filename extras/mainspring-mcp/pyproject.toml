@@ -1,6 +1,6 @@
 [project]
 name = "mainspring-mcp"
-version = "0.1.1"
+version = "0.1.2"
 description = "MCP client bridge for mainspring: register tools from stdio or Streamable HTTP servers."
 license = "MIT"
 license-files = ["LICENSE"]

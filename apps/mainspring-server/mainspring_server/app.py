@@ -45,7 +45,7 @@ __all__ = ["AUTH_TOKEN_ENV", "create_app"]
 _logger = logging.getLogger("mainspring.server.app")
 
 APP_NAME = "mainspring-server"
-APP_VERSION = "0.1.1"
+APP_VERSION = "0.1.2"
 
 # 单机令牌鉴权(T11-6)的环境变量名:令牌只经环境变量进进程,不进仓库;
 # 本地回环默认可关(未设 = 无鉴权)

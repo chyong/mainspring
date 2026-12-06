@@ -108,10 +108,13 @@ def test_five_route_groups_are_registered_and_unimplemented_ones_are_501() -> No
     client = TestClient(app)
     health = client.get("/healthz")
     assert health.status_code == 200
+    # 版本断言引用常量而不是写死数字:发版只需改 app.py 一处,用例不再跟着漂
+    from mainspring_server.app import APP_VERSION
+
     assert health.json() == {
         "status": "ok",
         "app": "mainspring-server",
-        "version": "0.1.1",
+        "version": APP_VERSION,
     }
 
     placeholders = [
