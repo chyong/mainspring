@@ -5,11 +5,11 @@ description = "mainspring 外挂:线上评估闭环(E3)——逐轮安全分类�
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
-    "mainspring",
+    "mainspring-agent",
 ]
 
 [tool.uv.sources]
-mainspring = { workspace = true }
+mainspring-agent = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8,<2"]

@@ -58,7 +58,7 @@ def test_app_layer_is_a_workspace_member_with_explicit_dependencies() -> None:
     )
     assert app_config["tool"]["uv"]["build-backend"]["module-name"] == "mainspring_server"
     deps = app_config["project"]["dependencies"]
-    assert "mainspring" in deps and "mainspring-coding-tools" in deps
+    assert "mainspring-agent" in deps and "mainspring-coding-tools" in deps
     assert any(item.startswith("fastapi") for item in deps)
     assert any(item.startswith("uvicorn") for item in deps)
 

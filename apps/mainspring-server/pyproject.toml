@@ -7,7 +7,7 @@ requires-python = ">=3.11"
 # 应用层可以依赖多个外挂(与「外挂之间互不 import」不是同一层规则):
 # 它只 import 公开符号,由装配层把 SafetyPolicy / 后端工厂接起来。
 dependencies = [
-    "mainspring",
+    "mainspring-agent",
     "mainspring-coding-tools",
     "mainspring-session-sqlite",
     "mainspring-sandbox",
@@ -22,7 +22,7 @@ dependencies = [
 ]
 
 [tool.uv.sources]
-mainspring = { workspace = true }
+mainspring-agent = { workspace = true }
 mainspring-coding-tools = { workspace = true }
 mainspring-session-sqlite = { workspace = true }
 mainspring-sandbox = { workspace = true }

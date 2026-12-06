@@ -5,7 +5,7 @@ description = "mainspring 外挂:OTel 导出 + 成本统计 + 会话回放器(T4
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
-    "mainspring",
+    "mainspring-agent",
     "opentelemetry-api>=1.27,<2",
     "opentelemetry-sdk>=1.27,<2",
     "opentelemetry-exporter-otlp-proto-http>=1.27,<2",
@@ -15,7 +15,7 @@ dependencies = [
 mainspring-replay = "mainspring_otel.replay:main"
 
 [tool.uv.sources]
-mainspring = { workspace = true }
+mainspring-agent = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8,<2"]

@@ -6,9 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 只构建与校验,不发布到 PyPI
+        description: 只构建与校验,不发布
         type: boolean
         default: true
+      test_pypi:
+        description: 发布到 TestPyPI(需先取消勾选 dry_run)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,18 +30,22 @@ jobs:
       # 应用层三件套(上文 README「应用交付与版本策略」)按制品交付,不进 PyPI——
       # 显式包清单,新增 extras 需同步此列表(与 gen_api_docs 同类手写名单,CI 兜底)
       - name: 构建(PEP 517;core + extras,T13-2)
-        run: >-
-          uv build
-          --package mainspring
-          --package mainspring-mcp
-          --package mainspring-workflow
-          --package mainspring-session-sqlite
-          --package mainspring-session-redis
-          --package mainspring-session-postgres
-          --package mainspring-otel
-          --package mainspring-memory
-          --package mainspring-sandbox
-          --package mainspring-coding-tools
+        # uv 的 --package 是单值参数(不能重复),故逐包构建;
+        # 应用层三件套按制品交付,不进 PyPI。
+        run: |
+          for pkg in \
+            mainspring-agent \
+            mainspring-mcp \
+            mainspring-workflow \
+            mainspring-session-sqlite \
+            mainspring-session-redis \
+            mainspring-session-postgres \
+            mainspring-otel \
+            mainspring-memory \
+            mainspring-sandbox \
+            mainspring-coding-tools; do
+            uv build --package "$pkg"
+          done
       - name: 元数据校验(twine check)
         run: uv run --no-sync --with twine twine check dist/*
       - name: 产物清单(纯 Python → 单个 py3-none-any wheel 覆盖全平台)
@@ -69,24 +77,48 @@ jobs:
         shell: bash
         run: |
           uv run --isolated --python ${{ matrix.python-version }} \
-            --with "$(ls dist/*.whl)" python -c \
+            --with "$(ls dist/mainspring_agent-*.whl)" python -c \
             "import mainspring; assert len(mainspring.__all__) == 20, mainspring.__all__; print('ok', mainspring.__file__)"
       - name: coding-tools wheel 导入检查(T13-2:extras 随渠道发,装上即用)
         shell: bash
         run: |
           uv run --isolated --python ${{ matrix.python-version }} \
-            --with "mainspring" --with "$(ls dist/mainspring_coding_tools-*.whl)" python -c \
+            --with "$(ls dist/mainspring_agent-*.whl)" \
+            --with "$(ls dist/mainspring_coding_tools-*.whl)" python -c \
             "import mainspring_coding_tools as t; assert 'build_file_tools' in t.__all__; print('ok', t.__file__)"
       - name: 安装后跑示例冒烟(录制回放,零 API)
         shell: bash
         run: |
           uv run --isolated --python ${{ matrix.python-version }} \
-            --with "$(ls dist/mainspring-*.whl)" python examples/support_triage.py
+            --with "$(ls dist/mainspring_agent-*.whl)" python examples/support_triage.py
+
+  publish-testpypi:
+    name: publish to TestPyPI
+    needs: [build, verify]
+    # 手动触发 + 取消 dry_run + 勾选 test_pypi;tag push 不会走这条路
+    if: github.event_name == 'workflow_dispatch' && inputs.test_pypi && !inputs.dry_run
+    runs-on: ubuntu-latest
+    environment: testpypi
+    permissions:
+      id-token: write # OIDC trusted publishing,不存 token
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
 
   publish:
     name: publish to PyPI
     needs: [build, verify]
-    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || !inputs.dry_run)
+    # 正式发布只从 tag 走:push tag,或在 tag ref 上手动作业(test_pypi=false);
+    # 不允许从分支直接发正式 PyPI,避免未打 tag 的提交进渠道。
+    if: |
+      startsWith(github.ref, 'refs/tags/v') &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && !inputs.test_pypi && !inputs.dry_run))
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

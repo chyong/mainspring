@@ -78,25 +78,63 @@
 
 ## 发布流程
 
+先 TestPyPI 走通全部 Trusted Publisher,再发正式 PyPI。
+
 ```bash
 # 1. 本地 dry-run:构建 + 元数据校验 + 隔离环境安装
 uv build
 uv run --no-sync --with twine twine check dist/*
-uv run --isolated --with "dist/mainspring-0.1.0-py3-none-any.whl" python examples/support_triage.py
+uv run --isolated --with "dist/mainspring_agent-0.1.0-py3-none-any.whl" python examples/support_triage.py
+```
 
-# 2. 打 tag 触发 Release workflow(build → verify 矩阵 → publish)
+```text
+# 2. TestPyPI 演练
+#    GitHub → Actions → Release → Run workflow
+#      dry_run = false
+#      test_pypi = true
+#    10 个包全部上传成功 = 10 个 Trusted Publisher 配对无误。
+
+# 3. 从 TestPyPI 真实安装验证
+pip install --index-url https://test.pypi.org/simple/ \
+  --extra-index-url https://pypi.org/simple mainspring-agent
+python -c "import mainspring; print(mainspring.__version__, len(mainspring.__all__))"
+
+# 4. 正式发布:打 tag 触发 Release workflow
 git tag -a v0.1.0 -m "mainspring v0.1.0"
 git push origin v0.1.0
 ```
 
-workflow 的三段职责:
+workflow 的职责:
 
-- **build**:`uv build` 产出 sdist + 一个纯 Python wheel(`py3-none-any`),`twine check`
+- **build**:`uv build` 逐包产出 sdist + 纯 Python wheel(`py3-none-any`),`twine check`
   校验元数据,产物上传为 artifact;
 - **verify**:ubuntu + windows × Python 3.11 / 3.12 / 3.13 / 3.14,在**隔离环境**里安装
   构建出的 wheel,断言公开 API 快照(20 个顶层符号)并跑一个录制回放示例;
-- **publish**:仅 tag 触发,用 OIDC trusted publishing 上传,不存 PyPI token;
-  `workflow_dispatch` 默认 `dry_run=true` 只跑 build + verify。
+- **publish-testpypi**:仅手动触发且 `test_pypi=true`、`dry_run=false` 时上传
+  `https://test.pypi.org/legacy/`,environment 为 `testpypi`;
+- **publish**:tag push 或手动触发(`test_pypi=false`、`dry_run=false`)时上传正式
+  PyPI,environment 为 `pypi`;两者都用 OIDC trusted publishing,不存 token。
+
+> **发行名与导入名**:PyPI 上 `mainspring` 已被第三方占用,本项目的发行名是
+> `mainspring-agent`(`pip install mainspring-agent`),导入名仍是 `mainspring`。
+> 首次发布前,需在 TestPyPI 与 PyPI 各建 10 个 **pending publisher**,字段完全一致
+> (仅 environment 不同):
+>
+> | 字段 | 值 |
+> |---|---|
+> | PyPI Project Name | 下列 10 个包名 |
+> | Owner | 仓库所属用户或组织 |
+> | Repository name | `mainspring` |
+> | Workflow name | `release.yml` |
+> | Environment name | TestPyPI 填 `testpypi`,PyPI 填 `pypi` |
+>
+> 包清单:`mainspring-agent` / `mainspring-mcp` / `mainspring-workflow` /
+> `mainspring-session-sqlite` / `mainspring-session-redis` /
+> `mainspring-session-postgres` / `mainspring-otel` / `mainspring-memory` /
+> `mainspring-sandbox` / `mainspring-coding-tools`。
+>
+> 注意:TestPyPI 与 PyPI 是两套独立账号与独立 pending publisher,不能只配一边;
+> `mainspring-agent` 在 TestPyPI 上尚未被占用(已核对)。
 
 ## 发版检查清单
 
@@ -105,4 +143,5 @@ workflow 的三段职责:
 - [ ] 全量门禁绿:ruff / ruff format / mypy strict / import-linter / pytest(覆盖率 100%);
 - [ ] 文档站 `mkdocs build --strict` 绿,API 参考 `--check` 无漂移;
 - [ ] 本地 `uv build` + 隔离安装跑通,再打 tag;
+- [ ] TestPyPI 演练 10 个包全部上传成功,并从 TestPyPI 安装验证通过;
 - [ ] 发版后核对 PyPI 页面元数据(readme、LICENSE、requires-python)。

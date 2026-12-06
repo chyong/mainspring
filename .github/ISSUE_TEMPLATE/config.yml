@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://github.com/mainspring-dev/mainspring/tree/main/docs
+    about: Quickstart, concepts, guides, and the API reference.
+  - name: Questions and ideas
+    url: https://github.com/mainspring-dev/mainspring/discussions
+    about: Ask a question or discuss an idea before opening an issue.
+  - name: Security report
+    url: https://github.com/mainspring-dev/mainspring/security/advisories/new
+    about: Report a vulnerability privately. Do not open a public issue.

@@ -6,10 +6,10 @@ resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version == '3.14.*' and sys_platform == 'emscripten'",
-    "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.14.*' and sys_platform != 'emscripten'",
+    "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.13.*' and sys_platform != 'emscripten'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.12.*' and sys_platform != 'emscripten'",
     "python_full_version < '3.12' and sys_platform == 'win32'",
     "python_full_version < '3.12' and sys_platform == 'emscripten'",
@@ -18,7 +18,7 @@ resolution-markers = [
 
 [manifest]
 members = [
-    "mainspring",
+    "mainspring-agent",
     "mainspring-coding-tools",
     "mainspring-eval-online",
     "mainspring-langfuse",
@@ -1897,7 +1897,7 @@ wheels = [
 ]
 
 [[package]]
-name = "mainspring"
+name = "mainspring-agent"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
@@ -1983,29 +1983,29 @@ name = "mainspring-coding-tools"
 version = "0.1.0"
 source = { editable = "extras/mainspring-coding-tools" }
 dependencies = [
-    { name = "mainspring" },
+    { name = "mainspring-agent" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "mainspring", editable = "." }]
+requires-dist = [{ name = "mainspring-agent", editable = "." }]
 
 [[package]]
 name = "mainspring-eval-online"
 version = "0.1.0"
 source = { editable = "extras/mainspring-eval-online" }
 dependencies = [
-    { name = "mainspring" },
+    { name = "mainspring-agent" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "mainspring", editable = "." }]
+requires-dist = [{ name = "mainspring-agent", editable = "." }]
 
 [[package]]
 name = "mainspring-langfuse"
 version = "0.2.0"
 source = { editable = "extras/mainspring-langfuse" }
 dependencies = [
-    { name = "mainspring" },
+    { name = "mainspring-agent" },
 ]
 
 [package.optional-dependencies]
@@ -2016,7 +2016,7 @@ sdk = [
 [package.metadata]
 requires-dist = [
     { name = "langfuse", marker = "extra == 'sdk'", specifier = ">=4,<6" },
-    { name = "mainspring", editable = "." },
+    { name = "mainspring-agent", editable = "." },
 ]
 provides-extras = ["sdk"]
 
@@ -2025,18 +2025,18 @@ name = "mainspring-mcp"
 version = "0.1.0"
 source = { editable = "extras/mainspring-mcp" }
 dependencies = [
-    { name = "mainspring" },
+    { name = "mainspring-agent" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "mainspring", editable = "." }]
+requires-dist = [{ name = "mainspring-agent", editable = "." }]
 
 [[package]]
 name = "mainspring-memory"
 version = "0.1.0"
 source = { editable = "extras/mainspring-memory" }
 dependencies = [
-    { name = "mainspring" },
+    { name = "mainspring-agent" },
 ]
 
 [package.optional-dependencies]
@@ -2047,7 +2047,7 @@ postgres = [
 [package.metadata]
 requires-dist = [
     { name = "asyncpg", marker = "extra == 'postgres'", specifier = ">=0.29,<1" },
-    { name = "mainspring", editable = "." },
+    { name = "mainspring-agent", editable = "." },
 ]
 provides-extras = ["postgres"]
 
@@ -2056,7 +2056,7 @@ name = "mainspring-otel"
 version = "0.1.0"
 source = { editable = "extras/mainspring-otel" }
 dependencies = [
-    { name = "mainspring" },
+    { name = "mainspring-agent" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
@@ -2064,7 +2064,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "mainspring", editable = "." },
+    { name = "mainspring-agent", editable = "." },
     { name = "opentelemetry-api", specifier = ">=1.27,<2" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.27,<2" },
     { name = "opentelemetry-sdk", specifier = ">=1.27,<2" },
@@ -2075,11 +2075,11 @@ name = "mainspring-sandbox"
 version = "0.1.0"
 source = { editable = "extras/mainspring-sandbox" }
 dependencies = [
-    { name = "mainspring" },
+    { name = "mainspring-agent" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "mainspring", editable = "." }]
+requires-dist = [{ name = "mainspring-agent", editable = "." }]
 
 [[package]]
 name = "mainspring-server"
@@ -2087,7 +2087,7 @@ version = "0.1.0"
 source = { editable = "apps/mainspring-server" }
 dependencies = [
     { name = "fastapi" },
-    { name = "mainspring" },
+    { name = "mainspring-agent" },
     { name = "mainspring-coding-tools" },
     { name = "mainspring-sandbox" },
     { name = "mainspring-session-sqlite" },
@@ -2101,7 +2101,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.160,<0.170" },
-    { name = "mainspring", editable = "." },
+    { name = "mainspring-agent", editable = "." },
     { name = "mainspring-coding-tools", editable = "extras/mainspring-coding-tools" },
     { name = "mainspring-sandbox", editable = "extras/mainspring-sandbox" },
     { name = "mainspring-session-sqlite", editable = "extras/mainspring-session-sqlite" },
@@ -2118,13 +2118,13 @@ version = "0.1.0"
 source = { editable = "extras/mainspring-session-postgres" }
 dependencies = [
     { name = "asyncpg" },
-    { name = "mainspring" },
+    { name = "mainspring-agent" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "asyncpg", specifier = ">=0.29,<1" },
-    { name = "mainspring", editable = "." },
+    { name = "mainspring-agent", editable = "." },
 ]
 
 [[package]]
@@ -2132,13 +2132,13 @@ name = "mainspring-session-redis"
 version = "0.1.0"
 source = { editable = "extras/mainspring-session-redis" }
 dependencies = [
-    { name = "mainspring" },
+    { name = "mainspring-agent" },
     { name = "redis" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "mainspring", editable = "." },
+    { name = "mainspring-agent", editable = "." },
     { name = "redis", specifier = ">=5.0,<7" },
 ]
 
@@ -2147,22 +2147,22 @@ name = "mainspring-session-sqlite"
 version = "0.1.0"
 source = { editable = "extras/mainspring-session-sqlite" }
 dependencies = [
-    { name = "mainspring" },
+    { name = "mainspring-agent" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "mainspring", editable = "." }]
+requires-dist = [{ name = "mainspring-agent", editable = "." }]
 
 [[package]]
 name = "mainspring-workflow"
 version = "0.1.0"
 source = { editable = "extras/mainspring-workflow" }
 dependencies = [
-    { name = "mainspring" },
+    { name = "mainspring-agent" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "mainspring", editable = "." }]
+requires-dist = [{ name = "mainspring-agent", editable = "." }]
 
 [[package]]
 name = "markdown"
@@ -2729,10 +2729,10 @@ resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version == '3.14.*' and sys_platform == 'emscripten'",
-    "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.14.*' and sys_platform != 'emscripten'",
+    "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.13.*' and sys_platform != 'emscripten'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.12.*' and sys_platform != 'emscripten'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/dc/76/3af777226b63a5e64a6b36b1ec5855c14e2b94a37096d4760e595fc43511/networkx-3.7.tar.gz", hash = "sha256:fd77a511bd90f39f3d016351345b52cf5319b813bdca01de3f755d3cca62e96a", size = 1866482, upload-time = "2026-09-21T16:45:16.974Z" }
@@ -2833,10 +2833,10 @@ resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version == '3.14.*' and sys_platform == 'emscripten'",
-    "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.14.*' and sys_platform != 'emscripten'",
+    "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.13.*' and sys_platform != 'emscripten'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.12.*' and sys_platform != 'emscripten'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/4e/3a/8770c288c47f0b5c2a786d3c20e79f66fd245f2d42cd232d7cd5e00e83e5/numpy-2.5.5.tar.gz", hash = "sha256:5cddc243c75114ba845f01b1f87aca1572dbf7b6c2d88636ed3e1d2bccd7f1bf", size = 20873892, upload-time = "2026-11-15T21:32:28.607Z" }
@@ -4264,10 +4264,10 @@ resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version == '3.14.*' and sys_platform == 'emscripten'",
-    "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
-    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.14.*' and sys_platform != 'emscripten'",
+    "python_full_version == '3.13.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.13.*' and sys_platform != 'emscripten'",
+    "python_full_version == '3.12.*' and sys_platform == 'emscripten'",
     "python_full_version == '3.12.*' and sys_platform != 'emscripten'",
 ]
 dependencies = [

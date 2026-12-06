@@ -57,9 +57,9 @@ def test_extras_depend_on_core_and_new_extra_needs_no_third_party() -> None:
     「全仓任何外挂不许有第三方依赖」会把历史例外判红,守卫自己先失真。
     """
     for name, config in _extras():
-        assert "mainspring" in config["project"]["dependencies"], f"外挂 {name} 未依赖 core"
+        assert "mainspring-agent" in config["project"]["dependencies"], f"外挂 {name} 未依赖 core"
     coding_tools = dict(_extras())["mainspring-coding-tools"]
-    assert coding_tools["project"]["dependencies"] == ["mainspring"], (
+    assert coding_tools["project"]["dependencies"] == ["mainspring-agent"], (
         "mainspring-coding-tools 引入了第三方运行时依赖:工具实现应全走 stdlib"
     )
 

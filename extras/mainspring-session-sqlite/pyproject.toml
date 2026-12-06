@@ -5,11 +5,11 @@ description = "mainspring 外挂:SQLite 会话后端 + RunCheckpoint 实现(T2-6
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
-    "mainspring",
+    "mainspring-agent",
 ]
 
 [tool.uv.sources]
-mainspring = { workspace = true }
+mainspring-agent = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8,<2"]

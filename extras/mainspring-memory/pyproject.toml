@@ -5,7 +5,7 @@ description = "mainspring 外挂:长期记忆存储与召回(M5,ADR-002 记忆�
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
-    "mainspring",
+    "mainspring-agent",
 ]
 
 # pg 存储档(pg_backend.py,可选):不点 postgres extra 就永不 import asyncpg,
@@ -14,7 +14,7 @@ dependencies = [
 postgres = ["asyncpg>=0.29,<1"]
 
 [tool.uv.sources]
-mainspring = { workspace = true }
+mainspring-agent = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8,<2"]

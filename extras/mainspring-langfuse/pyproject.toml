@@ -5,7 +5,7 @@ description = "mainspring 外挂:Langfuse trace + score 面板导出(E3-3/E3-4,�
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
-    "mainspring",
+    "mainspring-agent",
 ]
 
 [project.optional-dependencies]
@@ -15,7 +15,7 @@ dependencies = [
 sdk = ["langfuse>=4,<6"]
 
 [tool.uv.sources]
-mainspring = { workspace = true }
+mainspring-agent = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.8,<2"]

@@ -1,0 +1,48 @@
+name: Feature request
+description: Suggest a capability or an improvement
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before opening a request, please check the roadmap in `docs/release.md` and the existing
+        issues.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe the use case, not only the proposed solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What API or behavior would you like to see?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Existing workarounds, other frameworks, or approaches you rejected.
+  - type: dropdown
+    id: layer
+    attributes:
+      label: Where should this live?
+      options:
+        - core
+        - a new or existing extension
+        - application layer (server / web / desktop)
+        - documentation
+        - not sure
+    validations:
+      required: true
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: Architecture constraints
+      options:
+        - label: The core would still depend only on `pydantic` and `httpx`
+        - label: Extensions would still not import each other
