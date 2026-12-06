@@ -6,6 +6,7 @@ Ctrl+C 取消无悬挂任务(单元级 + 子进程 E2E)、两个场景示例脚�
 
 import asyncio
 import contextlib
+import os
 import subprocess
 import sys
 import threading
@@ -120,10 +121,15 @@ def test_cancel_all_cancels_pending_tasks() -> None:
 
 
 def _run_script(relative: str, timeout: float = 60.0) -> subprocess.CompletedProcess[str]:
+    # 子进程一律按 UTF-8 收发:示例打印中文,而 CI 的 Windows runner 默认代码页是
+    # cp1252——不钉住就会在子进程里 UnicodeEncodeError(本机 cp936 恰好掩盖了这一点)。
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     return subprocess.run(
         [sys.executable, str(ROOT / relative)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        env=env,
         timeout=timeout,
         cwd=ROOT,
     )

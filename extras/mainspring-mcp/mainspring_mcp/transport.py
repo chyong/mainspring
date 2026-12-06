@@ -102,7 +102,11 @@ class StdioTransport:
     async def start(self) -> None:
         if self._process is not None:
             return
-        environment = {**os.environ, **self.env}
+        # stdio 帧按协议一律 UTF-8。Windows 上 Python 子进程的 stdout 默认跟随控制台
+        # 代码页(cp1252 / cp936),写非 ASCII 就 UnicodeEncodeError——实测在默认
+        # en-US 的 CI 上,空想的中文结果让整条 stdio 通道以「退出码 1」告终。
+        # 这里给子进程钉住 PYTHONIOENCODING;显式传入的 env 仍可覆盖。
+        environment = {**os.environ, "PYTHONIOENCODING": "utf-8", **self.env}
         command = _windows_command(self.command)
         self._process = await asyncio.create_subprocess_exec(
             *command,

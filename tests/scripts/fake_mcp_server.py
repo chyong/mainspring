@@ -18,6 +18,10 @@ import sys
 import time
 from typing import Any
 
+# 协议帧按协议一律 UTF-8:测试替身也照协议写,不吃控制台代码页的亏
+# (CI 的 Windows runner 是 cp1252,写中文直接 UnicodeEncodeError 退出 1)
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+
 _TOOLS_ALL = [
     {
         "name": "echo",
