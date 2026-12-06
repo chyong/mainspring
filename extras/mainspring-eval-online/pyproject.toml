@@ -5,6 +5,7 @@ description = "mainspring 外挂:线上评估闭环(E3)——逐轮安全分类�
 license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"
+classifiers = ["Typing :: Typed"]
 requires-python = ">=3.11"
 dependencies = [
     "mainspring-agent",

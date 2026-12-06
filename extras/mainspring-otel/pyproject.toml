@@ -5,6 +5,7 @@ description = "mainspring 外挂:OTel 导出 + 成本统计 + 会话回放器(T4
 license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"
+classifiers = ["Typing :: Typed"]
 requires-python = ">=3.11"
 dependencies = [
     "mainspring-agent",

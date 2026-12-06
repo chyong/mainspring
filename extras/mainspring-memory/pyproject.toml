@@ -5,6 +5,7 @@ description = "mainspring 外挂:长期记忆存储与召回(M5,ADR-002 记忆�
 license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"
+classifiers = ["Typing :: Typed"]
 requires-python = ">=3.11"
 dependencies = [
     "mainspring-agent",

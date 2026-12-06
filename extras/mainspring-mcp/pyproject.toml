@@ -5,6 +5,7 @@ description = "mainspring 外挂:MCP client 工具接入(stdio + streamable HTTP
 license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"
+classifiers = ["Typing :: Typed"]
 requires-python = ">=3.11"
 dependencies = [
     "mainspring-agent",
