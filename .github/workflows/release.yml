@@ -13,6 +13,10 @@ on:
         description: 发布到 TestPyPI(需先取消勾选 dry_run)
         type: boolean
         default: false
+      packages:
+        description: 只发布指定包(逗号分隔);留空 = 全部 12 个
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -96,29 +100,44 @@ jobs:
 
   # PyPI 的 pending publisher 以 (仓库, workflow, environment) 为唯一键,一个环境只能
   # 绑定一个项目;因此每个包使用独立 environment:`testpypi-<包名>` / `pypi-<包名>`。
+  # PyPI 限制同时最多 3 个 pending trusted publisher。用 `packages` 输入按批发布:
+  # 先配 3 个 pending → 跑一批 → pending 转成正式 publisher、名额释放 → 再配下一批。
+  prepare:
+    name: resolve package matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - id: set
+        shell: bash
+        env:
+          REQUESTED: ${{ inputs.packages }}
+        run: |
+          all="mainspring-agent mainspring-mcp mainspring-workflow \
+          mainspring-session-sqlite mainspring-session-redis mainspring-session-postgres \
+          mainspring-otel mainspring-memory mainspring-sandbox mainspring-coding-tools \
+          mainspring-langfuse mainspring-eval-online"
+          if [ -z "$REQUESTED" ]; then list="$all"; else list=$(echo "$REQUESTED" | tr ',' ' '); fi
+          json='{"include":['
+          sep=''
+          for p in $list; do
+            glob="${p//-/_}-*"
+            json="$json$sep{\"package\":\"$p\",\"glob\":\"$glob\"}"
+            sep=','
+          done
+          json="$json]}"
+          echo "matrix=$json" >> "$GITHUB_OUTPUT"
+
   publish-testpypi:
     name: publish ${{ matrix.package }} to TestPyPI
-    needs: [build, verify]
+    needs: [build, verify, prepare]
     # 手动触发 + 取消 dry_run + 勾选 test_pypi;tag push 不会走这条路
     if: github.event_name == 'workflow_dispatch' && inputs.test_pypi && !inputs.dry_run
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       max-parallel: 4
-      matrix:
-        include:
-          - { package: mainspring-agent, glob: "mainspring_agent-*" }
-          - { package: mainspring-mcp, glob: "mainspring_mcp-*" }
-          - { package: mainspring-workflow, glob: "mainspring_workflow-*" }
-          - { package: mainspring-session-sqlite, glob: "mainspring_session_sqlite-*" }
-          - { package: mainspring-session-redis, glob: "mainspring_session_redis-*" }
-          - { package: mainspring-session-postgres, glob: "mainspring_session_postgres-*" }
-          - { package: mainspring-otel, glob: "mainspring_otel-*" }
-          - { package: mainspring-memory, glob: "mainspring_memory-*" }
-          - { package: mainspring-sandbox, glob: "mainspring_sandbox-*" }
-          - { package: mainspring-coding-tools, glob: "mainspring_coding_tools-*" }
-          - { package: mainspring-langfuse, glob: "mainspring_langfuse-*" }
-          - { package: mainspring-eval-online, glob: "mainspring_eval_online-*" }
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     environment: testpypi-${{ matrix.package }}
     permissions:
       id-token: write # OIDC trusted publishing,不存 token
@@ -135,34 +154,22 @@ jobs:
         with:
           repository-url: https://test.pypi.org/legacy/
           packages-dir: dist-one/
+          skip-existing: true
 
   publish:
     name: publish ${{ matrix.package }} to PyPI
-    needs: [build, verify]
-    # 正式发布只从 tag 走:push tag,或在 tag ref 上手动作业(test_pypi=false);
-    # 不允许从分支直接发正式 PyPI,避免未打 tag 的提交进渠道。
+    needs: [build, verify, prepare]
+    # 只手动触发;tag push 只跑 build + verify。原因:PyPI 同时最多 3 个 pending
+    # publisher,首轮必须分批,整批 tag 发布会大面积失败。
     if: |
+      github.event_name == 'workflow_dispatch' &&
       startsWith(github.ref, 'refs/tags/v') &&
-      (github.event_name == 'push' ||
-       (github.event_name == 'workflow_dispatch' && !inputs.test_pypi && !inputs.dry_run))
+      !inputs.test_pypi && !inputs.dry_run
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       max-parallel: 4
-      matrix:
-        include:
-          - { package: mainspring-agent, glob: "mainspring_agent-*" }
-          - { package: mainspring-mcp, glob: "mainspring_mcp-*" }
-          - { package: mainspring-workflow, glob: "mainspring_workflow-*" }
-          - { package: mainspring-session-sqlite, glob: "mainspring_session_sqlite-*" }
-          - { package: mainspring-session-redis, glob: "mainspring_session_redis-*" }
-          - { package: mainspring-session-postgres, glob: "mainspring_session_postgres-*" }
-          - { package: mainspring-otel, glob: "mainspring_otel-*" }
-          - { package: mainspring-memory, glob: "mainspring_memory-*" }
-          - { package: mainspring-sandbox, glob: "mainspring_sandbox-*" }
-          - { package: mainspring-coding-tools, glob: "mainspring_coding_tools-*" }
-          - { package: mainspring-langfuse, glob: "mainspring_langfuse-*" }
-          - { package: mainspring-eval-online, glob: "mainspring_eval_online-*" }
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     environment: pypi-${{ matrix.package }}
     permissions:
       id-token: write # OIDC trusted publishing,不存 PyPI token
@@ -178,3 +185,4 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist-one/
+          skip-existing: true

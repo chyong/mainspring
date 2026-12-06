@@ -88,21 +88,30 @@ uv run --isolated --with "dist/mainspring_agent-0.1.0-py3-none-any.whl" python e
 ```
 
 ```text
-# 2. TestPyPI 演练
+# 2. TestPyPI 演练(受 pending publisher 数量限制,按批进行)
 #    GitHub → Actions → Release → Run workflow
 #      dry_run = false
 #      test_pypi = true
-#    12 个包全部上传成功 = 12 个 Trusted Publisher 配对无误。
+#      packages = mainspring-agent,mainspring-session-redis,mainspring-session-postgres
+#    这一批 3 个包上传成功后,pending publisher 自动转成正式 publisher、名额释放,
+#    再配下一批 3 个,重复 4 轮覆盖全部 12 个包。
 
 # 3. 从 TestPyPI 真实安装验证
 pip install --index-url https://test.pypi.org/simple/ \
   --extra-index-url https://pypi.org/simple mainspring-agent
 python -c "import mainspring; print(mainspring.__version__, len(mainspring.__all__))"
 
-# 4. 正式发布:打 tag 触发 Release workflow
+# 4. 正式发布:推 tag 只跑 build + verify,发布在 tag ref 上手动触发,同样 3 个一批
 git tag -a v0.1.0 -m "mainspring v0.1.0"
 git push origin v0.1.0
+#    GitHub → Actions → Release → Run workflow → 选 tag v0.1.0
+#      dry_run = false, test_pypi = false, packages = 当前批 3 个
 ```
+
+> PyPI 对同一账号的 pending trusted publisher 有硬限制:
+> **"You can't register more than 3 pending trusted publishers at once."**
+> 且一个 environment 只能绑定一个项目,所以 12 个包必须分 4 批发布。workflow 的
+> `packages` 输入用于指定当前批,`skip-existing: true` 让重复运行只补缺失文件。
 
 workflow 的职责:
 
@@ -112,8 +121,9 @@ workflow 的职责:
   构建出的 wheel,断言公开 API 快照(20 个顶层符号)并跑一个录制回放示例;
 - **publish-testpypi**:仅手动触发且 `test_pypi=true`、`dry_run=false` 时上传
   `https://test.pypi.org/legacy/`;每个包独立 job,environment 为 `testpypi-<包名>`;
-- **publish**:tag push 或手动触发(`test_pypi=false`、`dry_run=false`)时上传正式
+- **publish**:仅手动触发(`test_pypi=false`、`dry_run=false`、ref 为 tag)时上传正式
   PyPI,environment 为 `pypi-<包名>`;两者都用 OIDC trusted publishing,不存 token。
+  tag push 只跑 build + verify,避免首轮 pending 不足导致整批失败。
 
 > **为什么每个包一个 environment**:PyPI 的 trusted publisher 以
 > `(仓库, workflow, environment)` 为唯一键,同一个环境只能绑定一个项目。12 个包共用
@@ -150,5 +160,5 @@ workflow 的职责:
 - [ ] 全量门禁绿:ruff / ruff format / mypy strict / import-linter / pytest(覆盖率 100%);
 - [ ] 文档站 `mkdocs build --strict` 绿,API 参考 `--check` 无漂移;
 - [ ] 本地 `uv build` + 隔离安装跑通,再打 tag;
-- [ ] TestPyPI 演练 12 个包全部上传成功,并从 TestPyPI 安装验证通过;
+- [ ] TestPyPI 演练分 4 批(每批 3 个)全部上传成功,并从 TestPyPI 安装验证通过;
 - [ ] 发版后核对 PyPI 页面元数据(readme、LICENSE、requires-python)。
