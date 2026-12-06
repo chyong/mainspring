@@ -3,7 +3,7 @@
 不可逆的动作(退款、转账、删库、发对外消息)不该由模型单独决定。HITL(Human-in-the-loop)
 在这里的做法是:**在工具执行前挂起 run,把待审批清单交给外部系统,裁决后从同一条快照恢复**。
 
-完整可运行示例:[`examples/hitl_approval.py`](https://github.com/chyong/mainspring/blob/main/examples/hitl_approval.py)。
+完整可运行示例:[`examples/hitl_approval.py`](https://github.com/chyong/mainspring/blob/master/examples/hitl_approval.py)。
 
 ## 1. 把工具升级为「需审批」
 

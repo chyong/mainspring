@@ -41,10 +41,10 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/chyong/mainspring"
-Documentation = "https://github.com/chyong/mainspring/tree/main/docs"
+Documentation = "https://github.com/chyong/mainspring/tree/master/docs"
 Repository = "https://github.com/chyong/mainspring"
 Issues = "https://github.com/chyong/mainspring/issues"
-Changelog = "https://github.com/chyong/mainspring/blob/main/CHANGELOG.md"
+Changelog = "https://github.com/chyong/mainspring/blob/master/CHANGELOG.md"
 
 [project.optional-dependencies]
 # yaml 配置装载(T1-11):惰性导入,缺失时报安装提示;基础依赖红线不变
