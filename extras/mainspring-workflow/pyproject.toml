@@ -3,6 +3,7 @@ name = "mainspring-workflow"
 version = "0.1.0"
 description = "mainspring 外挂:图编排 / supervisor / 并行 fan-out / handoff(T4-2)"
 license = "MIT"
+license-files = ["LICENSE"]
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

@@ -3,6 +3,7 @@ name = "mainspring-sandbox"
 version = "0.1.0"
 description = "mainspring 外挂:工具执行隔离——受限 worker 子进程 + 超时真取消(M7,ADR-013 沙箱走外挂不进 core)"
 license = "MIT"
+license-files = ["LICENSE"]
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

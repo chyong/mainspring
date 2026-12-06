@@ -3,6 +3,7 @@ name = "mainspring-coding-tools"
 version = "0.1.0"
 description = "mainspring 外挂:编码智能体工具组(只读/写入/执行/todo)+ 安全闸门(M9,core 零改动)"
 license = "MIT"
+license-files = ["LICENSE"]
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
