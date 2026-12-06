@@ -21,6 +21,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Windows runner 默认 cp1252,示例里的中文输出会触发 UnicodeEncodeError;
+  # 统一开启 Python UTF-8 模式,与 Linux/macOS 行为对齐。
+  PYTHONUTF8: "1"
+
 jobs:
   build:
     name: build (sdist + universal wheel)
