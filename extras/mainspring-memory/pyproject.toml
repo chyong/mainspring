@@ -1,11 +1,23 @@
 [project]
 name = "mainspring-memory"
 version = "0.1.0"
-description = "mainspring 外挂:长期记忆存储与召回(M5,ADR-002 记忆不进 core)"
+description = "Long-term memory backends and semantic recall for mainspring."
 license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"
-classifiers = ["Typing :: Typed"]
+authors = [{ name = "mainspring contributors" }]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
+]
 requires-python = ">=3.11"
 dependencies = [
     "mainspring-agent",

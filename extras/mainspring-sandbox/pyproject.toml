@@ -1,11 +1,23 @@
 [project]
 name = "mainspring-sandbox"
 version = "0.1.0"
-description = "mainspring 外挂:工具执行隔离——受限 worker 子进程 + 超时真取消(M7,ADR-013 沙箱走外挂不进 core)"
+description = "Tool execution isolation with real cancellation for mainspring."
 license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"
-classifiers = ["Typing :: Typed"]
+authors = [{ name = "mainspring contributors" }]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
+]
 requires-python = ">=3.11"
 dependencies = [
     "mainspring-agent",

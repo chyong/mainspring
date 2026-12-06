@@ -43,7 +43,9 @@ jobs:
             mainspring-otel \
             mainspring-memory \
             mainspring-sandbox \
-            mainspring-coding-tools; do
+            mainspring-coding-tools \
+            mainspring-langfuse \
+            mainspring-eval-online; do
             uv build --package "$pkg"
           done
       - name: 元数据校验(twine check)

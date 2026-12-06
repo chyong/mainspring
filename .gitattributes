@@ -1,2 +1,12 @@
-# shell 脚本强制 LF:core.autocrlf=true 时检出为 CRLF 会让 bash 报 bad interpreter / $'\r': command not found
-*.sh text eol=lf
+# 统一换行符:仓库内一律 LF,避免 Windows autocrlf 制造跨平台 diff 噪音。
+* text=auto eol=lf
+
+# 二进制资源不做换行转换。
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.pdf binary

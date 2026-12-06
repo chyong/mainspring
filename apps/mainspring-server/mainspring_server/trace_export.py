@@ -38,7 +38,12 @@ def build_langfuse_downstream(config: Any | None = None) -> Any | None:
     section = getattr(getattr(config, "tracing", None), "langfuse", None)
     public_key = getattr(section, "public_key", None) or os.getenv("LANGFUSE_PUBLIC_KEY")
     secret_key = getattr(section, "secret_key", None) or os.getenv("LANGFUSE_SECRET_KEY")
-    host = getattr(section, "host", None) or os.getenv("LANGFUSE_BASE_URL", DEFAULT_LANGFUSE_HOST)
+    raw_host = getattr(section, "host", None) or os.getenv(
+        "LANGFUSE_BASE_URL", DEFAULT_LANGFUSE_HOST
+    )
+    if not isinstance(raw_host, str):
+        raise SystemExit("tracing.langfuse.host 必须是字符串")
+    host = raw_host
     enabled = getattr(section, "enabled", None)
     if enabled is False:
         _logger.info("Langfuse 轨迹导出已显式关闭(tracing.langfuse.enabled: false)")

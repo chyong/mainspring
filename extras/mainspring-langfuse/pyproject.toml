@@ -1,11 +1,23 @@
 [project]
 name = "mainspring-langfuse"
-version = "0.2.0"
-description = "mainspring 外挂:Langfuse trace + score 面板导出(E3-3/E3-4,自托管,可选依赖)"
+version = "0.1.0"
+description = "Optional Langfuse trace and score export for mainspring."
 license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"
-classifiers = ["Typing :: Typed"]
+authors = [{ name = "mainspring contributors" }]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
+]
 requires-python = ">=3.11"
 dependencies = [
     "mainspring-agent",

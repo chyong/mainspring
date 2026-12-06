@@ -1,11 +1,23 @@
 [project]
 name = "mainspring-workflow"
 version = "0.1.0"
-description = "mainspring 外挂:图编排 / supervisor / 并行 fan-out / handoff(T4-2)"
+description = "Graph orchestration for mainspring: sequential nodes, parallel fan-out, supervisor routing, and handoff."
 license = "MIT"
 license-files = ["LICENSE"]
 readme = "README.md"
-classifiers = ["Typing :: Typed"]
+authors = [{ name = "mainspring contributors" }]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
+]
 requires-python = ">=3.11"
 dependencies = [
     "mainspring-agent",

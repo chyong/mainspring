@@ -3,7 +3,7 @@
 # API 参考页面由 scripts/gen_api_docs.py 从模块 __all__ 生成,不要手改 docs/api/*.md。
 site_name: mainspring
 site_description: 发条供力、擒纵控速——自主运转、精密受控的自研 Python Agent 框架
-site_url: https://mainspring.readthedocs.io/
+site_url: https://mainspring-dev.github.io/mainspring/
 repo_url: https://github.com/mainspring-dev/mainspring
 edit_uri: ""
 docs_dir: docs

@@ -7,6 +7,7 @@ description = "A dependency-minimal Python agent framework: predictable executio
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "mainspring contributors" }]
 requires-python = ">=3.11"
 keywords = [
     "agent",
@@ -193,13 +194,6 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = "mainspring_mcp.*"
 follow_imports = "skip"
-
-# extras/mainspring-langfuse:E3-3 server 轨迹导出(trace_export)import 它,同口径。
-# 已安装但缺 py.typed,ignore_missing_imports 让调用面退为 Any,签名真值由外挂自身
-# strict 检查 + Fake client 契约测试守护。
-[[tool.mypy.overrides]]
-module = ["mainspring_langfuse", "mainspring_langfuse.*"]
-ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -92,7 +92,7 @@ uv run --isolated --with "dist/mainspring_agent-0.1.0-py3-none-any.whl" python e
 #    GitHub → Actions → Release → Run workflow
 #      dry_run = false
 #      test_pypi = true
-#    10 个包全部上传成功 = 10 个 Trusted Publisher 配对无误。
+#    12 个包全部上传成功 = 12 个 Trusted Publisher 配对无误。
 
 # 3. 从 TestPyPI 真实安装验证
 pip install --index-url https://test.pypi.org/simple/ \
@@ -117,12 +117,12 @@ workflow 的职责:
 
 > **发行名与导入名**:PyPI 上 `mainspring` 已被第三方占用,本项目的发行名是
 > `mainspring-agent`(`pip install mainspring-agent`),导入名仍是 `mainspring`。
-> 首次发布前,需在 TestPyPI 与 PyPI 各建 10 个 **pending publisher**,字段完全一致
+> 首次发布前,需在 TestPyPI 与 PyPI 各建 12 个 **pending publisher**,字段完全一致
 > (仅 environment 不同):
 >
 > | 字段 | 值 |
 > |---|---|
-> | PyPI Project Name | 下列 10 个包名 |
+> | PyPI Project Name | 下列 12 个包名 |
 > | Owner | 仓库所属用户或组织 |
 > | Repository name | `mainspring` |
 > | Workflow name | `release.yml` |
@@ -131,7 +131,8 @@ workflow 的职责:
 > 包清单:`mainspring-agent` / `mainspring-mcp` / `mainspring-workflow` /
 > `mainspring-session-sqlite` / `mainspring-session-redis` /
 > `mainspring-session-postgres` / `mainspring-otel` / `mainspring-memory` /
-> `mainspring-sandbox` / `mainspring-coding-tools`。
+> `mainspring-sandbox` / `mainspring-coding-tools` / `mainspring-langfuse` /
+> `mainspring-eval-online`。
 >
 > 注意:TestPyPI 与 PyPI 是两套独立账号与独立 pending publisher,不能只配一边;
 > `mainspring-agent` 在 TestPyPI 上尚未被占用(已核对)。
@@ -143,5 +144,5 @@ workflow 的职责:
 - [ ] 全量门禁绿:ruff / ruff format / mypy strict / import-linter / pytest(覆盖率 100%);
 - [ ] 文档站 `mkdocs build --strict` 绿,API 参考 `--check` 无漂移;
 - [ ] 本地 `uv build` + 隔离安装跑通,再打 tag;
-- [ ] TestPyPI 演练 10 个包全部上传成功,并从 TestPyPI 安装验证通过;
+- [ ] TestPyPI 演练 12 个包全部上传成功,并从 TestPyPI 安装验证通过;
 - [ ] 发版后核对 PyPI 页面元数据(readme、LICENSE、requires-python)。

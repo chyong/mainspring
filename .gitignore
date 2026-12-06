@@ -12,6 +12,9 @@ build/
 # 文档站构建产物(T5-1)
 site/
 
+# 本地生成的评测报告(不入库)
+mainspring-eval-system-report.html
+
 # 本地 Langfuse v4 数据实体(postgres/clickhouse/minio,随机器不入库)
 langfuse-v4-data/
 
