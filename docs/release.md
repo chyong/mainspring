@@ -111,9 +111,15 @@ workflow 的职责:
 - **verify**:ubuntu + windows × Python 3.11 / 3.12 / 3.13 / 3.14,在**隔离环境**里安装
   构建出的 wheel,断言公开 API 快照(20 个顶层符号)并跑一个录制回放示例;
 - **publish-testpypi**:仅手动触发且 `test_pypi=true`、`dry_run=false` 时上传
-  `https://test.pypi.org/legacy/`,environment 为 `testpypi`;
+  `https://test.pypi.org/legacy/`;每个包独立 job,environment 为 `testpypi-<包名>`;
 - **publish**:tag push 或手动触发(`test_pypi=false`、`dry_run=false`)时上传正式
-  PyPI,environment 为 `pypi`;两者都用 OIDC trusted publishing,不存 token。
+  PyPI,environment 为 `pypi-<包名>`;两者都用 OIDC trusted publishing,不存 token。
+
+> **为什么每个包一个 environment**:PyPI 的 trusted publisher 以
+> `(仓库, workflow, environment)` 为唯一键,同一个环境只能绑定一个项目。12 个包共用
+> `pypi` 会报 `A pending trusted publisher matching this configuration has already
+> been registered for a different project name`。因此 workflow 用矩阵为每个包指定
+> `environment: <目标>-<包名>`,publisher 侧也必须逐字匹配。
 
 > **发行名与导入名**:PyPI 上 `mainspring` 已被第三方占用,本项目的发行名是
 > `mainspring-agent`(`pip install mainspring-agent`),导入名仍是 `mainspring`。
@@ -126,7 +132,7 @@ workflow 的职责:
 > | Owner | 仓库所属用户或组织 |
 > | Repository name | `mainspring` |
 > | Workflow name | `release.yml` |
-> | Environment name | TestPyPI 填 `testpypi`,PyPI 填 `pypi` |
+> | Environment name | TestPyPI 填 `testpypi-<包名>`,PyPI 填 `pypi-<包名>` |
 >
 > 包清单:`mainspring-agent` / `mainspring-mcp` / `mainspring-workflow` /
 > `mainspring-session-sqlite` / `mainspring-session-redis` /

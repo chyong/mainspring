@@ -94,13 +94,32 @@ jobs:
           uv run --isolated --python ${{ matrix.python-version }} \
             --with "$(ls dist/mainspring_agent-*.whl)" python examples/support_triage.py
 
+  # PyPI 的 pending publisher 以 (仓库, workflow, environment) 为唯一键,一个环境只能
+  # 绑定一个项目;因此每个包使用独立 environment:`testpypi-<包名>` / `pypi-<包名>`。
   publish-testpypi:
-    name: publish to TestPyPI
+    name: publish ${{ matrix.package }} to TestPyPI
     needs: [build, verify]
     # 手动触发 + 取消 dry_run + 勾选 test_pypi;tag push 不会走这条路
     if: github.event_name == 'workflow_dispatch' && inputs.test_pypi && !inputs.dry_run
     runs-on: ubuntu-latest
-    environment: testpypi
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - { package: mainspring-agent, glob: "mainspring_agent-*" }
+          - { package: mainspring-mcp, glob: "mainspring_mcp-*" }
+          - { package: mainspring-workflow, glob: "mainspring_workflow-*" }
+          - { package: mainspring-session-sqlite, glob: "mainspring_session_sqlite-*" }
+          - { package: mainspring-session-redis, glob: "mainspring_session_redis-*" }
+          - { package: mainspring-session-postgres, glob: "mainspring_session_postgres-*" }
+          - { package: mainspring-otel, glob: "mainspring_otel-*" }
+          - { package: mainspring-memory, glob: "mainspring_memory-*" }
+          - { package: mainspring-sandbox, glob: "mainspring_sandbox-*" }
+          - { package: mainspring-coding-tools, glob: "mainspring_coding_tools-*" }
+          - { package: mainspring-langfuse, glob: "mainspring_langfuse-*" }
+          - { package: mainspring-eval-online, glob: "mainspring_eval_online-*" }
+    environment: testpypi-${{ matrix.package }}
     permissions:
       id-token: write # OIDC trusted publishing,不存 token
     steps:
@@ -108,12 +127,17 @@ jobs:
         with:
           name: dist
           path: dist/
+      - name: 只保留当前包的产物
+        run: |
+          mkdir -p dist-one
+          cp dist/${{ matrix.glob }} dist-one/
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist-one/
 
   publish:
-    name: publish to PyPI
+    name: publish ${{ matrix.package }} to PyPI
     needs: [build, verify]
     # 正式发布只从 tag 走:push tag,或在 tag ref 上手动作业(test_pypi=false);
     # 不允许从分支直接发正式 PyPI,避免未打 tag 的提交进渠道。
@@ -122,7 +146,24 @@ jobs:
       (github.event_name == 'push' ||
        (github.event_name == 'workflow_dispatch' && !inputs.test_pypi && !inputs.dry_run))
     runs-on: ubuntu-latest
-    environment: pypi
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - { package: mainspring-agent, glob: "mainspring_agent-*" }
+          - { package: mainspring-mcp, glob: "mainspring_mcp-*" }
+          - { package: mainspring-workflow, glob: "mainspring_workflow-*" }
+          - { package: mainspring-session-sqlite, glob: "mainspring_session_sqlite-*" }
+          - { package: mainspring-session-redis, glob: "mainspring_session_redis-*" }
+          - { package: mainspring-session-postgres, glob: "mainspring_session_postgres-*" }
+          - { package: mainspring-otel, glob: "mainspring_otel-*" }
+          - { package: mainspring-memory, glob: "mainspring_memory-*" }
+          - { package: mainspring-sandbox, glob: "mainspring_sandbox-*" }
+          - { package: mainspring-coding-tools, glob: "mainspring_coding_tools-*" }
+          - { package: mainspring-langfuse, glob: "mainspring_langfuse-*" }
+          - { package: mainspring-eval-online, glob: "mainspring_eval_online-*" }
+    environment: pypi-${{ matrix.package }}
     permissions:
       id-token: write # OIDC trusted publishing,不存 PyPI token
     steps:
@@ -130,4 +171,10 @@ jobs:
         with:
           name: dist
           path: dist/
+      - name: 只保留当前包的产物
+        run: |
+          mkdir -p dist-one
+          cp dist/${{ matrix.glob }} dist-one/
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-one/
