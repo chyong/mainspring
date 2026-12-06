@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 from mainspring.agent import Agent
 from mainspring.config import build_runner, load_config
@@ -17,6 +18,9 @@ from mainspring.model import ModelResponse, TestModel
 from mainspring.types import Message, ToolCall, Usage
 from mainspring_server import create_app
 from mainspring_server.sessions import derive_title
+
+# 装配底座是 sqlite 落盘(与 CLI 同款),外挂缺失即整文件跳过
+pytest.importorskip("mainspring_session_sqlite", reason="缺 mainspring-session-sqlite 外挂")
 
 
 def _calls_response(call_id: str, name: str, args: dict[str, Any]) -> ModelResponse:

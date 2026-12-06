@@ -183,6 +183,8 @@ async def test_legacy_index_backfills_title_from_first_user_message(tmp_path: Pa
     """GET /sessions 对无 title 的老会话按 store 首条 user 消息懒回填并落盘。"""
     from httpx import ASGITransport, AsyncClient
     from mainspring_server import create_app
+
+    pytest.importorskip("mainspring_session_sqlite", reason="缺 mainspring-session-sqlite 外挂")
     from mainspring_session_sqlite import open_sqlite
 
     store, checkpoint = open_sqlite(tmp_path / "sessions.db")

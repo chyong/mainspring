@@ -25,6 +25,9 @@ from mainspring.types import HookVerdict, Message, RunContext, ToolCall, Usage
 from mainspring_server import create_app
 from mainspring_server.approvals import ApprovalLog
 
+# 装配底座是 sqlite 落盘,外挂缺失即整文件跳过
+pytest.importorskip("mainspring_session_sqlite", reason="缺 mainspring-session-sqlite 外挂")
+
 
 class RequireApproval:
     """把指定工具升级为人工审批(Hook 侧唯一职责:给出裁决与理由)。"""

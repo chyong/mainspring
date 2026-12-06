@@ -211,6 +211,7 @@ async def test_build_persistent_runner_wires_sqlite_checkpoint(tmp_path: Path) -
 
 async def test_build_persistent_runner_wires_postgres_checkpoint() -> None:
     """backend=postgres → store 与 checkpoint 同源共享连接池(T15-⑭ pg 持久化默认档)。"""
+    pytest.importorskip("mainspring_session_postgres", reason="缺 mainspring-session-postgres 外挂")
     import asyncpg
     from mainspring_session_postgres import PostgresCheckpoint, PostgresSessionStore
 

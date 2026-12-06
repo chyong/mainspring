@@ -363,6 +363,7 @@ async def test_ctrl_c_routes_to_shutdown_and_returns_130(
 
 async def test_power_loss_then_resume_in_a_fresh_process(tmp_path: Path) -> None:
     """断电级中断:sqlite 落 cancelled 快照 → 新 Runner / 新 REPL 用 /resume 续跑。"""
+    pytest.importorskip("mainspring_session_sqlite", reason="缺 mainspring-session-sqlite 外挂")
     from mainspring_session_sqlite import open_sqlite
 
     from examples.coding_cli import build_coder_runner, list_resumable
@@ -430,6 +431,8 @@ def test_console_helpers_cover_utf8_and_resumable_query(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Windows cp936 坑位:装配层显式 UTF-8;可恢复 run 的查询只认三类状态。"""
+    # CLI 装配层(examples/coding_cli.py)模块级依赖 sqlite 外挂
+    pytest.importorskip("mainspring_session_sqlite", reason="缺 mainspring-session-sqlite 外挂")
     from examples.coding_cli import configure_console, list_resumable
 
     class FakeStream:
@@ -466,6 +469,8 @@ def test_package_entrypoint_is_installed() -> None:
 def test_cli_assembly_injects_sandbox_engine() -> None:
     """P0-3:CLI 装配显式注入 M8 引擎,不让 bash 工具静默退回 LocalEngine。"""
     pytest.importorskip("mainspring_sandbox")  # 可选外挂:extras-isolation 矩阵跳过
+    # CLI 装配层(examples/coding_cli.py)模块级依赖 sqlite 外挂
+    pytest.importorskip("mainspring_session_sqlite", reason="缺 mainspring-session-sqlite 外挂")
     from examples.coding_cli import COMMAND_POLICY, build_command_engine
 
     engine = build_command_engine("subprocess")
